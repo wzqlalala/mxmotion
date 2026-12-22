@@ -1,0 +1,897 @@
+{
+  "formatVersion": 1,
+  "description": "圆线夹持与顶轮接触",
+  "geometryExchange": {
+    "stepFile": "cable-press.step",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "带沉孔底板",
+        "occurrence": "20",
+        "color": [
+          70,
+          82,
+          94
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 168763.62489733,
+        "centroidMm": {
+          "x": 80.0,
+          "y": 0.0,
+          "z": -5.041719092913
+        }
+      },
+      {
+        "partId": 2,
+        "name": "首端压板螺钉 -15",
+        "occurrence": "21",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.48795103,
+        "centroidMm": {
+          "x": -6.0,
+          "y": -15.0,
+          "z": 5.210814729652
+        }
+      },
+      {
+        "partId": 3,
+        "name": "首端压板螺钉 15",
+        "occurrence": "22",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.48795103,
+        "centroidMm": {
+          "x": -6.0,
+          "y": 15.0,
+          "z": 5.210814729652
+        }
+      },
+      {
+        "partId": 4,
+        "name": "首端开口夹座",
+        "occurrence": "23",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 13664.13798438,
+        "centroidMm": {
+          "x": -6.0,
+          "y": 0.0,
+          "z": 17.846488650326
+        }
+      },
+      {
+        "partId": 5,
+        "name": "首端衬套",
+        "occurrence": "24",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 787.91520743,
+        "centroidMm": {
+          "x": -6.0,
+          "y": 0.0,
+          "z": 40.0
+        }
+      },
+      {
+        "partId": 6,
+        "name": "中间压板螺钉 -15",
+        "occurrence": "25",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.48795103,
+        "centroidMm": {
+          "x": 34.0,
+          "y": -15.0,
+          "z": 5.210814729652
+        }
+      },
+      {
+        "partId": 7,
+        "name": "中间压板螺钉 15",
+        "occurrence": "26",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.48795103,
+        "centroidMm": {
+          "x": 34.0,
+          "y": 15.0,
+          "z": 5.210814729652
+        }
+      },
+      {
+        "partId": 8,
+        "name": "中间开口夹座",
+        "occurrence": "27",
+        "color": [
+          53,
+          111,
+          161
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 13664.13798438,
+        "centroidMm": {
+          "x": 34.0,
+          "y": 0.0,
+          "z": 17.846488650326
+        }
+      },
+      {
+        "partId": 9,
+        "name": "中间衬套",
+        "occurrence": "28",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 787.91520743,
+        "centroidMm": {
+          "x": 34.0,
+          "y": 0.0,
+          "z": 40.0
+        }
+      },
+      {
+        "partId": 10,
+        "name": "尾端压板螺钉 -15",
+        "occurrence": "29",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.48795103,
+        "centroidMm": {
+          "x": 166.0,
+          "y": -15.0,
+          "z": 5.210814729652
+        }
+      },
+      {
+        "partId": 11,
+        "name": "尾端压板螺钉 15",
+        "occurrence": "30",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.48795103,
+        "centroidMm": {
+          "x": 166.0,
+          "y": 15.0,
+          "z": 5.210814729652
+        }
+      },
+      {
+        "partId": 12,
+        "name": "尾端开口夹座",
+        "occurrence": "31",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 13664.13798438,
+        "centroidMm": {
+          "x": 166.0,
+          "y": 0.0,
+          "z": 17.846488650326
+        }
+      },
+      {
+        "partId": 13,
+        "name": "尾端衬套",
+        "occurrence": "32",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 787.91520743,
+        "centroidMm": {
+          "x": 166.0,
+          "y": 0.0,
+          "z": 40.0
+        }
+      },
+      {
+        "partId": 14,
+        "name": "导向座",
+        "occurrence": "33",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 4946.04,
+        "centroidMm": {
+          "x": 100.0,
+          "y": -0.0,
+          "z": 4.5
+        }
+      },
+      {
+        "partId": 15,
+        "name": "顶杆",
+        "occurrence": "34",
+        "color": [
+          49,
+          136,
+          138
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 8960.0,
+        "centroidMm": {
+          "x": 100.0,
+          "y": 0.0,
+          "z": 7.0
+        }
+      },
+      {
+        "partId": 16,
+        "name": "压头耳板 -1",
+        "occurrence": "35",
+        "color": [
+          49,
+          136,
+          138
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 1384.16811678,
+        "centroidMm": {
+          "x": 100.0,
+          "y": -12.0,
+          "z": 22.863219264648
+        }
+      },
+      {
+        "partId": 17,
+        "name": "压头耳板 1",
+        "occurrence": "36",
+        "color": [
+          49,
+          136,
+          138
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 1384.16811678,
+        "centroidMm": {
+          "x": 100.0,
+          "y": 12.0,
+          "z": 22.863219264648
+        }
+      },
+      {
+        "partId": 18,
+        "name": "压头轴",
+        "occurrence": "37",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 904.77868423,
+        "centroidMm": {
+          "x": 100.0,
+          "y": 0.0,
+          "z": 27.0
+        }
+      },
+      {
+        "partId": 19,
+        "name": "圆柱压头",
+        "occurrence": "38",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 4574.15890363,
+        "centroidMm": {
+          "x": 100.0,
+          "y": 0.0,
+          "z": 27.0
+        }
+      }
+    ],
+    "instanceOrder": "step",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          10,
+          11,
+          12,
+          13,
+          14
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          6,
+          7,
+          8,
+          9
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          15,
+          16,
+          17,
+          18,
+          19
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "joints": [
+      {
+        "id": 0,
+        "name": "压头升降",
+        "enabled": true,
+        "jointType": "Translational",
+        "actionBodyId": 2,
+        "baseBodyId": 0,
+        "origin": {
+          "x": 100.0,
+          "y": 0,
+          "z": 7
+        },
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 0,
+        "name": "压头升降位移",
+        "enabled": true,
+        "targetJointId": 0,
+        "targetType": "Joint",
+        "motionType": "Translation",
+        "controlMode": "Position",
+        "expression": "step(t,0.01[s],0[mm],0.04[s],3[mm])-step(t,0.06[s],0[mm],0.09[s],3[mm])"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "圆线夹持与顶轮接触",
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "endTime": 0.1,
+        "stepSize": 0.0002,
+        "linearizedSubsteps": 1,
+        "integratorMaxIters": 50,
+        "integratorTol": 1e-07,
+        "integratorType": "EULER_IMPLICIT_LINEARIZED",
+        "solverType": "SPARSE_QR",
+        "usePreset": false
+      }
+    ],
+    "flexibleCables": [
+      {
+        "id": 0,
+        "name": "受压圆线",
+        "enabled": true,
+        "formulation": "ANCFCable",
+        "bodyIId": 0,
+        "bodyJId": 0,
+        "localI": {
+          "x": 0,
+          "y": 0,
+          "z": 40
+        },
+        "localJ": {
+          "x": 160,
+          "y": 0,
+          "z": 40
+        },
+        "endConditionI": "Clamped",
+        "endConditionJ": "Clamped",
+        "routeMode": "Waypoints",
+        "waypoints": [
+          {
+            "point": {
+              "x": 40,
+              "y": 0,
+              "z": 40
+            },
+            "clampMode": "Clamped",
+            "bodyId": 1
+          }
+        ],
+        "sectionMode": "Circular",
+        "outerDiameter": 4.0,
+        "innerDiameter": 0.0,
+        "youngModulus": 450.0,
+        "density": 1500.0,
+        "poissonRatio": 0.32,
+        "elementCount": 32,
+        "discretizationMode": "Uniform",
+        "stressFreeState": "Assembled",
+        "preloadForce": 0.0,
+        "restLengthScale": 1.0,
+        "minimumBendRadius": 45.0,
+        "rayleighBeta": 0.0008,
+        "rayleighAlpha": 0.0,
+        "contactEnabled": true,
+        "contactBodyIds": [
+          2
+        ],
+        "contactRadius": 2.0,
+        "contactStiffness": 10.0,
+        "contactDamping": 0.001,
+        "contactDampingDepth": 0.1,
+        "contactFriction": 0.1
+      }
+    ],
+    "bodies": [
+      {
+        "id": 0,
+        "name": "底座与两端夹持座",
+        "enabled": true,
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 0.5486068523296872,
+        "centerOfMass": {
+          "x": 80.486844374739,
+          "y": -0.0,
+          "z": -1.352758255478
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          241.951644877201,
+          3044.3135401431746,
+          3165.502423972751,
+          -2.5249345543914584e-14,
+          -1.5631907278639712,
+          3.3445576370495936e-15
+        ],
+        "geoEntityIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          10,
+          11,
+          12,
+          13,
+          14
+        ]
+      },
+      {
+        "id": 1,
+        "name": "中间卡箍",
+        "enabled": true,
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 0.03979537855344498,
+        "centerOfMass": {
+          "x": 34.0,
+          "y": 0.0,
+          "z": 18.784742756543
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          11.464876784156903,
+          9.552573674893905,
+          3.4146181646718854,
+          3.3201870809383586e-16,
+          -1.5087425708770753e-14,
+          3.0344405526795225e-16
+        ],
+        "geoEntityIds": [
+          6,
+          7,
+          8,
+          9
+        ]
+      },
+      {
+        "id": 2,
+        "name": "升降压头",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.04645963931785641,
+        "centerOfMass": {
+          "x": 100.0,
+          "y": 0.0,
+          "z": 15.920266976714
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          8.706311886783782,
+          6.344485150928637,
+          4.908311689743573,
+          4.2232366586536647e-16,
+          -1.0058283805847168e-14,
+          3.7239686640790097e-17
+        ],
+        "geoEntityIds": [
+          15,
+          16,
+          17,
+          18,
+          19
+        ]
+      }
+    ]
+  }
+}

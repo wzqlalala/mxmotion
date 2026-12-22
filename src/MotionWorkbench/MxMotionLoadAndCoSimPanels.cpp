@@ -1,9 +1,23 @@
+#include "MotionCore/MxNativeParameterBinding.h"
+#include "NativeMotionTypedPanels.h"
+#include "NativePhysicalInput.h"
+#include "MxParameterXml.h"
+#include "MxParameterMatch.h"
+#include "MxParameterValue.h"
+#include "MxParameterDeck.h"
 #include "MotionWorkbench/MxMotionPanelHelpers.h"
+#include "MotionCore/MxMotionCadLinks.h"
 #include "UiShell/MxAsyncTaskRunner.h"
 
 #include "NativeMnfPreview.h"
 #include "NativeMotionLoadExport.h"
+#include "MotionLoadPage.h"
+#include "MotionStructuralPages.h"
 #include "NativeMotionSolver.h"
+#include "NativeMotionGeometry.h"
+#include "NativeCablePartArchive.h"
+#include <QSaveFile>
+#include <QUuid>
 #include "mFramelessDialog.h"
 
 #include <QAbstractItemView>
@@ -17,7 +31,7 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QInputDialog>
+#include "MotionParameterPicker.h"
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QListWidget>
@@ -38,6 +52,9 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <memory>
+#include <QPointer>
+#include <QSet>
 
 namespace MxMotionUi
 {
@@ -54,7 +71,8 @@ namespace MxMotionUi
             btn->setMinimumHeight(h);
             btn->setMaximumHeight(h);
             btn->setMinimumWidth(minW);
-            btn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            // 文件行中输入框带拉伸权重。忽略按钮尺寸提示时，布局会把浏览按钮压到行外。
+            btn->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
             btn->setProperty("mxBtnNoTheme", true);
             btn->setProperty("mxBtnNoMinCap", true);
             if (primary)
@@ -66,7 +84,7 @@ namespace MxMotionUi
                     "QPushButton:disabled { background-color:%6; color:%7; border-color:%8; }")
                     .arg(MxFunctions::UiPalette::actionHex(), MxFunctions::UiPalette::onActionHex())
                     .arg(r)
-                    .arg(h)
+                    .arg(qMax(1,h-2))
                     .arg(MxFunctions::UiPalette::actionHoverHex(),
                          MxFunctions::UiPalette::panelHex(),
                          MxFunctions::UiPalette::disabledHex(),
@@ -83,7 +101,7 @@ namespace MxMotionUi
                          MxFunctions::UiPalette::textHex(),
                          MxFunctions::UiPalette::borderHex())
                     .arg(r)
-                    .arg(h)
+                    .arg(qMax(1,h-2))
                     .arg(MxFunctions::UiPalette::hoverHex(),
                          MxFunctions::UiPalette::focusHex(),
                          MxFunctions::UiPalette::disabledHex()));
@@ -139,6 +157,9 @@ namespace MxMotionUi
             double youngModulusMpa = 206000.0;
             double poissonRatio = 0.30;
             double densityKgMm3 = 7.85e-6;
+            QJsonArray interfaces;
+            int modeCount=6;
+            double cutoff=0;
         };
 
         bool parseExternalTetMeshFile(const QString& filePath, ParsedExternalTetMesh& out, QString& outErr)
@@ -153,6 +174,20 @@ namespace MxMotionUi
             const QStringList lines = content.split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
             const QString suffix = QFileInfo(filePath).suffix().toLower();
 
+            const bool tonne=content.startsWith("$ MX_UNITS=N,MM,S,TONNE") || content.startsWith("** MX_UNITS=N,MM,S,TONNE");
+            std::map<int,std::vector<int>> patchIds;
+            if (tonne) for (const auto& line:lines) {
+                if (!line.startsWith("$ MX_") && !line.startsWith("** MX_")) continue;
+                const auto fields=line.simplified().split(' ');
+                if (fields.size()<4) continue;
+                if (fields[1]=="MX_PATCH") {
+                    const int group=fields[2].toInt();
+                    for (int k=3;k<fields.size();++k) patchIds[group].push_back(fields[k].toInt());
+                } else if (fields[1]=="MX_MODES") {
+                    out.modeCount=std::clamp(fields[2].toInt(),1,1000);
+                    out.cutoff=std::max(0.,fields[3].toDouble());
+                }
+            }
             std::map<int, QVector3D> nodeById;
             std::vector<std::array<int, 4>> rawTets;
 
@@ -163,7 +198,25 @@ namespace MxMotionUi
                     const QString ln = lines[li].trimmed();
                     if (ln.startsWith(QLatin1Char('$')))
                         continue;
-                    if (ln.startsWith(QStringLiteral("GRID"), Qt::CaseInsensitive))
+                    if (ln.startsWith("GRID*",Qt::CaseInsensitive) || ln.startsWith("MAT1*",Qt::CaseInsensitive)) {
+                        const auto continuation=lines.value(li+1);
+                        if (!continuation.startsWith("*")) {outErr="大字段网格或材料卡片缺少续行。";return false;}
+                        ++li;
+                        double x,y,z;
+                        if (ln.startsWith("GRID*",Qt::CaseInsensitive)) {
+                            const int id=ln.mid(8,16).trimmed().toInt();
+                            if (id<=0 || ln.mid(24,16).trimmed().toInt()!=0 || !parseFeFloatToken(ln.mid(40,16),x) ||
+                                !parseFeFloatToken(ln.mid(56,16),y) || !parseFeFloatToken(continuation.mid(8,16),z)) {
+                                outErr="大字段网格坐标无效，或节点未转换至全局坐标系。";return false;
+                            }
+                            nodeById[id]=QVector3D(float(x),float(y),float(z));
+                        } else {
+                            if (parseFeFloatToken(ln.mid(24,16),x) && x>0) out.youngModulusMpa=x;
+                            if (parseFeFloatToken(ln.mid(56,16),y) && y>-1 && y<.5) out.poissonRatio=y;
+                            if (parseFeFloatToken(continuation.mid(8,16),z) && z>0) out.densityKgMm3=z;
+                        }
+                    }
+                    else if (ln.startsWith(QStringLiteral("GRID"), Qt::CaseInsensitive))
                     {
                         if (ln.contains(QLatin1Char(',')))
                         {
@@ -354,6 +407,16 @@ namespace MxMotionUi
                 idTo1Based[kv.first] = static_cast<uint32_t>(out.nodesMm.size());
             }
 
+            if (tonne) out.densityKgMm3*=1000.;
+            for (const auto& group:patchIds) {
+                QJsonArray nodes;
+                for (int id:group.second) {
+                    auto it=idTo1Based.find(id);
+                    if (it==idTo1Based.end()) {outErr="接口节点号不在网格中。";return false;}
+                    nodes.append(int(it->second)-1);
+                }
+                out.interfaces.append(nodes);
+            }
             out.tets1Based.clear();
             for (const auto& rt : rawTets)
             {
@@ -362,8 +425,9 @@ namespace MxMotionUi
                 auto i2 = idTo1Based.find(rt[2]);
                 auto i3 = idTo1Based.find(rt[3]);
                 if (i0 == idTo1Based.end() || i1 == idTo1Based.end() ||
-                    i2 == idTo1Based.end() || i3 == idTo1Based.end())
-                    continue;
+                    i2 == idTo1Based.end() || i3 == idTo1Based.end()) {
+                    outErr="四面体引用未知节点，无法还原完整模型。";return false;
+                }
                 uint32_t a = i0->second, b = i1->second, c = i2->second, d = i3->second;
                 const QVector3D& pa = out.nodesMm[a - 1];
                 const QVector3D& pb = out.nodesMm[b - 1];
@@ -393,6 +457,8 @@ namespace MxMotionUi
             QString description;
             QString minValue;
             QString maxValue;
+            QString valueType = "Real";
+            QString valueReference;
 
             bool isModified() const
             {
@@ -411,6 +477,8 @@ namespace MxMotionUi
             QString causality = QStringLiteral("input");
             QString binding;
             QString unit;
+            QString dataType = "Real";
+            QString description;
         };
 
         struct OneDimDeckState
@@ -422,7 +490,23 @@ namespace MxMotionUi
             QVector<OneDimParamEntry> params;
             QVector<OneDimPortEntry> inputPorts;
             QVector<OneDimPortEntry> outputPorts;
+            MotionOcc::ParameterExchange::SourcePolicy policy;
         };
+
+        void readOneDimPorts(const QJsonObject& data,OneDimDeckState& deck)
+        {
+            for(bool output:{false,true}){
+                const auto rows=MotionOcc::ParameterExchange::portRows(data,output).toArray();
+                auto& ports=output?deck.outputPorts:deck.inputPorts;
+                for (const auto& v:rows){
+                    const auto row=v.toObject();
+                    const auto name=MotionOcc::ParameterExchange::portName(row);
+                    if(name.isEmpty())continue;
+                    ports.push_back({name,output?"output":"input",MotionOcc::ParameterExchange::portChannel(row),
+                                     row["unit"].toString(),row["dataType"].toString("Real"),row["description"].toString()});
+                }
+            }
+        }
 
         QString classifyOneDimCategory(const QString& name, const QString& unit, const QString& desc)
         {
@@ -452,78 +536,45 @@ namespace MxMotionUi
             return QStringLiteral("其它");
         }
 
-        struct ThreeDimParamTarget
+        struct PlantChannelCand { QString key,label,unit,suggestedVar; };
+        QVector<PlantChannelCand> plantCandidates(const MotionOcc::NativeMotionDocument& doc,bool input)
         {
-            QString bindingKey; // collection:id:field
-            QString displayLabel;
-            QString category;
-            QString unit;
-            double currentVal = 0.0;
-        };
-
-        QVector<ThreeDimParamTarget> collectThreeDimParameterTargets(const MotionOcc::NativeMotionDocument& doc)
-        {
-            struct Spec { const char* col; const char* field; const char* cat; const char* cnProp; const char* unit; };
-            static const Spec kSpecs[] = {
-                {"electricMotors",      "torqueConstant",    "电机与驱动", "转矩常数Kt",   "N·m/A"},
-                {"electricMotors",      "windingResistance", "电机与驱动", "绕组电阻R",    "Ω"},
-                {"electricMotors",      "windingInductance", "电机与驱动", "绕组电感L",    "H"},
-                {"electricMotors",      "rotorInertia",      "电机与驱动", "转子惯量J",    "kg·mm²"},
-                {"inverters",           "ratedVoltage",      "电机与驱动", "额定母线电压", "V"},
-                {"inverters",           "maxCurrent",        "电机与驱动", "峰值限流",     "A"},
-                {"dcSources",           "voltage",           "电机与驱动", "电源电压",     "V"},
-                {"drives",              "constantValue",     "电机与驱动", "驱动给定幅值", "°/s"},
-                {"drives",              "effortLimit",       "电机与驱动", "驱动出力限幅", "N·mm"},
-                {"ehaActuators",        "maxForce",          "液压与阀缸", "EHA最大推力",  "N"},
-                {"emaActuators",        "screwLead",         "电机与驱动", "EMA丝杠导程",  "mm"},
-                {"hydraulicCylinders",  "pistonDiameter",    "液压与阀缸", "活塞缸径D",    "mm"},
-                {"hydraulicCylinders",  "rodDiameter",       "液压与阀缸", "活塞杆径d",    "mm"},
-                {"hydraulicCylinders",  "stroke",            "液压与阀缸", "工作行程S",    "mm"},
-                {"hydraulicCylinders",  "initialPressureA",  "液压与阀缸", "无杆腔初压",   "MPa"},
-                {"hydraulicCylinders",  "initialPressureB",  "液压与阀缸", "有杆腔初压",   "MPa"},
-                {"hydraulicNodes",      "pressureMPa",       "液压与阀缸", "节点油压",     "MPa"},
-                {"hydraulicComponents", "ratedFlowLpm",      "液压与阀缸", "额定流量",     "L/min"},
-                {"proportionalValves",  "ratedFlowLpm",      "液压与阀缸", "比例阀流量",   "L/min"},
-                {"servoValves",         "ratedFlowLpm",      "液压与阀缸", "伺服阀流量",   "L/min"},
-                {"controllers",         "kp",                "控制器增益", "比例增益Kp",   "-"},
-                {"controllers",         "ki",                "控制器增益", "积分增益Ki",   "1/s"},
-                {"controllers",         "kd",                "控制器增益", "微分增益Kd",   "s"},
-                {"controllers",         "setpoint",          "控制器增益", "目标设定值",   "-"},
-                {"springs",             "stiffness",         "弹簧与阻尼", "刚度系数K",    "N/mm"},
-                {"springs",             "damping",           "弹簧与阻尼", "阻尼系数C",    "N·s/mm"},
-                {"springs",             "freeValue",         "弹簧与阻尼", "自由长度/角",  "mm"},
-                {"springs",             "preload",           "弹簧与阻尼", "预紧载荷",     "N"},
-                {"couplings",           "gearRatio",         "其它",       "传动比i",      "-"},
-                {"vectorForces",        "magnitude",         "其它",       "外载荷幅值",   "N"}
-            };
-
-            QVector<ThreeDimParamTarget> out;
-            for (const auto& sp : kSpecs)
-            {
-                const QString col = QString::fromLatin1(sp.col);
-                const QString fld = QString::fromLatin1(sp.field);
-                for (const auto& v : doc.collection(col))
-                {
-                    const QJsonObject o = v.toObject();
-                    if (!o.contains(fld) || !o.value(fld).isDouble())
-                        continue;
-                    const int id = o.value(QStringLiteral("id")).toInt(-1);
-                    const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("%1_%2").arg(col).arg(id));
-                    ThreeDimParamTarget t;
-                    t.bindingKey   = QStringLiteral("%1:%2:%3").arg(col).arg(id).arg(fld);
-                    t.displayLabel = QStringLiteral("%1 · %2").arg(nm, QString::fromUtf8(sp.cnProp));
-                    t.category     = QString::fromUtf8(sp.cat);
-                    t.unit         = QString::fromUtf8(sp.unit);
-                    t.currentVal   = o.value(fld).toDouble();
-                    out.push_back(t);
+            QVector<PlantChannelCand> out;
+            auto add=[&](const QString& col,const QString& property,const QString& prefix,const QString& title) {
+                for(const auto& v:doc.collection(col)) {
+                    const auto row=v.toObject();
+                    if(!row["enabled"].toBool(true) || (col=="bodies" && row["isFixed"].toBool())) continue;
+                    const auto id=QString::number(row["id"].toInt());
+                    const auto key=col+":"+id+":"+property;
+                    const auto unit=MotionOcc::plantChannelUnit(doc,key);
+                    if(unit.isEmpty() || unit=="未确定") continue;
+                    const auto name=row["name"].toString(col+id);
+                    out.push_back({key,name+" · "+title+" ["+unit+"]",unit,prefix+id});
                 }
+            };
+            if(input) {
+                add("controlInputs","Value","u_ctrl_","控制输入");
+                add("drives","Command","u_drv_","驱动");
+                for(const auto* kind:{"electricMotors","inverters","ehaActuators","emaActuators",
+                    "hydraulicCylinders","hydraulicMotors","powerSupplies","vectorForces"})
+                    add(kind,"Command","u_"+QString::fromLatin1(kind)+"_","指令");
+            } else {
+                add("sensors","Value","y_sen_","测量值");
+                add("joints","Position","y_jq_","位置");
+                add("joints","Velocity","y_jv_","速度");
+                add("bodies","VelocityMag","y_bv_","合速度");
             }
             return out;
         }
 
+        using MotionOcc::collectThreeDimParameterTargets;
+        using MotionOcc::ThreeDimParamTarget;
+
         bool parseFmiModelDescriptionXml(const QByteArray& xmlBytes, OneDimDeckState& outDeck, QString& outErr)
         {
             QXmlStreamReader xr(xmlBytes);
+            MotionOcc::ParameterExchange::DeclaredTypes types;
+            QString element;
             OneDimDeckState parsed;
             bool sawRoot = false;
             OneDimParamEntry curVar;
@@ -534,10 +585,11 @@ namespace MxMotionUi
             while (!xr.atEnd())
             {
                 xr.readNext();
+                if (types.visit(xr)) continue;
                 if (xr.isStartElement())
                 {
                     const QString tag = xr.name().toString();
-                    const auto attrs = xr.attributes();
+                    const auto attrs = types.resolve(xr.attributes());
                     if (tag == QLatin1String("fmiModelDescription"))
                     {
                         sawRoot = true;
@@ -549,14 +601,19 @@ namespace MxMotionUi
                             : QStringLiteral("FMU_1D_Model");
                         parsed.generationTool = attrs.value(QStringLiteral("generationTool")).toString();
                     }
-                    else if (tag == QLatin1String("ScalarVariable") ||
+                    else if (!inScalarVar && (tag == QLatin1String("ScalarVariable") ||
                              tag == QLatin1String("Float64") || tag == QLatin1String("Float32") ||
-                             tag == QLatin1String("Int32") || tag == QLatin1String("Boolean"))
+                             tag == QLatin1String("Int32") || tag == QLatin1String("Boolean") || tag == QLatin1String("String")))
                     {
                         inScalarVar = true;
+                        element = tag;
                         curVar = OneDimParamEntry{};
+                        curVar.currentValue.clear();curVar.defaultValue.clear();
                         curPort = OneDimPortEntry{};
                         curVar.name = attrs.value(QStringLiteral("name")).toString();
+                        curVar.valueType = tag=="ScalarVariable"?"Real":tag;
+                        curVar.valueReference = attrs.value("valueReference").toString();
+                        curPort.dataType=curVar.valueType;
                         curVar.description = attrs.value(QStringLiteral("description")).toString();
                         curCausality = (attrs.hasAttribute(QStringLiteral("causality"))
                             ? attrs.value(QStringLiteral("causality")).toString()
@@ -576,12 +633,14 @@ namespace MxMotionUi
 
                         // FMI 3.0 直接在 Float64 等单标签上结束
                         curPort.name = curVar.name;
+                        curPort.description = curVar.description;
                         curPort.causality = curCausality;
                         curPort.unit = curVar.unit;
                     }
                     else if (inScalarVar && (tag == QLatin1String("Real") || tag == QLatin1String("Integer") ||
                                              tag == QLatin1String("Boolean") || tag == QLatin1String("String")))
                     {
+                        curPort.dataType=curVar.valueType=tag;
                         if (attrs.hasAttribute(QStringLiteral("start")))
                         {
                             curVar.defaultValue = attrs.value(QStringLiteral("start")).toString();
@@ -601,9 +660,7 @@ namespace MxMotionUi
                 else if (xr.isEndElement())
                 {
                     const QString tag = xr.name().toString();
-                    if (inScalarVar && (tag == QLatin1String("ScalarVariable") ||
-                                        tag == QLatin1String("Float64") || tag == QLatin1String("Float32") ||
-                                        tag == QLatin1String("Int32") || tag == QLatin1String("Boolean")))
+                    if (inScalarVar && element==tag)
                     {
                         inScalarVar = false;
                         if (curCausality == QLatin1String("input"))
@@ -614,11 +671,7 @@ namespace MxMotionUi
                         {
                             parsed.outputPorts.push_back(curPort);
                         }
-                        else if (curCausality == QLatin1String("parameter") ||
-                                 curCausality == QLatin1String("calculatedparameter") ||
-                                 curVariability == QLatin1String("fixed") ||
-                                 curVariability == QLatin1String("tunable") ||
-                                 !curVar.defaultValue.isEmpty())
+                        else if (MotionOcc::ParameterExchange::writableScalar(curCausality,curVariability,curVar.defaultValue))
                         {
                             curVar.category = classifyOneDimCategory(curVar.name, curVar.unit, curVar.description);
                             parsed.params.push_back(curVar);
@@ -626,9 +679,13 @@ namespace MxMotionUi
                     }
                 }
             }
-            if (!sawRoot && parsed.params.isEmpty() && parsed.inputPorts.isEmpty() && parsed.outputPorts.isEmpty())
+            if (xr.hasError()) {
+                outErr=QStringLiteral("一维模型 XML 第 %1 行有误。%2").arg(xr.lineNumber()).arg(xr.errorString());
+                return false;
+            }
+            if (!sawRoot || (parsed.params.isEmpty() && parsed.inputPorts.isEmpty() && parsed.outputPorts.isEmpty()))
             {
-                outErr = QStringLiteral("未在 XML 中解析到有效的 FMI modelDescription 结构。");
+                outErr = QStringLiteral("XML 中未找到有初值的可写参数或输入输出端口。");
                 return false;
             }
             outDeck = std::move(parsed);
@@ -687,6 +744,9 @@ namespace MxMotionUi
                 }
                 const QJsonObject root = jd.object();
                 OneDimDeckState deck;
+                deck.policy.read(root);
+                deck.autoSyncToSolver=root["autoSyncToSolver"].toBool(true);
+                deck.generationTool=root["generationTool"].toString();
                 deck.modelName = root.value(QStringLiteral("modelName")).toString(QFileInfo(filePath).completeBaseName());
                 deck.fmiVersion = root.value(QStringLiteral("fmiVersion")).toString(QStringLiteral("JSON"));
                 for (const auto& pv : root.value(QStringLiteral("parameters")).toArray())
@@ -694,46 +754,29 @@ namespace MxMotionUi
                     const QJsonObject po = pv.toObject();
                     OneDimParamEntry p;
                     p.name = po.value(QStringLiteral("name")).toString();
-                    p.defaultValue = po.value(QStringLiteral("defaultValue")).toVariant().toString();
-                    p.currentValue = po.contains(QStringLiteral("currentValue"))
-                        ? po.value(QStringLiteral("currentValue")).toVariant().toString()
-                        : (po.contains(QStringLiteral("value")) ? po.value(QStringLiteral("value")).toVariant().toString() : p.defaultValue);
-                    if (p.defaultValue.isEmpty()) p.defaultValue = p.currentValue;
-                    p.unit = po.value(QStringLiteral("unit")).toString();
-                    p.targetBinding = po.value(QStringLiteral("targetBinding")).toString();
-                    p.description = po.value(QStringLiteral("description")).toString();
+                    p.valueType=po.value("valueType").toString("Real");
+                    MotionOcc::ParameterExchange::readFields(p,po);
+                    p.targetBinding=MotionOcc::ParameterExchange::canonicalKey(po["targetBinding"].toString(po["binding"].toString()));
                     p.category = po.value(QStringLiteral("category")).toString(classifyOneDimCategory(p.name, p.unit, p.description));
                     if (!p.name.isEmpty())
                         deck.params.push_back(p);
                 }
-                for (auto it = root.begin(); it != root.end(); ++it)
-                {
-                    if (it.value().isDouble() && it.key() != QLatin1String("schemaVersion"))
-                    {
+                if(!root["parameters"].isArray()){
+                    for(auto it=root.begin();it!=root.end();++it) {
+                        if(!MotionOcc::ParameterExchange::scalarDeckField(it.key()) ||
+                           (!it.value().isDouble() && !it.value().isBool()))continue;
                         OneDimParamEntry p;
-                        p.name = it.key();
-                        p.defaultValue = QString::number(it.value().toDouble(), 'g', 12);
-                        p.currentValue = p.defaultValue;
-                        p.category = classifyOneDimCategory(p.name, QString(), QString());
-                        deck.params.push_back(p);
+                        p.name=it.key();
+                        if(it.value().isBool()){
+                            p.valueType="Boolean";
+                            p.defaultValue=it.value().toBool()?"true":"false";
+                        } else p.defaultValue=QString::number(it.value().toDouble(),'g',15);
+                        p.currentValue=p.defaultValue;
+                        p.category=classifyOneDimCategory(p.name,{},{});
+                        deck.params.append(p);
                     }
                 }
-                for (const auto& iv : root.value(QStringLiteral("inputPorts")).toArray())
-                {
-                    const QJsonObject io = iv.toObject();
-                    deck.inputPorts.push_back({io.value(QStringLiteral("name")).toString(),
-                                               QStringLiteral("input"),
-                                               io.value(QStringLiteral("binding")).toString(),
-                                               io.value(QStringLiteral("unit")).toString()});
-                }
-                for (const auto& ov : root.value(QStringLiteral("outputPorts")).toArray())
-                {
-                    const QJsonObject oo = ov.toObject();
-                    deck.outputPorts.push_back({oo.value(QStringLiteral("name")).toString(),
-                                                QStringLiteral("output"),
-                                                oo.value(QStringLiteral("binding")).toString(),
-                                                oo.value(QStringLiteral("unit")).toString()});
-                }
+                readOneDimPorts(root,deck);
                 outDeck = std::move(deck);
                 return true;
             }
@@ -778,38 +821,6 @@ namespace MxMotionUi
             return true;
         }
 
-        int autoMatchOneDimBindings(OneDimDeckState& deck, const MotionOcc::NativeMotionDocument& doc)
-        {
-            const auto targets = collectThreeDimParameterTargets(doc);
-            int boundCnt = 0;
-            for (auto& p : deck.params)
-            {
-                if (!p.targetBinding.trimmed().isEmpty())
-                {
-                    ++boundCnt;
-                    continue;
-                }
-                const QString pn = p.name.toLower();
-                for (const auto& t : targets)
-                {
-                    const QString fieldPart = t.bindingKey.section(QLatin1Char(':'), 2, 2).toLower();
-                    if (pn == fieldPart || pn.endsWith(QLatin1Char('_') + fieldPart) ||
-                        pn.endsWith(QLatin1Char('.') + fieldPart) ||
-                        (fieldPart == QLatin1String("stiffness") && (pn.contains(QStringLiteral("stiff")) || pn == QLatin1String("k"))) ||
-                        (fieldPart == QLatin1String("damping") && (pn.contains(QStringLiteral("damp")) || pn == QLatin1String("c"))) ||
-                        (fieldPart == QLatin1String("torqueconstant") && (pn.contains(QStringLiteral("kt")) || pn.contains(QStringLiteral("torque_const")))) ||
-                        (fieldPart == QLatin1String("windingresistance") && (pn.contains(QStringLiteral("res")) || pn == QLatin1String("r_phase"))) ||
-                        (fieldPart == QLatin1String("pistondiameter") && pn.contains(QStringLiteral("piston"))))
-                    {
-                        p.targetBinding = t.bindingKey;
-                        ++boundCnt;
-                        break;
-                    }
-                }
-            }
-            return boundCnt;
-        }
-
         QJsonObject serializeOneDimDeck(const OneDimDeckState& deck)
         {
             QJsonArray pArr, inArr, outArr;
@@ -824,7 +835,9 @@ namespace MxMotionUi
                     {QStringLiteral("targetBinding"), p.targetBinding},
                     {QStringLiteral("description"), p.description},
                     {QStringLiteral("minValue"), p.minValue},
-                    {QStringLiteral("maxValue"), p.maxValue}
+                    {QStringLiteral("maxValue"), p.maxValue},
+                    {QStringLiteral("valueType"), p.valueType},
+                    {QStringLiteral("valueReference"), p.valueReference}
                 });
             }
             for (const auto& ip : deck.inputPorts)
@@ -833,7 +846,10 @@ namespace MxMotionUi
                     {QStringLiteral("name"), ip.name},
                     {QStringLiteral("causality"), ip.causality},
                     {QStringLiteral("binding"), ip.binding},
-                    {QStringLiteral("unit"), ip.unit}
+                    {QStringLiteral("motionBinding"), ip.binding},
+                    {QStringLiteral("unit"), ip.unit},
+                    {"dataType", ip.dataType},
+                    {"description", ip.description}
                 });
             }
             for (const auto& op : deck.outputPorts)
@@ -842,7 +858,10 @@ namespace MxMotionUi
                     {QStringLiteral("name"), op.name},
                     {QStringLiteral("causality"), op.causality},
                     {QStringLiteral("binding"), op.binding},
-                    {QStringLiteral("unit"), op.unit}
+                    {QStringLiteral("motionBinding"), op.binding},
+                    {QStringLiteral("unit"), op.unit},
+                    {"dataType", op.dataType},
+                    {"description", op.description}
                 });
             }
             return QJsonObject{
@@ -868,25 +887,10 @@ namespace MxMotionUi
                 const QJsonObject po = pv.toObject();
                 OneDimParamEntry p;
                 p.name = po.value(QStringLiteral("name")).toString();
-                auto jsonValToStr = [](const QJsonValue& v) -> QString {
-                    if (v.isString()) return v.toString();
-                    if (v.isDouble()) return QString::number(v.toDouble(), 'g', 12);
-                    if (v.isBool())   return v.toBool() ? QStringLiteral("1") : QStringLiteral("0");
-                    return QString();
-                };
-                p.currentValue = jsonValToStr(po.value(QStringLiteral("currentValue")));
-                if (p.currentValue.isEmpty())
-                    p.currentValue = jsonValToStr(po.value(QStringLiteral("value")));
-                p.defaultValue = jsonValToStr(po.value(QStringLiteral("defaultValue")));
-                if (p.defaultValue.isEmpty())
-                    p.defaultValue = p.currentValue;
-                p.unit = po.value(QStringLiteral("unit")).toString();
-                p.category = po.value(QStringLiteral("category")).toString(QStringLiteral("其它"));
-                p.targetBinding = po.value(QStringLiteral("targetBinding")).toString(
-                    po.value(QStringLiteral("binding")).toString());
-                p.description = po.value(QStringLiteral("description")).toString();
-                p.minValue = jsonValToStr(po.value(QStringLiteral("minValue")));
-                p.maxValue = jsonValToStr(po.value(QStringLiteral("maxValue")));
+                p.valueType=po.value("valueType").toString("Real");
+                MotionOcc::ParameterExchange::readFields(p,po);
+                p.category=po.value("category").toString(classifyOneDimCategory(p.name,p.unit,p.description));
+                p.targetBinding=MotionOcc::ParameterExchange::canonicalKey(po["targetBinding"].toString(po["binding"].toString()));
                 deck.params.push_back(p);
             }
             const QJsonObject ovObj = obj.value(QStringLiteral("parameterOverrides")).toObject();
@@ -897,29 +901,47 @@ namespace MxMotionUi
                     if (ovObj.contains(p.name))
                     {
                         const QJsonValue v = ovObj.value(p.name);
-                        p.currentValue = v.isDouble() ? QString::number(v.toDouble(), 'g', 12) : v.toString(p.currentValue);
+                        p.currentValue=MotionOcc::ParameterExchange::scalarText(v,p.currentValue);
                     }
                 }
             }
-            for (const auto& iv : obj.value(QStringLiteral("inputPorts")).toArray())
-            {
-                const QJsonObject io = iv.toObject();
-                deck.inputPorts.push_back({io.value(QStringLiteral("name")).toString(),
-                                           io.value(QStringLiteral("causality")).toString(QStringLiteral("input")),
-                                           io.value(QStringLiteral("binding")).toString(),
-                                           io.value(QStringLiteral("unit")).toString()});
-            }
-            for (const auto& ov : obj.value(QStringLiteral("outputPorts")).toArray())
-            {
-                const QJsonObject oo = ov.toObject();
-                deck.outputPorts.push_back({oo.value(QStringLiteral("name")).toString(),
-                                            oo.value(QStringLiteral("causality")).toString(QStringLiteral("output")),
-                                            oo.value(QStringLiteral("binding")).toString(),
-                                            oo.value(QStringLiteral("unit")).toString()});
-            }
+            readOneDimPorts(obj,deck);
             return deck;
         }
     } // namespace
+
+    bool ParameterDeck::readFile(const QString& path,QJsonObject& data,QString& error)
+    {
+        OneDimDeckState parsed;
+        error.clear();
+        if (!parseOneDimModelDeckFile(path,parsed,error)) return false;
+        if (parsed.params.isEmpty() && parsed.inputPorts.isEmpty() && parsed.outputPorts.isEmpty()) {
+            error=QStringLiteral("文件中没有可用的参数或端口。");
+            return false;
+        }
+        data=serializeOneDimDeck(parsed);
+        return true;
+    }
+
+    bool ParameterDeck::writeFile(const QString& path,const QJsonObject& data,QString& error)
+    {
+        error.clear();
+        const auto ext=QFileInfo(path).suffix().toLower();
+        if (ext!="xml" && ext!="json") {
+            error=QStringLiteral("请选择 JSON 参数卡或 XML 参数说明。");
+            return false;
+        }
+        const auto bytes=ext=="xml"?MotionOcc::ParameterExchange::modelDescription(data,error):
+            QJsonDocument(data).toJson(QJsonDocument::Indented);
+        if (bytes.isEmpty()) return false;
+        QSaveFile output(path);
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes)!=bytes.size() || !output.commit()) {
+            error=QStringLiteral("写出一维参数失败。%1").arg(output.errorString());
+            return false;
+        }
+        return true;
+    }
+
 
     // =========================================================================
     // 1. 仿真结果归档 (.mxmres) 导出与导入（完整保存帧、传感器通道与柔性体云图数据）
@@ -928,8 +950,6 @@ namespace MxMotionUi
     {
         const int sid = (scenarioId >= 0) ? scenarioId : m_activeScenarioId;
         const MotionOcc::RigidResult* resPtr = solvedResultForScenario(sid);
-        if (!resPtr && m_hasSolvedResult)
-            resPtr = &m_lastResult;
         if (!resPtr || resPtr->frames.empty())
         {
             if (outError) *outError = QStringLiteral("当前尚无已求解的运动仿真结果可导出。");
@@ -937,7 +957,15 @@ namespace MxMotionUi
         }
 
         const MotionOcc::RigidResult resSnap = *resPtr;
-        const QByteArray docJsonBytes = QJsonDocument(m_motionDoc.root).toJson(QJsonDocument::Compact);
+        const auto found=m_inputsByScenario.find(sid);
+        if(found==m_inputsByScenario.end()) {
+            if(outError) *outError="未找到本次运行对应的模型快照，不能使用当前模型代替。";
+            return false;
+        }
+        const auto input=found->second;
+        auto root=input.document.root;
+        root["measurementView"]=m_motionDoc.root.value("measurementView");
+        const QByteArray docJsonBytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
         QString writeErr;
 
         MxUi::AsyncTaskOptions expOpts;
@@ -954,7 +982,8 @@ namespace MxMotionUi
             QDataStream out(&buf);
             out.setVersion(QDataStream::Qt_5_15);
 
-            out << qint32(1);
+            const auto surfaces=input.geometry?input.geometry->cableParts:nullptr;
+            out << qint32(surfaces?3:2);
             out << qint32(sid);
             out << docJsonBytes;
 
@@ -1008,15 +1037,35 @@ namespace MxMotionUi
                 out << QVector<double>(fb.modalBasis.shapes.cbegin(), fb.modalBasis.shapes.cend());
             }
 
-            QFile f(filePath);
-            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            {
-                writeErr = QStringLiteral("无法写入结果归档文件：%1").arg(filePath);
+            out << qint32(resSnap.termination) << resSnap.runId << resSnap.attemptedTime << resSnap.diagnostics
+                << QJsonDocument(resSnap.events).toJson(QJsonDocument::Compact);
+            out << input.document.bodyPartBindings << qint32(input.bodies.size());
+            for(const auto& b:input.bodies) {
+                out << qint32(b.body.id) << b.body.name << b.body.fixed << b.properties.massKg;
+                for(double x:b.properties.centerMm) out<<x;
+                for(double x:b.properties.inertiaKgM2) out<<x;
+            }
+            out << qint32(input.geometry?input.geometry->flexBodies.size():0);
+            if(input.geometry) for(const auto& fg:input.geometry->flexBodies)
+                out << qint32(fg.id) << qint32(fg.bodyId) << fg.youngModulus << fg.poissonRatio;
+            for(const auto& fb:resSnap.flexBodies) {
+                const auto& basis=fb.modalBasis;
+                out << QVector<double>(fb.contourMassFractions.begin(),fb.contourMassFractions.end())
+                    << qint32(basis.requestedCount) << basis.cutoffHz << basis.diagnostics
+                    << QVector<int>(basis.sourceModeIds.begin(),basis.sourceModeIds.end())
+                    << QVector<int>(basis.interfaceBodyIds.begin(),basis.interfaceBodyIds.end());
+                out<<qint32(basis.attachmentGroups.size());
+                for(const auto& group:basis.attachmentGroups) out<<QVector<int>(group.begin(),group.end());
+            }
+            if (surfaces) MotionOcc::CablePartArchive::write(out,*surfaces);
+            if(out.status()!=QDataStream::Ok) {writeErr="归档序列化失败，原文件未改动。";return false;}
+            QSaveFile f(filePath);
+            const auto compressed=qCompress(raw,5);
+            if(compressed.isEmpty() || !f.open(QIODevice::WriteOnly) || f.write("MXMR",4)!=4 ||
+               f.write(compressed)!=compressed.size() || !f.commit()) {
+                writeErr=QStringLiteral("结果归档未能完整保存，原文件未改动。%1").arg(f.errorString());
                 return false;
             }
-            f.write("MXMR", 4);
-            f.write(qCompress(raw, 5));
-            f.close();
             return true;
         });
 
@@ -1032,6 +1081,7 @@ namespace MxMotionUi
     bool MxMotionWorkbench::importMotionResultArchive(const QString& filePath, QString* outError)
     {
         MotionOcc::RigidResult loaded;
+        MotionOcc::NativeMotionInput snapshot;
         qint32 sid = -1;
         QString readErr;
 
@@ -1066,22 +1116,37 @@ namespace MxMotionUi
             qint32 ver = 0;
             QByteArray docJson;
             in >> ver >> sid >> docJson;
-            if (ver < 1)
+            if (ver < 1 || ver > 3)
             {
                 readErr = QStringLiteral("不支持的结果归档版本号。");
                 return false;
             }
 
+            auto invalid=[&](){readErr="归档内容缺失，或结果与时间轴不匹配。";return false;};
+            auto countOk=[&](int count,int bytes=4) {
+                return count>=0 && in.status()==QDataStream::Ok && qint64(count)*bytes<=in.device()->bytesAvailable();
+            };
+            const auto model=QJsonDocument::fromJson(docJson);
+            if(!model.isObject()) return invalid();
+            snapshot.document.root=model.object();
+            const auto scenario=snapshot.document.entity("scenarios",sid);
+            snapshot.scenario.id=sid;
+            snapshot.scenario.name=scenario.value("name").toString();
+            snapshot.scenario.duration=scenario.value("endTime").toDouble();
+            snapshot.scenario.step=scenario.value("stepSize").toDouble();
             qint32 nFrames = 0;
             in >> nFrames;
-            loaded.frames.resize(std::max(0, nFrames));
+            if(nFrames==0 || !countOk(nFrames,16)) return invalid();
+            loaded.frames.resize(nFrames);
             for (qint32 fi = 0; fi < nFrames; ++fi)
             {
                 auto& fr = loaded.frames[static_cast<std::size_t>(fi)];
                 in >> fr.seconds;
+                if(!std::isfinite(fr.seconds) || (fi && fr.seconds<=loaded.frames[fi-1].seconds)) return invalid();
                 qint32 nb = 0;
                 in >> nb;
-                fr.bodies.resize(std::max(0, nb));
+                if(!countOk(nb,108)) return invalid();
+                fr.bodies.resize(nb);
                 for (qint32 bi = 0; bi < nb; ++bi)
                 {
                     auto& bs = fr.bodies[static_cast<std::size_t>(bi)];
@@ -1095,7 +1160,8 @@ namespace MxMotionUi
                 }
                 qint32 nj = 0;
                 in >> nj;
-                fr.joints.resize(std::max(0, nj));
+                if(!countOk(nj,20)) return invalid();
+                fr.joints.resize(nj);
                 for (qint32 ji = 0; ji < nj; ++ji)
                 {
                     qint32 jid = 0;
@@ -1106,13 +1172,15 @@ namespace MxMotionUi
 
             qint32 nCh = 0;
             in >> nCh;
-            loaded.channels.resize(std::max(0, nCh));
+            if(!countOk(nCh,20)) return invalid();
+            loaded.channels.resize(nCh);
             for (qint32 ci = 0; ci < nCh; ++ci)
             {
                 auto& ch = loaded.channels[static_cast<std::size_t>(ci)];
                 qint32 srcId = 0, comps = 1;
                 QVector<double> vals;
                 in >> ch.sourceType >> srcId >> ch.variable >> ch.unit >> comps >> vals;
+                if(comps<1 || qint64(comps)*nFrames!=vals.size()) return invalid();
                 ch.sourceId = srcId;
                 ch.components = comps;
                 ch.values.assign(vals.cbegin(), vals.cend());
@@ -1120,7 +1188,8 @@ namespace MxMotionUi
 
             qint32 nFlex = 0;
             in >> nFlex;
-            loaded.flexBodies.resize(std::max(0, nFlex));
+            if(!countOk(nFlex,24)) return invalid();
+            loaded.flexBodies.resize(nFlex);
             for (qint32 k = 0; k < nFlex; ++k)
             {
                 auto& fb = loaded.flexBodies[static_cast<std::size_t>(k)];
@@ -1139,13 +1208,16 @@ namespace MxMotionUi
 
                 qint32 nPos = 0, nIp = 0, nMc = 0;
                 in >> nPos;
-                fb.nodePositions.resize(std::max(0, nPos));
+                if(!countOk(nPos,4)) return invalid();
+                fb.nodePositions.resize(nPos);
                 for (qint32 i = 0; i < nPos; ++i) { QVector<double> v; in >> v; fb.nodePositions[i].assign(v.cbegin(), v.cend()); }
                 in >> nIp;
-                fb.interfacePoses.resize(std::max(0, nIp));
+                if(!countOk(nIp,4)) return invalid();
+                fb.interfacePoses.resize(nIp);
                 for (qint32 i = 0; i < nIp; ++i) { QVector<double> v; in >> v; fb.interfacePoses[i].assign(v.cbegin(), v.cend()); }
                 in >> nMc;
-                fb.modalCoordinates.resize(std::max(0, nMc));
+                if(!countOk(nMc,4)) return invalid();
+                fb.modalCoordinates.resize(nMc);
                 for (qint32 i = 0; i < nMc; ++i) { QVector<double> v; in >> v; fb.modalCoordinates[i].assign(v.cbegin(), v.cend()); }
 
                 in >> fb.modalBasis.kind >> resCnt >> freqs >> shapes;
@@ -1153,6 +1225,70 @@ namespace MxMotionUi
                 fb.modalBasis.frequenciesHz.assign(freqs.cbegin(), freqs.cend());
                 fb.modalBasis.shapes.assign(shapes.cbegin(), shapes.cend());
             }
+            if(ver>=2) {
+                qint32 reason=-1,bodyCount=0,materialCount=0;
+                QByteArray eventBytes;
+                in >> reason >> loaded.runId >> loaded.attemptedTime >> loaded.diagnostics >> eventBytes;
+                if(reason<0 || reason>int(MotionOcc::ResultTermination::ConstraintConflict)) return invalid();
+                loaded.termination=MotionOcc::ResultTermination(reason);
+                const auto events=QJsonDocument::fromJson(eventBytes);
+                if(!events.isArray()) return invalid();
+                loaded.events=events.array();
+                in >> snapshot.document.bodyPartBindings >> bodyCount;
+                if(!countOk(bodyCount,80)) return invalid();
+                for(int i=0;i<bodyCount;++i) {
+                    MotionOcc::PreparedBody b;
+                    qint32 id=0;
+                    in >> id >> b.body.name >> b.body.fixed >> b.properties.massKg;
+                    b.body.id=id;
+                    b.body.massKg=b.properties.massKg;
+                    for(double& x:b.properties.centerMm) in>>x;
+                    for(double& x:b.properties.inertiaKgM2) in>>x;
+                    snapshot.bodies.push_back(b);
+                }
+                in>>materialCount;
+                if(!countOk(materialCount,24)) return invalid();
+                auto geometry=std::make_shared<MotionOcc::NativeMotionGeometry>();
+                for(int i=0;i<materialCount;++i) {
+                    MotionOcc::NativeFlexGeometry fg;
+                    qint32 id=0,bodyId=0;in>>id>>bodyId>>fg.youngModulus>>fg.poissonRatio;
+                    fg.id=id; fg.bodyId=bodyId;
+                    geometry->flexBodies.push_back(std::move(fg));
+                }
+                snapshot.geometry=geometry;
+                for(auto& fb:loaded.flexBodies) {
+                    auto& basis=fb.modalBasis;
+                    QVector<double> masses;QVector<int> modes,interfaces;
+                    qint32 requested=0,count=0;
+                    in>>masses>>requested>>basis.cutoffHz>>basis.diagnostics>>modes>>interfaces>>count;
+                    if(!countOk(count)) return invalid();
+                    fb.contourMassFractions.assign(masses.begin(),masses.end());
+                    basis.requestedCount=requested;
+                    basis.sourceModeIds.assign(modes.begin(),modes.end());
+                    basis.interfaceBodyIds.assign(interfaces.begin(),interfaces.end());
+                    for(int i=0;i<count;++i) {
+                        QVector<int> group;in>>group;
+                        basis.attachmentGroups.emplace_back(group.begin(),group.end());
+                    }
+                }
+            } else {
+                loaded.termination=MotionOcc::ResultTermination::Unspecified;
+                loaded.diagnostics.append("旧版结果没有终止原因，无法据此判断工况是否完整。");
+                for(const auto& bs:loaded.frames.front().bodies) {
+                    MotionOcc::PreparedBody b;
+                    b.body.id=bs.bodyId;b.properties.centerMm=bs.positionMm;
+                    snapshot.bodies.push_back(b);
+                }
+            }
+            if (ver==3) {
+                auto parts=MotionOcc::CablePartArchive::read(in);
+                if (!parts || !snapshot.geometry || !MotionOcc::CablePartArchive::bound(*parts,snapshot.document)) return invalid();
+                auto imported=std::make_shared<MotionOcc::NativeMotionGeometry>(*snapshot.geometry);
+                imported->cableParts=std::move(parts);
+                snapshot.geometry=std::move(imported);
+            }
+            if(in.status()!=QDataStream::Ok || !in.atEnd()) return invalid();
+            if(loaded.runId.isEmpty()) loaded.runId=QUuid::createUuid().toString(QUuid::WithoutBraces);
             return true;
         });
 
@@ -1166,6 +1302,20 @@ namespace MxMotionUi
             sid = m_motionDoc.collection(QStringLiteral("scenarios")).first().toObject().value(QStringLiteral("id")).toInt(0);
         if (sid < 0) sid = 0;
 
+        loaded.scenarioId=sid;
+        snapshot.scenario.id=sid;
+        const bool geometryChanged=snapshot.document.root.contains("_resultGeometrySource") && m_host.assemblyDoc &&
+            snapshot.document.root.value("_resultGeometrySource").toString()!=
+                MxMotionCore::motionAssemblySignature(*m_host.assemblyDoc,m_motionDoc,sid);
+        if(geometryChanged || snapshot.document.bodyPartBindings!=m_motionDoc.bodyPartBindings ||
+           snapshot.document.collection("bodies")!=m_motionDoc.collection("bodies")) {
+            snapshot.document.bodyPartBindings.clear();
+            loaded.diagnostics.prepend("当前装配与归档不一致，仅加载归档中的数值与曲线，未重新绑定零件。");
+            logMessage(loaded.diagnostics.first());
+        }
+        retainPreviousRun(sid,loaded.runId);
+        recordResultSource(sid,snapshot.document);
+        m_inputsByScenario[sid]=std::move(snapshot);
         m_resultsByScenario[sid] = std::move(loaded);
         activateScenarioResult(sid);
         if (m_host.requestTreeRefresh)
@@ -1462,6 +1612,7 @@ namespace MxMotionUi
             bRow[QStringLiteral("name")]          = QStringLiteral("柔性构件_%1").arg(QFileInfo(filePath).completeBaseName());
             bRow[QStringLiteral("isFixed")]       = false;
             bRow[QStringLiteral("useCustomMass")] = true;
+            bRow["isCustomMassProps"]=true;
             bRow[QStringLiteral("mass")]          = massKg;
             bRow[QStringLiteral("centerOfMass")]  = makeVec3Json(weightedCom);
             bRow[QStringLiteral("inertia")]       = QJsonArray{std::max(1.0e-4, ixx), std::max(1.0e-4, iyy), std::max(1.0e-4, izz), 0.0, 0.0, 0.0};
@@ -1473,7 +1624,10 @@ namespace MxMotionUi
         flexRow[QStringLiteral("name")]         = QStringLiteral("导入网格柔体_%1").arg(QFileInfo(filePath).completeBaseName());
         flexRow[QStringLiteral("enabled")]      = true;
         flexRow[QStringLiteral("targetBodyId")]      = bid;
-        flexRow[QStringLiteral("modeCount")]         = 6;
+        flexRow[QStringLiteral("modeCount")]         = parsed.modeCount;
+        flexRow["frequencyCutoffHz"]=parsed.cutoff;
+        flexRow["freqCutoff"]=parsed.cutoff;
+        if (!parsed.interfaces.isEmpty()) flexRow["attachGroups"]=parsed.interfaces;
         flexRow[QStringLiteral("dampingType")]       = 1;
         flexRow[QStringLiteral("modalDampingRatio")] = 0.03;
         flexRow[QStringLiteral("material")] = QJsonObject{
@@ -1481,6 +1635,15 @@ namespace MxMotionUi
             {QStringLiteral("poissonRatio"), parsed.poissonRatio},
             {QStringLiteral("density"),      parsed.densityKgMm3}
         };
+        // 原始有限元网格也是工程数据。保留世界坐标及局部索引，重开无需再次读取外部文件。
+        QJsonArray nodePositions,tetrahedra,nodeIds;
+        for (const auto& p:parsed.nodesMm) {
+            nodePositions.append(makeVec3Json(p));
+            nodeIds.append(parsed.extNodeIds.at(std::size_t(nodeIds.size())));
+        }
+        for (const auto& t:parsed.tets1Based)
+            tetrahedra.append(QJsonArray{int(t[0])-1,int(t[1])-1,int(t[2])-1,int(t[3])-1});
+        flexRow["mesh"]=QJsonObject{{"nodes",nodePositions},{"nodeIds",nodeIds},{"tetrahedra",tetrahedra}};
         const int afId = MxMotionCore::MxNextMotionBridge::upsertEntity(next, QStringLiteral("autoFlexBodies"), flexRow);
         enforceFlexBodyMutualExclusion(next, QStringLiteral("autoFlexBodies"), afId, bid);
         commitMotionDocument(std::move(next), QStringLiteral("导入有限元体网格转自动柔性体"));
@@ -1505,7 +1668,7 @@ namespace MxMotionUi
         if (!panelHost)
             return;
 
-        auto* panel = new MxUi::MxActionPanelFrame(QStringLiteral("结构载荷导出与多体载荷耦合接口"), false);
+        auto* panel = new MxUi::MxActionPanelFrame(QStringLiteral("载荷导出"), false);
         panel->setObjectName(QStringLiteral("mMotionLoadExportPanel"));
         panel->setHeaderBarVisible(false);
         panel->setCommitBarVisible(false);
@@ -1514,941 +1677,230 @@ namespace MxMotionUi
             highlightBodyPartsInViewport({}, true);
         });
 
-        auto* foldMode = new MechMainWindow::FoldSection(QStringLiteral("接口功能模式"), panel->bodyWidget());
+        auto* foldMode = new MechMainWindow::FoldSection(QStringLiteral("输出类型"), panel->bodyWidget());
         auto* cmbMode = new QComboBox(foldMode);
         cmbMode->setObjectName(QStringLiteral("mxLoadPanelModeCombo"));
         MxMotionExt::makeComboCompactShrinkable(cmbMode, 4);
-        cmbMode->addItem(QStringLiteral("连接点与多源载荷提取导出"));
-        cmbMode->addItem(QStringLiteral("构件多铰点特征静力工况导出"));
-        cmbMode->addItem(QStringLiteral("外部网格转柔体与多体载荷导入"));
-        foldMode->addRow(QStringLiteral("接口模式:"), cmbMode);
+        cmbMode->addItem(QStringLiteral("连接点载荷"));
+        cmbMode->addItem(QStringLiteral("构件静力工况"));
+        cmbMode->addItem(QStringLiteral("全部求解通道"));
+        cmbMode->addItem(QStringLiteral("网格导入"));
+        cmbMode->addItem(QStringLiteral("结构载荷映射"));
+        foldMode->addRow(QStringLiteral("内容:"), cmbMode);
         panel->addSection(foldMode);
 
-        auto* stack = new QStackedWidget(panel->bodyWidget());
+        auto* stack=new QWidget(panel->bodyWidget());
+        auto* pages=new QVBoxLayout(stack);
+        pages->setContentsMargins(0,0,0,0);
+        pages->setSpacing(4);
 
         // =====================================================================
         // Page 0: 连接点与多源载荷提取导出
         // =====================================================================
-        auto* pageJoint = new QWidget(stack);
-        auto* pjLay = new QVBoxLayout(pageJoint);
-        pjLay->setContentsMargins(0, 0, 0, 0);
-        pjLay->setSpacing(4);
-
-        auto* secJBasic = new MechMainWindow::FoldSection(QStringLiteral("求解方案与多源载荷选择"), pageJoint);
-        auto* cmbLoadScenario = new QComboBox(secJBasic);
-        MxMotionExt::makeComboCompactShrinkable(cmbLoadScenario, 4);
-        for (const auto& sv : m_motionDoc.collection(QStringLiteral("scenarios")))
-        {
-            const QJsonObject so = sv.toObject();
-            const int sid = so.value(QStringLiteral("id")).toInt(-1);
-            cmbLoadScenario->addItem(so.value(QStringLiteral("name")).toString(QStringLiteral("求解方案_%1").arg(sid + 1)), sid);
+        MxLoadUi::Controls controls;
+        controls.header=foldMode;
+        controls.query=[this](int sid)->MxLoadUi::Snapshot {
+            if (const auto* result=solvedResultForScenario(sid))
+                return {&m_inputsByScenario.at(sid),result};
+            return {};
+        };
+        controls.frame=currentAnimationFrameIndex();
+        controls.tableStyle=loadPanelTableQss();
+        controls.style=[](QPushButton* button,bool primary) {styleCompactPanelBtn(button,primary,34);};
+        controls.log=[this](const QString& text) {logMessage(text);};
+        auto* scale=makeCalcEdit(1.,QString(),false,stack);
+        controls.scale=scale;
+        controls.scaleValue=[scale](double& value) {
+            if (!scale->isValid()) return false;
+            value=scale->value();
+            return true;
+        };
+        auto* point=new MxUi::MxPointPickerWidget(QStringLiteral("目标点"),QStringLiteral("模型拾取"),stack);
+        controls.point=point;
+        controls.position=[point]{return point->coordinate();};
+        const auto showTarget=[this,point](bool on) {
+            if (on) {
+                MxRender::TransientPointMarker3D mark;
+                mark.worldPos=point->coordinate();
+                mark.color=QColor(242,126,24);
+                setPanelTransientMarkers({mark});
+            } else clearPanelTransientHighlights();
+        };
+        controls.showMarker=showTarget;
+        std::vector<std::pair<int,QString>> loadCases;
+        for (const auto& value:m_motionDoc.collection("scenarios")) {
+            const auto def=value.toObject();
+            loadCases.emplace_back(def["id"].toInt(-1),def["name"].toString());
         }
-        if (cmbLoadScenario->count() == 0)
-            cmbLoadScenario->addItem(QStringLiteral("当前默认方案"), m_activeScenarioId >= 0 ? m_activeScenarioId : 0);
-        else
-        {
-            const int idx = cmbLoadScenario->findData(m_activeScenarioId);
-            cmbLoadScenario->setCurrentIndex(idx >= 0 ? idx : 0);
-        }
-
-        auto* edtLoadCaseName = new QLineEdit(secJBasic);
-        edtLoadCaseName->setPlaceholderText(QStringLiteral("LoadCase_1"));
-
-        auto* srcBtnWrap = new QWidget(secJBasic);
-        auto* srcBtnLay  = new QHBoxLayout(srcBtnWrap);
-        srcBtnLay->setContentsMargins(0, 0, 0, 0);
-        srcBtnLay->setSpacing(4);
-        auto* lblSrcHdr = new QLabel(QStringLiteral("载荷源 · 多选勾选:"), srcBtnWrap);
-        auto* btnSrcAll = new QPushButton(QStringLiteral("全选"), srcBtnWrap);
-        auto* btnSrcClr = new QPushButton(QStringLiteral("清空"), srcBtnWrap);
-        btnSrcAll->setToolTip(QStringLiteral("勾选列表中全部待导出载荷源对象"));
-        btnSrcClr->setToolTip(QStringLiteral("清空全部待导出载荷源勾选状态"));
-        styleCompactPanelBtn(btnSrcAll, false, 38);
-        styleCompactPanelBtn(btnSrcClr, false, 38);
-        srcBtnLay->addWidget(lblSrcHdr, 1);
-        srcBtnLay->addWidget(btnSrcAll);
-        srcBtnLay->addWidget(btnSrcClr);
-
-        auto* tblSources = new QTableWidget(0, 3, secJBasic);
-        tblSources->setObjectName(QStringLiteral("mxLoadMultiSourceTable"));
-        tblSources->setHorizontalHeaderLabels({
-            QStringLiteral("载荷源"), QStringLiteral("类型"), QStringLiteral("作用构件")
+        for (const auto& entry:m_inputsByScenario)
+            if (solvedResultForScenario(entry.first)) loadCases.emplace_back(entry.first,entry.second.scenario.name);
+        auto preferred=MotionOcc::NativeLoadFormat::Csv;
+        if (preselectedFormat==0) preferred=MotionOcc::NativeLoadFormat::MxSimMx;
+        if (preselectedFormat==1) preferred=MotionOcc::NativeLoadFormat::AbaqusInp;
+        if (preselectedFormat==2) preferred=MotionOcc::NativeLoadFormat::AnsysCdb;
+        if (preselectedFormat==3) preferred=MotionOcc::NativeLoadFormat::NastranBdf;
+        auto* pageJoint=new MxLoadUi::LoadPage(stack,std::move(controls),loadCases,m_activeScenarioId,preferred);
+        pages->addWidget(pageJoint);
+        connect(point,&MxUi::MxPointPickerWidget::coordinateChanged,pageJoint,[=] {
+            if (point->isVisible()) showTarget(true);
+            pageJoint->refresh();
         });
-        tblSources->verticalHeader()->setVisible(false);
-        tblSources->setSelectionBehavior(QAbstractItemView::SelectRows);
-        tblSources->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        tblSources->setStyleSheet(loadPanelTableQss());
-        tblSources->setMinimumHeight(112);
-        tblSources->setMaximumHeight(165);
-        tblSources->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-        tblSources->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-        tblSources->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
 
-        auto bodyNameForId = [this](int bid) -> QString {
-            if (bid < 0) return QStringLiteral("大地");
-            const QJsonObject bo = m_motionDoc.entity(QStringLiteral("bodies"), bid);
-            return bo.isEmpty() ? QStringLiteral("体#%1").arg(bid) : bo.value(QStringLiteral("name")).toString();
+        // 以求解时的连接关系选择受力端。视口能匹配当前构件时，可以附上几何面供比对。
+        const auto style=[](QPushButton* b,bool primary) {styleCompactPanelBtn(b,primary,34);};
+        auto* body=new MxMotionBodyPickerWidget(this,BodyPickerRole::ActionPrimary,QString(),0,false,stack);
+        body->setAutoCreateBodyFromUnboundPart(false);
+        auto* face=new MxUi::MxTopoPickRowWidget(MxRender::PickFilterMode::FaceOnly,true,false,false,stack);
+        face->setObjectName("mxCaseGeometry");
+        face->bindSceneSelection(m_host.selectionState);
+        face->setPromptText("拾取当前运动副的几何面");
+        face->setToolTip("可选。将构件上的几何面序号保存到工况文件，供分配结构面时比对。");
+        struct GeometrySelection {
+            int joint=-1;
+            int body=-1;
+            bool linked=false;
+            std::map<int,std::vector<MxGeo::SmartPickHit>> hits;
         };
-
-        auto populateMultiSourcesTable = [=] {
-            const QSignalBlocker blk(tblSources);
-            tblSources->setRowCount(0);
-            struct SrcCat { const char* col; const char* cn; const char* bA; const char* bB; };
-            static const SrcCat kCats[] = {
-                {"joints",       "运动副",   "actionBodyId", "baseBodyId"},
-                {"couplings",    "耦合副",   "firstJointId", "secondJointId"},
-                {"drives",       "关节驱动", "targetJointId",""},
-                {"springs",      "弹簧阻尼", "bodyIId",      "bodyJId"},
-                {"vectorForces", "矢量力元", "bodyId",       "baseBodyId"},
-                {"scalarForces", "标量力元", "bodyIId",      "bodyJId"},
-                {"contacts",     "三维接触", "bodyAId",      "bodyBId"}
-            };
-            bool checkedOne = false;
-            for (const auto& cat : kCats)
-            {
-                const QString col = QString::fromLatin1(cat.col);
-                for (const auto& v : m_motionDoc.collection(col))
-                {
-                    const QJsonObject o = v.toObject();
-                    const int id = o.value(QStringLiteral("id")).toInt(-1);
-                    const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("%1_%2").arg(QString::fromUtf8(cat.cn)).arg(id));
-                    QString bodyPair = QStringLiteral("—");
-                    if (col == QLatin1String("joints") || col == QLatin1String("springs") ||
-                        col == QLatin1String("vectorForces") || col == QLatin1String("scalarForces") ||
-                        col == QLatin1String("contacts"))
-                    {
-                        const int ba = o.value(QLatin1String(cat.bA)).toInt(-1);
-                        const int bb = o.value(QLatin1String(cat.bB)).toInt(-1);
-                        bodyPair = QStringLiteral("%1/%2").arg(bodyNameForId(ba), bodyNameForId(bb));
+        auto saved=std::make_shared<GeometrySelection>();
+        MxLoadUi::CaseHost host;
+        host.style=style;
+        host.tolerance=makeCalcEdit(1.e-9,"s",false,stack);
+        host.body=body->comboBox();host.bodyPicker=body;
+        host.geometry=face;
+        host.resetGeometry=[=](const MxLoadUi::Snapshot& snapshot,int bid) {
+            body->deactivatePick();
+            face->deactivatePick();face->clearHits(false);
+            *saved=GeometrySelection();
+            saved->body=bid;
+            if (snapshot.valid(pageJoint->scenarioId()) && m_host.assemblyDoc && bid>=0) {
+                const auto& doc=snapshot.input->document;
+                saved->linked=doc.bodyPartBindings==m_motionDoc.bodyPartBindings &&
+                    doc.collection("bodies")==m_motionDoc.collection("bodies") &&
+                    (!doc.root.contains("_resultGeometrySource") ||
+                        doc.root["_resultGeometrySource"].toString()==MxMotionCore::motionAssemblySignature(*m_host.assemblyDoc,m_motionDoc,pageJoint->scenarioId()));
+            }
+            if (auto* button=body->pickButton()) button->setEnabled(saved->linked);
+            if (auto* button=body->modeMenuButton()) button->setEnabled(saved->linked);
+            if (cmbMode->currentIndex()==1) {
+                if (saved->linked) highlightBodyPartsInViewport({bid},true);
+                else highlightBodyPartsInViewport({},true);
+            }
+        };
+        host.selectJoint=[=](int jid) {
+            if (saved->joint!=jid) {
+                face->deactivatePick();
+                saved->joint=jid;
+                const auto it=saved->hits.find(jid);
+                if (it!=saved->hits.end()) face->setHits(it->second,m_host.assemblyDoc,false);
+                else face->clearHits(false);
+            }
+            return saved->linked && !m_motionDoc.bodyPartBindings.value(saved->body).empty();
+        };
+        connect(face,&MxUi::MxTopoPickRowWidget::hitsChanged,panel,[=]{
+            if (saved->joint>=0) saved->hits[saved->joint]=face->hits();
+        });
+        host.addGeometry=[=](const MotionOcc::NativeLoadCaseOptions& selected,QJsonObject& extra,QString& error) {
+            QJsonObject references,indices;
+            for (int id:selected.jointIds) {
+                const auto it=saved->hits.find(id);
+                if (it==saved->hits.end() || it->second.empty()) continue;
+                QJsonArray items,numbers;
+                for (const auto& hit:it->second) {
+                    if (!saved->linked || !m_host.assemblyDoc || hit.subShapeIndex<1 || !hit.isValid() ||
+                        !m_host.assemblyDoc->node(hit.instanceNodeId) ||
+                        MxMotionCore::MxNextMotionBridge::resolvePickToMotionSeed(
+                            *m_host.assemblyDoc,m_motionDoc,hit).bodyId!=selected.analysisBodyId) {
+                        error=QString("请在所选构件上重新拾取 %1 的几何面。")
+                            .arg(m_motionDoc.entity("joints",id)["name"].toString());
+                        return false;
                     }
-
-                    const int r = tblSources->rowCount();
-                    tblSources->insertRow(r);
-                    auto* it0 = new QTableWidgetItem(nm);
-                    it0->setData(Qt::UserRole, col);
-                    it0->setData(Qt::UserRole + 1, id);
-                    it0->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-                    const bool chk = !checkedOne;
-                    it0->setCheckState(chk ? Qt::Checked : Qt::Unchecked);
-                    if (chk) checkedOne = true;
-                    tblSources->setItem(r, 0, it0);
-                    tblSources->setItem(r, 1, new QTableWidgetItem(QString::fromUtf8(cat.cn)));
-                    tblSources->setItem(r, 2, new QTableWidgetItem(bodyPair));
+                    numbers.append(int(hit.subShapeIndex));
+                    items.append(QJsonObject{{"instanceNodeId",double(hit.instanceNodeId)},{"faceIndex",int(hit.subShapeIndex)}});
                 }
+                references[QString::number(id)]=items;
+                indices[QString::number(id)]=numbers;
             }
+            if (!references.isEmpty()) {
+                extra["geometryReferences"]=references;
+                extra["jointFaceBindings"]=indices;
+            }
+            return true;
         };
-        populateMultiSourcesTable();
+        auto* cases=new MxLoadUi::CasePage(stack,pageJoint,host);
+        auto* history=MxLoadUi::historyGroup(stack,pageJoint,style);
+        auto* mapping=new MxLoadUi::MappingPage(stack,style);
+        pages->addWidget(cases);
+        pages->addWidget(history);
 
-        auto* cmbEnd = new QComboBox(secJBasic);
-        cmbEnd->addItem(QStringLiteral("动作端 I"), static_cast<int>(MotionOcc::NativeLoadEnd::I));
-        cmbEnd->addItem(QStringLiteral("基本端 J"), static_cast<int>(MotionOcc::NativeLoadEnd::J));
-
-        auto* spNodeId = new QSpinBox(secJBasic);
-        spNodeId->setRange(1, 99999999);
-        spNodeId->setValue(1001);
-
-        auto* chkTransfer = new QCheckBox(QStringLiteral("启用平移参考点 · M' = M + r×F"), secJBasic);
-        auto* ptTransfer  = new MxUi::MxPointPickerWidget(QStringLiteral("平移参考点 · r×F"), QStringLiteral("模型拾取"), secJBasic);
-        auto* cmbTransferBody = new MxMotionBodyPickerWidget(
-            this, BodyPickerRole::BaseSecondary, QStringLiteral("全局固定坐标"), -1, false, secJBasic);
-
-        secJBasic->addRow(QStringLiteral("求解方案:"), cmbLoadScenario);
-        secJBasic->addRow(QStringLiteral("工况名称:"), edtLoadCaseName);
-        secJBasic->addRow(srcBtnWrap);
-        secJBasic->addRow(tblSources);
-        secJBasic->addRow(QStringLiteral("作用端:"),   cmbEnd);
-        secJBasic->addRow(QStringLiteral("加载节点号:"), spNodeId);
-        secJBasic->addRow(chkTransfer);
-        secJBasic->addRow(ptTransfer);
-        secJBasic->addRow(QStringLiteral("随动参考体:"), cmbTransferBody);
-        pjLay->addWidget(secJBasic);
-
-        ptTransfer->setVisible(false);
-        secJBasic->setRowVisible(ptTransfer, false);
-        secJBasic->setRowVisible(cmbTransferBody, false);
-
-        // 提取模式、帧号、5 格式、6 分量复选框、载荷缩放与峰值预览表
-        auto* secJExtract = new MechMainWindow::FoldSection(QStringLiteral("提取模式、分量筛选与峰值预览"), pageJoint);
-        auto* cmbFrames = new QComboBox(secJExtract);
-        cmbFrames->addItem(QStringLiteral("最大载荷帧"), static_cast<int>(MotionOcc::NativeLoadFrames::Maximum));
-        cmbFrames->addItem(QStringLiteral("指定帧"),     static_cast<int>(MotionOcc::NativeLoadFrames::Specified));
-        cmbFrames->addItem(QStringLiteral("全部帧"),     static_cast<int>(MotionOcc::NativeLoadFrames::All));
-
-        auto* spFrameIndex = new QSpinBox(secJExtract);
-        spFrameIndex->setObjectName(QStringLiteral("mxLoadSpecifiedFrameSpin"));
-        spFrameIndex->setRange(0, std::max(0, m_hasSolvedResult ? static_cast<int>(m_lastResult.frames.size()) - 1 : 0));
-        spFrameIndex->setValue(currentAnimationFrameIndex());
-        spFrameIndex->setEnabled(false);
-
-        auto* cmbFmt = new QComboBox(secJExtract);
-        cmbFmt->setObjectName(QStringLiteral("mxLoadExportFormatCombo"));
-        cmbFmt->addItem(QStringLiteral("CSV 时程载荷表格 · csv"),       static_cast<int>(MotionOcc::NativeLoadFormat::Csv));
-        cmbFmt->addItem(QStringLiteral("迈曦结构有限元卡片 · mx"),      static_cast<int>(MotionOcc::NativeLoadFormat::MxSimMx));
-        cmbFmt->addItem(QStringLiteral("结构有限元输入卡片 · inp"),     static_cast<int>(MotionOcc::NativeLoadFormat::AbaqusInp));
-        cmbFmt->addItem(QStringLiteral("有限元命令流卡片 · cdb"),       static_cast<int>(MotionOcc::NativeLoadFormat::AnsysCdb));
-        cmbFmt->addItem(QStringLiteral("结构有限元网格载荷卡 · bdf"),   static_cast<int>(MotionOcc::NativeLoadFormat::NastranBdf));
-
-        auto* forceCompWrap = new QWidget(secJExtract);
-        auto* forceCompLay  = new QHBoxLayout(forceCompWrap);
-        forceCompLay->setContentsMargins(0, 0, 0, 0);
-        forceCompLay->setSpacing(6);
-        auto* chkFx = new QCheckBox(QStringLiteral("Fx"), forceCompWrap);
-        auto* chkFy = new QCheckBox(QStringLiteral("Fy"), forceCompWrap);
-        auto* chkFz = new QCheckBox(QStringLiteral("Fz"), forceCompWrap);
-        chkFx->setChecked(true); chkFy->setChecked(true); chkFz->setChecked(true);
-        forceCompLay->addWidget(chkFx);
-        forceCompLay->addWidget(chkFy);
-        forceCompLay->addWidget(chkFz);
-        forceCompLay->addStretch(1);
-
-        auto* momentCompWrap = new QWidget(secJExtract);
-        auto* momentCompLay  = new QHBoxLayout(momentCompWrap);
-        momentCompLay->setContentsMargins(0, 0, 0, 0);
-        momentCompLay->setSpacing(6);
-        auto* chkMx = new QCheckBox(QStringLiteral("Mx"), momentCompWrap);
-        auto* chkMy = new QCheckBox(QStringLiteral("My"), momentCompWrap);
-        auto* chkMz = new QCheckBox(QStringLiteral("Mz"), momentCompWrap);
-        chkMx->setChecked(true); chkMy->setChecked(true); chkMz->setChecked(true);
-        momentCompLay->addWidget(chkMx);
-        momentCompLay->addWidget(chkMy);
-        momentCompLay->addWidget(chkMz);
-        momentCompLay->addStretch(1);
-
-        auto* leScale = makeCalcEdit(1.0, QString(), false, secJExtract);
-
-        auto* tblPeakPreview = new QTableWidget(0, 4, secJExtract);
-        tblPeakPreview->setObjectName(QStringLiteral("mxLoadPeakPreviewTable"));
-        tblPeakPreview->setHorizontalHeaderLabels({
-            QStringLiteral("载荷源"), QStringLiteral("峰值帧/时刻"),
-            QStringLiteral("|F|max / N"), QStringLiteral("|M|max / N·mm")
-        });
-        tblPeakPreview->verticalHeader()->setVisible(false);
-        tblPeakPreview->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        tblPeakPreview->setSelectionBehavior(QAbstractItemView::SelectRows);
-        tblPeakPreview->setStyleSheet(loadPanelTableQss());
-        tblPeakPreview->setMinimumHeight(88);
-        tblPeakPreview->setMaximumHeight(136);
-        tblPeakPreview->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-        for (int c = 1; c < 4; ++c)
-            tblPeakPreview->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
-
-        auto* btnExpLoad = new QPushButton(QStringLiteral("导出载荷文件…"), secJExtract);
-        btnExpLoad->setObjectName(QStringLiteral("mxLoadExportExecuteBtn"));
-        btnExpLoad->setToolTip(QStringLiteral("按所选格式导出动态约束反力时间历程或有限元瞬态载荷卡片"));
-        styleCompactPanelBtn(btnExpLoad, true, 64);
-
-        secJExtract->addRow(QStringLiteral("提取模式:"),   cmbFrames);
-        secJExtract->addRow(QStringLiteral("指定帧号:"),   spFrameIndex);
-        secJExtract->addRow(QStringLiteral("导出格式:"),   cmbFmt);
-        secJExtract->addRow(QStringLiteral("力分量:"),     forceCompWrap);
-        secJExtract->addRow(QStringLiteral("力矩分量:"),   momentCompWrap);
-        secJExtract->addRow(QStringLiteral("载荷缩放:"),   leScale);
-        secJExtract->addRow(tblPeakPreview);
-        secJExtract->addRow(btnExpLoad);
-        pjLay->addWidget(secJExtract);
-        stack->addWidget(pageJoint);
-
-        auto queryResultForScenario = [this](int sid, const MotionOcc::NativeMotionInput*& outIn, const MotionOcc::RigidResult*& outRes) -> bool {
-            auto itR = m_resultsByScenario.find(sid);
-            auto itI = m_inputsByScenario.find(sid);
-            if (itR != m_resultsByScenario.end() && !itR->second.frames.empty())
-            {
-                outRes = &itR->second;
-                outIn  = (itI != m_inputsByScenario.end()) ? &itI->second : &m_lastPreparedInput;
-                return true;
-            }
-            if (m_hasSolvedResult && !m_lastResult.frames.empty())
-            {
-                outRes = &m_lastResult;
-                outIn  = &m_lastPreparedInput;
-                return true;
-            }
-            return false;
-        };
-
-        auto sampleAnyLoadSource = [=](const MotionOcc::NativeMotionInput& inp,
-                                       const MotionOcc::RigidResult& res,
-                                       const QString& col,
-                                       int entId,
-                                       MotionOcc::NativeLoadEnd endSide,
-                                       std::vector<MotionOcc::NativeLoadSample>& outSamples) -> bool {
-            outSamples.clear();
-            if (col == QLatin1String("joints") || col == QLatin1String("couplings") || col == QLatin1String("drives"))
-            {
-                QString err;
-                return MotionOcc::nativeLoadSeries(inp, res, {col, entId}, endSide, outSamples, err) && !outSamples.empty();
-            }
-            // 对弹簧、矢量力元、标量力元与三维接触从结果通道提取逐帧力/力矩时程
-            const MotionOcc::ResultChannel* fCh = nullptr;
-            const MotionOcc::ResultChannel* tCh = nullptr;
-            for (const auto& ch : res.channels)
-            {
-                if (ch.sourceType == col && ch.sourceId == entId)
-                {
-                    if (ch.variable.contains(QStringLiteral("Force"), Qt::CaseInsensitive))
-                        fCh = &ch;
-                    else if (ch.variable.contains(QStringLiteral("Torque"), Qt::CaseInsensitive) ||
-                             ch.variable.contains(QStringLiteral("Moment"), Qt::CaseInsensitive))
-                        tCh = &ch;
-                }
-            }
-            if (!fCh && !tCh)
-                return false;
-            const double signEnd = (endSide == MotionOcc::NativeLoadEnd::J) ? -1.0 : 1.0;
-            const QJsonObject ent = m_motionDoc.entity(col, entId);
-            const QVector3D actPt = readVec3Json(ent.contains(QStringLiteral("actionPoint"))
-                ? ent.value(QStringLiteral("actionPoint"))
-                : ent.value(QStringLiteral("localI")));
-
-            outSamples.resize(res.frames.size());
-            for (std::size_t fi = 0; fi < res.frames.size(); ++fi)
-            {
-                auto& s = outSamples[fi];
-                s.seconds = res.frames[fi].seconds;
-                s.pointMm = {{actPt.x(), actPt.y(), actPt.z()}};
-                if (fCh)
-                {
-                    const int nc = std::max(1, fCh->components);
-                    if (nc >= 3 && (fi + 1) * nc <= fCh->values.size())
-                    {
-                        s.forceN = {{signEnd * fCh->values[fi * nc + 0],
-                                     signEnd * fCh->values[fi * nc + 1],
-                                     signEnd * fCh->values[fi * nc + 2]}};
-                    }
-                    else if (fi < fCh->values.size())
-                    {
-                        s.forceN = {{signEnd * fCh->values[fi], 0.0, 0.0}};
-                    }
-                }
-                if (tCh)
-                {
-                    const int nc = std::max(1, tCh->components);
-                    if (nc >= 3 && (fi + 1) * nc <= tCh->values.size())
-                    {
-                        s.torqueNmm = {{signEnd * tCh->values[fi * nc + 0],
-                                        signEnd * tCh->values[fi * nc + 1],
-                                        signEnd * tCh->values[fi * nc + 2]}};
-                    }
-                    else if (fi < tCh->values.size())
-                    {
-                        s.torqueNmm = {{0.0, 0.0, signEnd * tCh->values[fi]}};
-                    }
-                }
-            }
-            return !outSamples.empty();
-        };
-
-        auto refreshPeakPreviewTable = [=] {
-            tblPeakPreview->setRowCount(0);
-            const int sid = comboInt(cmbLoadScenario, m_activeScenarioId);
-            const MotionOcc::NativeMotionInput* inp = nullptr;
-            const MotionOcc::RigidResult* res = nullptr;
-            if (!queryResultForScenario(sid, inp, res))
-                return;
-
-            spFrameIndex->setRange(0, std::max(0, static_cast<int>(res->frames.size()) - 1));
-            const auto endSide = static_cast<MotionOcc::NativeLoadEnd>(cmbEnd->currentData().toInt());
-            const double sc = leScale->value();
-            const bool useRef = chkTransfer->isChecked();
-            const QVector3D refPt = ptTransfer->coordinate();
-            const bool mFx = chkFx->isChecked(), mFy = chkFy->isChecked(), mFz = chkFz->isChecked();
-            const bool mMx = chkMx->isChecked(), mMy = chkMy->isChecked(), mMz = chkMz->isChecked();
-
-            for (int r = 0; r < tblSources->rowCount(); ++r)
-            {
-                auto* it = tblSources->item(r, 0);
-                if (!it || it->checkState() != Qt::Checked)
-                    continue;
-                const QString col = it->data(Qt::UserRole).toString();
-                const int id = it->data(Qt::UserRole + 1).toInt();
-                std::vector<MotionOcc::NativeLoadSample> samples;
-                if (!sampleAnyLoadSource(*inp, *res, col, id, endSide, samples))
-                    continue;
-
-                int pkIdx = 0;
-                double maxF = 0.0, maxM = 0.0, bestNorm = -1.0;
-                for (int fi = 0; fi < static_cast<int>(samples.size()); ++fi)
-                {
-                    const auto& s = samples[static_cast<std::size_t>(fi)];
-                    const double fx = mFx ? s.forceN[0] * sc : 0.0;
-                    const double fy = mFy ? s.forceN[1] * sc : 0.0;
-                    const double fz = mFz ? s.forceN[2] * sc : 0.0;
-                    QVector3D mom(float(s.torqueNmm[0] * sc), float(s.torqueNmm[1] * sc), float(s.torqueNmm[2] * sc));
-                    if (useRef)
-                    {
-                        const QVector3D rVec = QVector3D(float(s.pointMm[0]), float(s.pointMm[1]), float(s.pointMm[2])) - refPt;
-                        mom += QVector3D::crossProduct(rVec, QVector3D(float(s.forceN[0] * sc), float(s.forceN[1] * sc), float(s.forceN[2] * sc)));
-                    }
-                    const double mx = mMx ? mom.x() : 0.0;
-                    const double my = mMy ? mom.y() : 0.0;
-                    const double mz = mMz ? mom.z() : 0.0;
-                    const double fn = std::sqrt(fx*fx + fy*fy + fz*fz);
-                    const double mn = std::sqrt(mx*mx + my*my + mz*mz);
-                    if (fn + 0.01 * mn > bestNorm)
-                    {
-                        bestNorm = fn + 0.01 * mn;
-                        pkIdx = fi;
-                        maxF = fn;
-                        maxM = mn;
-                    }
-                }
-                const int pr = tblPeakPreview->rowCount();
-                tblPeakPreview->insertRow(pr);
-                tblPeakPreview->setItem(pr, 0, new QTableWidgetItem(it->text()));
-                tblPeakPreview->setItem(pr, 1, new QTableWidgetItem(
-                    QStringLiteral("#%1 · %2s").arg(pkIdx).arg(samples[static_cast<std::size_t>(pkIdx)].seconds, 0, 'f', 3)));
-                tblPeakPreview->setItem(pr, 2, new QTableWidgetItem(QString::number(maxF, 'g', 5)));
-                tblPeakPreview->setItem(pr, 3, new QTableWidgetItem(QString::number(maxM, 'g', 5)));
-            }
-        };
-
-        connect(btnSrcAll, &QPushButton::clicked, panel, [=] {
-            const QSignalBlocker blk(tblSources);
-            for (int r = 0; r < tblSources->rowCount(); ++r)
-                if (auto* it = tblSources->item(r, 0)) it->setCheckState(Qt::Checked);
-            refreshPeakPreviewTable();
-        });
-        connect(btnSrcClr, &QPushButton::clicked, panel, [=] {
-            const QSignalBlocker blk(tblSources);
-            for (int r = 0; r < tblSources->rowCount(); ++r)
-                if (auto* it = tblSources->item(r, 0)) it->setCheckState(Qt::Unchecked);
-            refreshPeakPreviewTable();
-        });
-        connect(tblSources, &QTableWidget::itemChanged, panel, [=](QTableWidgetItem*) { refreshPeakPreviewTable(); });
-        connect(cmbLoadScenario, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { refreshPeakPreviewTable(); });
-        connect(cmbEnd, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { refreshPeakPreviewTable(); });
-        connect(leScale, &QLineEdit::editingFinished, panel, refreshPeakPreviewTable);
-        for (QCheckBox* ck : {chkFx, chkFy, chkFz, chkMx, chkMy, chkMz})
-            connect(ck, &QCheckBox::toggled, panel, [=](bool) { refreshPeakPreviewTable(); });
-
-        connect(cmbFrames, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) {
-            const auto fm = static_cast<MotionOcc::NativeLoadFrames>(cmbFrames->currentData().toInt());
-            spFrameIndex->setEnabled(fm == MotionOcc::NativeLoadFrames::Specified);
-        });
-        connect(chkTransfer, &QCheckBox::toggled, panel, [=](bool on) {
-            ptTransfer->setVisible(on);
-            secJBasic->setRowVisible(ptTransfer, on);
-            secJBasic->setRowVisible(cmbTransferBody, on);
-            secJBasic->refreshLayout();
-            if (on)
-            {
-                MxRender::TransientPointMarker3D mk;
-                mk.worldPos = ptTransfer->coordinate();
-                mk.color = QColor(242, 126, 24);
-                setPanelTransientMarkers({mk});
-            }
-            else
-            {
-                clearPanelTransientHighlights();
-            }
-            refreshPeakPreviewTable();
-        });
-        connect(ptTransfer, &MxUi::MxPointPickerWidget::coordinateChanged, panel, [=](const QVector3D& pt) {
-            if (chkTransfer->isChecked())
-            {
-                MxRender::TransientPointMarker3D mk;
-                mk.worldPos = pt;
-                mk.color = QColor(242, 126, 24);
-                setPanelTransientMarkers({mk});
-            }
-            refreshPeakPreviewTable();
-        });
-        refreshPeakPreviewTable();
-
-        // =====================================================================
-        // Page 1: 构件多铰点特征静力工况导出（含三维高亮与每铰点承载几何面拾取）
-        // =====================================================================
-        auto* pageCases = new QWidget(stack);
-        auto* pcLay = new QVBoxLayout(pageCases);
-        pcLay->setContentsMargins(0, 0, 0, 0);
-        pcLay->setSpacing(4);
-
-        auto* secCSource = new MechMainWindow::FoldSection(QStringLiteral("受载构件与多铰点几何面绑定"), pageCases);
-        auto* cmbCaseBody = new MxMotionBodyPickerWidget(
-            this, BodyPickerRole::ActionPrimary, QString(), 0, false, secCSource);
-
-        struct JointFaceRow
-        {
-            int jointId = -1;
-            QString jointName;
-            QCheckBox* chk = nullptr;
-            MxUi::MxTopoPickRowWidget* facePicker = nullptr;
-        };
-        auto page1JointRows = std::make_shared<std::vector<JointFaceRow>>();
-        auto* page1JointHost = new QWidget(secCSource);
-        auto* page1JointLay  = new QVBoxLayout(page1JointHost);
-        page1JointLay->setContentsMargins(0, 2, 0, 2);
-        page1JointLay->setSpacing(4);
-
-        auto rebuildPage1JointFaceRows = [=] {
-            for (auto& jr : *page1JointRows)
-            {
-                if (jr.facePicker) jr.facePicker->deactivatePick();
-            }
-            page1JointRows->clear();
-            while (QLayoutItem* item = page1JointLay->takeAt(0))
-            {
-                if (QWidget* w = item->widget()) w->deleteLater();
-                delete item;
-            }
-            const int bid = comboInt(cmbCaseBody, -1);
-            if (cmbMode->currentIndex() == 1 && bid >= 0)
-                highlightBodyPartsInViewport({bid}, true);
-
-            for (const auto& jv : m_motionDoc.collection(QStringLiteral("joints")))
-            {
-                const QJsonObject jo = jv.toObject();
-                const int actB = jo.value(QStringLiteral("actionBodyId")).toInt(-1);
-                const int basB = jo.value(QStringLiteral("baseBodyId")).toInt(-1);
-                if (bid < 0 || (actB != bid && basB != bid))
-                    continue;
-                const int jid = jo.value(QStringLiteral("id")).toInt(-1);
-                const QString jName = jo.value(QStringLiteral("name")).toString(QStringLiteral("运动副_%1").arg(jid));
-                const QString jType = jo.value(QStringLiteral("jointType")).toString(QStringLiteral("Revolute"));
-
-                auto* rowWrap = new QWidget(page1JointHost);
-                auto* rowVBox = new QVBoxLayout(rowWrap);
-                rowVBox->setContentsMargins(0, 0, 0, 2);
-                rowVBox->setSpacing(2);
-                auto* chk = new QCheckBox(QStringLiteral("%1 · %2").arg(jName, jType), rowWrap);
-                chk->setChecked(true);
-                auto* fp = new MxUi::MxTopoPickRowWidget(MxRender::PickFilterMode::FaceOnly, true, false, false, rowWrap);
-                fp->bindSceneSelection(m_host.selectionState);
-                fp->setPromptText(QStringLiteral("拾取承载几何面 · 可选"));
-                rowVBox->addWidget(chk);
-                rowVBox->addWidget(fp);
-                page1JointLay->addWidget(rowWrap);
-                page1JointRows->push_back({jid, jName, chk, fp});
-            }
-            secCSource->refreshLayout();
-        };
-
-        secCSource->addRow(QStringLiteral("目标运动体:"), cmbCaseBody);
-        secCSource->addRow(page1JointHost);
-        pcLay->addWidget(secCSource);
-
-        auto* secCParam = new MechMainWindow::FoldSection(QStringLiteral("极值筛选与工况输出"), pageCases);
-        auto* spPeaks = new QSpinBox(secCParam);
-        spPeaks->setRange(1, 32);
-        spPeaks->setValue(4);
-        auto* leMergeTol = makeCalcEdit(1.0e-9, QStringLiteral("s"), true, secCParam);
-        auto* chkSync = new QCheckBox(QStringLiteral("多连接副同一时刻同步载荷包络"), secCParam);
-        chkSync->setChecked(true);
-        auto* btnExpCases = new QPushButton(QStringLiteral("导出结构静力工况 mx / json..."), secCParam);
-        btnExpCases->setObjectName(QStringLiteral("mxExportBodyLoadCasesBtn"));
-        btnExpCases->setToolTip(QStringLiteral("按峰值时刻提取关键特征工况并导出结构多工况静力卡片 mx 与 json"));
-        styleCompactPanelBtn(btnExpCases, true, 64);
-
-        secCParam->addRow(QStringLiteral("极值点数:"), spPeaks);
-        secCParam->addRow(QStringLiteral("合并容差:"), leMergeTol);
-        secCParam->addRow(chkSync);
-        secCParam->addRow(btnExpCases);
-        pcLay->addWidget(secCParam);
-        stack->addWidget(pageCases);
-
-        rebuildPage1JointFaceRows();
-        connect(cmbCaseBody, &MxMotionBodyPickerWidget::bodyIdChanged, panel, [=](int) {
-            rebuildPage1JointFaceRows();
-        });
-
-        // =====================================================================
-        // Page 2: 外部网格转柔体与多体载荷导入 (MxMotionLoadCases JSON + RBE3 耦合)
-        // =====================================================================
-        auto* pageImportFe = new QWidget(stack);
-        auto* pfeLay = new QVBoxLayout(pageImportFe);
-        pfeLay->setContentsMargins(0, 0, 0, 0);
-        pfeLay->setSpacing(4);
-
-        // 2A. 外部四面体网格转自动柔性体
-        auto* secFe = new MechMainWindow::FoldSection(QStringLiteral("外部四面体网格导入转自动柔性体"), pageImportFe);
+        auto* secFe = new MechMainWindow::FoldSection(QStringLiteral("四面体网格导入"),stack);
+        secFe->setObjectName("mxMeshImportSection");
         auto* fePathWrap = new QWidget(secFe);
         auto* fePathLay  = new QHBoxLayout(fePathWrap);
         fePathLay->setContentsMargins(0, 0, 0, 0);
         fePathLay->setSpacing(4);
         auto* edtFePath = new QLineEdit(fePathWrap);
-        edtFePath->setPlaceholderText(QStringLiteral("支持 *.mx / *.inp / *.cdb / *.bdf 四面体体网格"));
+        edtFePath->setPlaceholderText(QStringLiteral("选择四面体网格"));
         auto* btnBrowseFe = new QPushButton(QStringLiteral("浏览..."), fePathWrap);
         btnBrowseFe->setToolTip(QStringLiteral("选择外部有限元四面体网格文件 mx / inp / cdb / bdf"));
         styleCompactPanelBtn(btnBrowseFe, false, 44);
+        btnBrowseFe->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+        btnBrowseFe->setFixedWidth(btnBrowseFe->fontMetrics().horizontalAdvance(btnBrowseFe->text())+18);
         fePathLay->addWidget(edtFePath, 1);
         fePathLay->addWidget(btnBrowseFe);
 
         auto* cmbFeBody = new MxMotionBodyPickerWidget(
             this, BodyPickerRole::ActionPrimary,
-            QStringLiteral("按体网格质心惯量自动新建运动体"), -1, true, secFe);
+            QStringLiteral("新建"), -1, true, secFe);
+    const auto updateFeBodyTip=[cmbFeBody] {
+        auto* combo=cmbFeBody->comboBox();
+        const auto tip=cmbFeBody->currentData().toInt()<0
+            ? QStringLiteral("按体网格的质心和惯量新建运动体。")
+            : QStringLiteral("绑定到 %1。").arg(combo->currentText());
+        combo->setToolTip(tip);
+        cmbFeBody->setToolTip(tip);
+    };
+    connect(cmbFeBody->comboBox(),qOverload<int>(&QComboBox::currentIndexChanged),cmbFeBody,updateFeBodyTip);
+    updateFeBodyTip();
 
         auto* btnDoImportFe = new QPushButton(QStringLiteral("导入体网格并生成自动柔性体"), secFe);
         btnDoImportFe->setObjectName(QStringLiteral("mxImportFeMeshExecuteBtn"));
         btnDoImportFe->setToolTip(QStringLiteral("解析所选有限元体网格并执行模态缩减生成自动柔性体"));
         styleCompactPanelBtn(btnDoImportFe, true, 64);
 
-        secFe->addRow(QStringLiteral("网格文件:"), fePathWrap);
+        btnBrowseFe->setObjectName("mxImportFeBrowse");
+        edtFePath->setMinimumWidth(0);
+        edtFePath->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        secFe->addRow(fePathWrap);
         secFe->addRow(QStringLiteral("绑定构件:"), cmbFeBody);
         secFe->addRow(btnDoImportFe);
-        pfeLay->addWidget(secFe);
+        cmbFeBody->setAutoCreateBodyFromUnboundPart(false);
 
-        // 2B. 多体载荷导入 (MxMotionLoadCases JSON -> 几何面 RBE3 耦合结构静力载荷步)
-        auto* secLcImport = new MechMainWindow::FoldSection(QStringLiteral("多体载荷导入 · MxMotionLoadCases JSON"), pageImportFe);
-        auto* lcPathWrap = new QWidget(secLcImport);
-        auto* lcPathLay  = new QHBoxLayout(lcPathWrap);
-        lcPathLay->setContentsMargins(0, 0, 0, 0);
-        lcPathLay->setSpacing(4);
-        auto* edtLcJsonPath = new QLineEdit(lcPathWrap);
-        edtLcJsonPath->setPlaceholderText(QStringLiteral("选择 MxMotionLoadCases 极值特征工况 json 文件"));
-        auto* btnBrowseLcJson = new QPushButton(QStringLiteral("浏览…"), lcPathWrap);
-        btnBrowseLcJson->setToolTip(QStringLiteral("选择已导出的构件多铰点特征静力工况 JSON 文件"));
-        styleCompactPanelBtn(btnBrowseLcJson, false, 44);
-        lcPathLay->addWidget(edtLcJsonPath, 1);
-        lcPathLay->addWidget(btnBrowseLcJson);
-
-        auto* lblLcSummary = new QLabel(QStringLiteral("未加载外部工况 JSON"), secLcImport);
-        lblLcSummary->setWordWrap(true);
-        lblLcSummary->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
-
-        auto* cmbLcBody = new MxMotionBodyPickerWidget(
-            this, BodyPickerRole::ActionPrimary, QString(), 0, false, secLcImport);
-
-        struct ImportedLcState
-        {
-            QJsonObject root;
-            bool loaded = false;
+        pages->addWidget(secFe);
+        pages->addWidget(mapping);
+        const auto select=[=] {
+            const int index=cmbMode->currentIndex();
+            foldMode->setRowVisible(pageJoint->scenarioSelector(),index<3);
+            if (index!=0) point->deactivatePick();
+            if (index!=1) {body->deactivatePick();face->deactivatePick();}
+            if (index!=3) cmbFeBody->deactivatePick();
+            pageJoint->setVisible(index==0);
+            cases->setVisible(index==1);
+            history->setVisible(index==2);
+            secFe->setVisible(index==3);
+            mapping->setVisible(index==4);
+            if (index==0) pageJoint->refresh();
+            if (index==1) cases->refreshAvailability();
+            if (index==1 && saved->linked) highlightBodyPartsInViewport({saved->body},true);
+            else highlightBodyPartsInViewport({},true);
+            showTarget(index==0 && !point->isHidden());
+            foldMode->refreshLayout();
+            stack->updateGeometry();
         };
-        auto lcState = std::make_shared<ImportedLcState>();
-        auto page2JointRows = std::make_shared<std::vector<JointFaceRow>>();
-        auto* page2JointHost = new QWidget(secLcImport);
-        auto* page2JointLay  = new QVBoxLayout(page2JointHost);
-        page2JointLay->setContentsMargins(0, 2, 0, 2);
-        page2JointLay->setSpacing(4);
+        panel->bodyLayout()->insertWidget(std::max(0,panel->bodyLayout()->count()-1),stack);
+        connect(cmbMode,qOverload<int>(&QComboBox::currentIndexChanged),panel,select);
+        if (preselectedFormat==4) cmbMode->setCurrentIndex(3);
+        else select();
 
-        auto rebuildPage2JointFaceRows = [=] {
-            for (auto& jr : *page2JointRows)
-                if (jr.facePicker) jr.facePicker->deactivatePick();
-            page2JointRows->clear();
-            while (QLayoutItem* item = page2JointLay->takeAt(0))
-            {
-                if (QWidget* w = item->widget()) w->deleteLater();
-                delete item;
-            }
-            const int bid = comboInt(cmbLcBody, -1);
-            if (cmbMode->currentIndex() == 2 && bid >= 0)
-                highlightBodyPartsInViewport({bid}, true);
-
-            const QJsonArray jArr = lcState->loaded
-                ? lcState->root.value(QStringLiteral("joints")).toArray()
-                : m_motionDoc.collection(QStringLiteral("joints"));
-            for (const auto& jv : jArr)
-            {
-                const QJsonObject jo = jv.toObject();
-                const int actB = jo.value(QStringLiteral("actionBodyId")).toInt(-1);
-                const int basB = jo.value(QStringLiteral("baseBodyId")).toInt(-1);
-                if (bid >= 0 && actB != bid && basB != bid)
-                    continue;
-                const int jid = jo.value(QStringLiteral("id")).toInt(-1);
-                const QString jName = jo.value(QStringLiteral("name")).toString(QStringLiteral("运动副_%1").arg(jid));
-                const QString jType = jo.contains(QStringLiteral("type"))
-                    ? jo.value(QStringLiteral("type")).toString()
-                    : jo.value(QStringLiteral("jointType")).toString();
-
-                auto* rowWrap = new QWidget(page2JointHost);
-                auto* rowVBox = new QVBoxLayout(rowWrap);
-                rowVBox->setContentsMargins(0, 0, 0, 2);
-                rowVBox->setSpacing(2);
-                auto* chk = new QCheckBox(jType.isEmpty() ? jName : QStringLiteral("%1 · %2").arg(jName, jType), rowWrap);
-                chk->setChecked(true);
-                auto* fp = new MxUi::MxTopoPickRowWidget(MxRender::PickFilterMode::FaceOnly, true, false, false, rowWrap);
-                fp->bindSceneSelection(m_host.selectionState);
-                fp->setPromptText(QStringLiteral("拾取 RBE3 耦合几何面"));
-                rowVBox->addWidget(chk);
-                rowVBox->addWidget(fp);
-                page2JointLay->addWidget(rowWrap);
-                page2JointRows->push_back({jid, jName, chk, fp});
-            }
-            secLcImport->refreshLayout();
-        };
-
-        auto* btnGenStaticRbe3 = new QPushButton(QStringLiteral("生成结构静力载荷步与 RBE3 耦合 inp / mx..."), secLcImport);
-        btnGenStaticRbe3->setObjectName(QStringLiteral("mxGenerateRbe3StaticCasesBtn"));
-        btnGenStaticRbe3->setToolTip(QStringLiteral("将多体铰点载荷通过 RBE3 分布耦合映射至几何承载面并生成结构静力分析输入文件"));
-        styleCompactPanelBtn(btnGenStaticRbe3, true, 64);
-
-        secLcImport->addRow(QStringLiteral("工况文件:"),   lcPathWrap);
-        secLcImport->addRow(lblLcSummary);
-        secLcImport->addRow(QStringLiteral("目标运动体:"), cmbLcBody);
-        secLcImport->addRow(page2JointHost);
-        secLcImport->addRow(btnGenStaticRbe3);
-        pfeLay->addWidget(secLcImport);
-        stack->addWidget(pageImportFe);
-
-        rebuildPage2JointFaceRows();
-        connect(cmbLcBody, &MxMotionBodyPickerWidget::bodyIdChanged, panel, [=](int) {
-            rebuildPage2JointFaceRows();
-        });
-
-        panel->bodyLayout()->insertWidget(std::max(0, panel->bodyLayout()->count() - 1), stack);
-        connect(cmbMode, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int pageIdx) {
-            stack->setCurrentIndex(pageIdx);
-            if (pageIdx == 1)
-                highlightBodyPartsInViewport({comboInt(cmbCaseBody, -1)}, true);
-            else if (pageIdx == 2)
-                highlightBodyPartsInViewport({comboInt(cmbLcBody, -1)}, true);
-            else
-                highlightBodyPartsInViewport({}, true);
-        });
-
-        if (preselectedFormat == 3)
-            cmbMode->setCurrentIndex(2);
-        else if (preselectedFormat == 0)
-            cmbFmt->setCurrentIndex(cmbFmt->findData(static_cast<int>(MotionOcc::NativeLoadFormat::MxSimMx)));
-        else if (preselectedFormat == 1)
-            cmbFmt->setCurrentIndex(cmbFmt->findData(static_cast<int>(MotionOcc::NativeLoadFormat::AbaqusInp)));
-        else if (preselectedFormat == 2)
-            cmbFmt->setCurrentIndex(cmbFmt->findData(static_cast<int>(MotionOcc::NativeLoadFormat::NastranBdf)));
-
-        // --- Page 0 执行载荷导出 ---
-        connect(btnExpLoad, &QPushButton::clicked, panel, [=] {
-            const int sid = comboInt(cmbLoadScenario, m_activeScenarioId);
-            const MotionOcc::NativeMotionInput* inp = nullptr;
-            const MotionOcc::RigidResult* res = nullptr;
-            if (!queryResultForScenario(sid, inp, res))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("载荷导出"), QStringLiteral("请先完成动力学求解。"));
-                return;
-            }
-            if (!chkFx->isChecked() && !chkFy->isChecked() && !chkFz->isChecked() &&
-                !chkMx->isChecked() && !chkMy->isChecked() && !chkMz->isChecked())
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("载荷导出"), QStringLiteral("请至少勾选一个力或力矩输出分量。"));
-                return;
-            }
-
-            QVector<QPair<QString, int>> checkedSrcs;
-            QStringList checkedNames;
-            for (int r = 0; r < tblSources->rowCount(); ++r)
-            {
-                auto* it = tblSources->item(r, 0);
-                if (it && it->checkState() == Qt::Checked)
-                {
-                    checkedSrcs.push_back({it->data(Qt::UserRole).toString(), it->data(Qt::UserRole + 1).toInt()});
-                    checkedNames.push_back(it->text());
-                }
-            }
-            if (checkedSrcs.isEmpty())
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("载荷导出"), QStringLiteral("请至少勾选一个载荷源。"));
-                return;
-            }
-
-            const auto fmt = static_cast<MotionOcc::NativeLoadFormat>(cmbFmt->currentData().toInt());
-            QString ext = QStringLiteral(".csv");
-            if (fmt == MotionOcc::NativeLoadFormat::MxSimMx)    ext = QStringLiteral(".mx");
-            if (fmt == MotionOcc::NativeLoadFormat::AbaqusInp)  ext = QStringLiteral(".inp");
-            if (fmt == MotionOcc::NativeLoadFormat::AnsysCdb)   ext = QStringLiteral(".cdb");
-            if (fmt == MotionOcc::NativeLoadFormat::NastranBdf) ext = QStringLiteral(".bdf");
-
-            const QString caseName = edtLoadCaseName->text().trimmed().isEmpty()
-                ? QStringLiteral("LoadCase_1") : edtLoadCaseName->text().trimmed();
-            const QString outPath = QFileDialog::getSaveFileName(
-                m_host.mainWindow, QStringLiteral("导出连接点结构载荷"),
-                caseName + ext,
-                QStringLiteral("结构载荷文件 (*%1)").arg(ext));
-            if (outPath.isEmpty()) return;
-
-            MotionOcc::NativeLoadExportOptions opts;
-            opts.name       = caseName;
-            opts.end        = static_cast<MotionOcc::NativeLoadEnd>(cmbEnd->currentData().toInt());
-            opts.format     = fmt;
-            opts.frames     = static_cast<MotionOcc::NativeLoadFrames>(cmbFrames->currentData().toInt());
-            opts.frameIndex = static_cast<std::size_t>(std::max(0, spFrameIndex->value()));
-            opts.nodeId     = spNodeId->value();
-            opts.scale      = leScale->value();
-            opts.components = {{chkFx->isChecked(), chkFy->isChecked(), chkFz->isChecked(),
-                                chkMx->isChecked(), chkMy->isChecked(), chkMz->isChecked()}};
-            opts.useTargetPoint = chkTransfer->isChecked();
-            if (opts.useTargetPoint)
-            {
-                const QVector3D p = ptTransfer->coordinate();
-                opts.targetPointMm = {{p.x(), p.y(), p.z()}};
-                opts.targetBodyId  = comboInt(cmbTransferBody, -1);
-            }
-
-            if (checkedSrcs.size() == 1 &&
-                (checkedSrcs.front().first == QLatin1String("joints") ||
-                 checkedSrcs.front().first == QLatin1String("couplings") ||
-                 checkedSrcs.front().first == QLatin1String("drives")))
-            {
-                MotionOcc::NativeLoadSource src{checkedSrcs.front().first, checkedSrcs.front().second};
-                QString err;
-                if (!MotionOcc::exportNativeLoads(outPath, *inp, *res, src, opts, err))
-                    MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("载荷导出失败"), err);
-                else
-                    logMessage(QStringLiteral("[载荷导出] 已写出连接载荷：%1").arg(outPath));
-                return;
-            }
-
-            // 多源组合载荷表/有限元卡片统一写出
-            QFile f(outPath);
-            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("载荷导出失败"), QStringLiteral("无法写入文件：%1").arg(outPath));
-                return;
-            }
-            QTextStream ts(&f);
-            ts.setCodec("UTF-8");
-            if (fmt == MotionOcc::NativeLoadFormat::Csv)
-                ts << "LoadCase,Source,NodeID,Frame,Time_s,Fx,Fy,Fz,Mx,My,Mz\n";
-            else if (fmt == MotionOcc::NativeLoadFormat::MxSimMx)
-                ts << "** MxSim Multi-Source Structural Loads (" << caseName << ")\n*nodalload\n";
-            else if (fmt == MotionOcc::NativeLoadFormat::AbaqusInp)
-                ts << "** MxSim Multi-Source Structural Loads (" << caseName << ")\n*STEP, NAME=" << caseName << "\n*STATIC\n*CLOAD\n";
-            else if (fmt == MotionOcc::NativeLoadFormat::AnsysCdb)
-                ts << "! MxSim Multi-Source Structural Loads (" << caseName << ")\n";
-            else
-                ts << "$ MxSim Multi-Source Structural Loads (" << caseName << ")\n";
-
-            int writtenSrc = 0;
-            for (int si = 0; si < checkedSrcs.size(); ++si)
-            {
-                std::vector<MotionOcc::NativeLoadSample> samples;
-                if (!sampleAnyLoadSource(*inp, *res, checkedSrcs[si].first, checkedSrcs[si].second, opts.end, samples))
-                    continue;
-                const int nodeCur = opts.nodeId + si;
-                QVector<int> fIdxs;
-                if (opts.frames == MotionOcc::NativeLoadFrames::All)
-                {
-                    for (int k = 0; k < static_cast<int>(samples.size()); ++k) fIdxs.push_back(k);
-                }
-                else if (opts.frames == MotionOcc::NativeLoadFrames::Specified)
-                {
-                    fIdxs.push_back(std::clamp(static_cast<int>(opts.frameIndex), 0, static_cast<int>(samples.size()) - 1));
-                }
-                else
-                {
-                    int bestK = 0;
-                    double bestV = -1.0;
-                    for (int k = 0; k < static_cast<int>(samples.size()); ++k)
-                    {
-                        const auto& s = samples[static_cast<std::size_t>(k)];
-                        const double n = std::hypot(s.forceN[0], std::hypot(s.forceN[1], s.forceN[2]));
-                        if (n > bestV) { bestV = n; bestK = k; }
-                    }
-                    fIdxs.push_back(bestK);
-                }
-
-                for (int fi : fIdxs)
-                {
-                    const auto& s = samples[static_cast<std::size_t>(fi)];
-                    QVector3D fv(float(s.forceN[0] * opts.scale), float(s.forceN[1] * opts.scale), float(s.forceN[2] * opts.scale));
-                    QVector3D mv(float(s.torqueNmm[0] * opts.scale), float(s.torqueNmm[1] * opts.scale), float(s.torqueNmm[2] * opts.scale));
-                    if (opts.useTargetPoint)
-                    {
-                        const QVector3D rVec = QVector3D(float(s.pointMm[0]), float(s.pointMm[1]), float(s.pointMm[2]))
-                                             - QVector3D(float(opts.targetPointMm[0]), float(opts.targetPointMm[1]), float(opts.targetPointMm[2]));
-                        mv += QVector3D::crossProduct(rVec, fv);
-                    }
-                    const double vals[6] = {
-                        opts.components[0] ? fv.x() : 0.0,
-                        opts.components[1] ? fv.y() : 0.0,
-                        opts.components[2] ? fv.z() : 0.0,
-                        opts.components[3] ? mv.x() : 0.0,
-                        opts.components[4] ? mv.y() : 0.0,
-                        opts.components[5] ? mv.z() : 0.0
-                    };
-                    if (fmt == MotionOcc::NativeLoadFormat::Csv)
-                    {
-                        ts << caseName << "," << checkedNames[si] << "," << nodeCur << "," << fi << "," << s.seconds
-                           << "," << vals[0] << "," << vals[1] << "," << vals[2]
-                           << "," << vals[3] << "," << vals[4] << "," << vals[5] << "\n";
-                    }
-                    else if (fmt == MotionOcc::NativeLoadFormat::MxSimMx || fmt == MotionOcc::NativeLoadFormat::AbaqusInp)
-                    {
-                        for (int d = 0; d < 6; ++d)
-                            if (opts.components[static_cast<std::size_t>(d)])
-                                ts << nodeCur << ", " << (d + 1) << ", " << vals[d] << "\n";
-                    }
-                    else if (fmt == MotionOcc::NativeLoadFormat::AnsysCdb)
-                    {
-                        static const char* kLbl[6] = {"FX", "FY", "FZ", "MX", "MY", "MZ"};
-                        for (int d = 0; d < 6; ++d)
-                            if (opts.components[static_cast<std::size_t>(d)])
-                                ts << "F," << nodeCur << "," << kLbl[d] << "," << vals[d] << "\n";
-                    }
-                    else
-                    {
-                        ts << "FORCE," << (fi + 1) << "," << nodeCur << ",0,1.0," << vals[0] << "," << vals[1] << "," << vals[2] << "\n";
-                        ts << "MOMENT," << (fi + 1) << "," << nodeCur << ",0,1.0," << vals[3] << "," << vals[4] << "," << vals[5] << "\n";
-                    }
-                }
-                ++writtenSrc;
-            }
-            if (fmt == MotionOcc::NativeLoadFormat::AbaqusInp) ts << "*END STEP\n";
-            else if (fmt == MotionOcc::NativeLoadFormat::NastranBdf) ts << "ENDDATA\n";
-            f.close();
-            logMessage(QStringLiteral("[载荷导出] 已导出 %1 个载荷源至：%2").arg(writtenSrc).arg(outPath));
-        });
-
-        // --- Page 1 执行构件多铰点特征静力工况导出 (.mx / .json) ---
-        connect(btnExpCases, &QPushButton::clicked, panel, [=] {
-            if (!m_hasSolvedResult)
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("静力工况导出"), QStringLiteral("请先完成动力学求解。"));
-                return;
-            }
-            const QString outPath = QFileDialog::getSaveFileName(
-                m_host.mainWindow, QStringLiteral("导出构件极值特征静力工况"),
-                QStringLiteral("body_peak_loadcases.mx"),
-                QStringLiteral("迈曦结构有限元工况 (*.mx);;多体特征工况 JSON (*.json)"));
-            if (outPath.isEmpty()) return;
-
-            MotionOcc::NativeLoadCaseOptions lcOpts;
-            lcOpts.analysisBodyId = comboInt(cmbCaseBody, -1);
-            lcOpts.peaksPerSignal = spPeaks->value();
-            lcOpts.mergeTolerance = std::max(0.0, leMergeTol->value());
-            lcOpts.synchronized   = chkSync->isChecked();
-            QJsonObject faceMapJson;
-            for (const auto& jr : *page1JointRows)
-            {
-                if (jr.chk && jr.chk->isChecked())
-                {
-                    lcOpts.jointIds.push_back(jr.jointId);
-                    if (jr.facePicker && !jr.facePicker->hits().empty())
-                    {
-                        QJsonArray fArr;
-                        for (const auto& h : jr.facePicker->hits())
-                            fArr.append(static_cast<int>(h.subShapeIndex));
-                        faceMapJson[QString::number(jr.jointId)] = fArr;
-                    }
-                }
-            }
-
-            QString err;
-            if (outPath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
-            {
-                QJsonObject outJson;
-                if (!MotionOcc::buildNativeLoadCases(m_lastPreparedInput, m_lastResult, lcOpts, outJson, err))
-                {
-                    MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("工况导出失败"), err);
-                    return;
-                }
-                if (!faceMapJson.isEmpty())
-                    outJson[QStringLiteral("jointFaceBindings")] = faceMapJson;
-                QFile jf(outPath);
-                if (jf.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                    jf.write(QJsonDocument(outJson).toJson(QJsonDocument::Indented));
-                logMessage(QStringLiteral("[静力工况] 已导出多体特征工况 JSON：%1").arg(outPath));
-            }
-            else
-            {
-                bool ok = MotionOcc::exportNativeLoadCasesMx(outPath, m_lastPreparedInput, m_lastResult, lcOpts, 900001, err);
-                if (!ok)
-                    ok = exportMxStructuralLoadCases(outPath, lcOpts.analysisBodyId, &err);
-                if (!ok)
-                    MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("工况导出失败"), err);
-                else
-                    logMessage(QStringLiteral("[静力工况] 已生成极值特征静力工况：%1").arg(outPath));
-            }
-        });
-
-        // --- Page 2A 外部网格导入转柔体 ---
         connect(btnBrowseFe, &QPushButton::clicked, panel, [=] {
             const QString p = QFileDialog::getOpenFileName(
                 m_host.mainWindow, QStringLiteral("选择四面体结构有限元网格"), QString(),
@@ -2462,221 +1914,6 @@ namespace MxMotionUi
             QString err;
             if (importExternalFeMeshToAutoFlex(p, comboInt(cmbFeBody, -1), true, &err) < 0)
                 MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("网格导入失败"), err);
-        });
-
-        // --- Page 2B 多体载荷 JSON 导入与 RBE3 结构静力载荷步生成 ---
-        connect(btnBrowseLcJson, &QPushButton::clicked, panel, [=] {
-            const QString p = QFileDialog::getOpenFileName(
-                m_host.mainWindow, QStringLiteral("选择多体极值特征工况 JSON"), QString(),
-                QStringLiteral("多体工况 JSON (*.json)"));
-            if (p.isEmpty())
-                return;
-            QFile jf(p);
-            if (!jf.open(QIODevice::ReadOnly))
-                return;
-            QJsonParseError pe;
-            const QJsonDocument jd = QJsonDocument::fromJson(jf.readAll(), &pe);
-            if (pe.error != QJsonParseError::NoError || !jd.isObject())
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("解析失败"), pe.errorString());
-                return;
-            }
-            const QJsonObject root = jd.object();
-            if (root.value(QStringLiteral("info")).toObject().value(QStringLiteral("format")).toString() != QLatin1String("MxMotionLoadCases") &&
-                !root.contains(QStringLiteral("cases")))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("格式提示"), QStringLiteral("所选文件不是有效的 MxMotionLoadCases 多体工况 JSON。"));
-                return;
-            }
-            edtLcJsonPath->setText(p);
-            lcState->root = root;
-            lcState->loaded = true;
-
-            const QJsonArray bArr = root.value(QStringLiteral("bodies")).toArray();
-            const QJsonArray jArr = root.value(QStringLiteral("joints")).toArray();
-            const QJsonArray cArr = root.value(QStringLiteral("cases")).toArray();
-            const int targetBid = root.value(QStringLiteral("info")).toObject()
-                                      .value(QStringLiteral("source")).toObject()
-                                      .value(QStringLiteral("analysisBodyId")).toInt(-1);
-
-            if (!bArr.isEmpty())
-            {
-                {
-                    const QSignalBlocker blkPicker(cmbLcBody);
-                    const QSignalBlocker blkCombo(cmbLcBody->comboBox());
-                    cmbLcBody->comboBox()->clear();
-                    int selIdx = 0;
-                    for (int i = 0; i < bArr.size(); ++i)
-                    {
-                        const QJsonObject bo = bArr[i].toObject();
-                        const int id = bo.value(QStringLiteral("id")).toInt(-1);
-                        cmbLcBody->comboBox()->addItem(bo.value(QStringLiteral("name")).toString(), id);
-                        if (id == targetBid) selIdx = i;
-                    }
-                    cmbLcBody->setCurrentIndex(selIdx);
-                }
-                MxUi::MxPickTargetHub::instance().syncViewportPickerHighlights();
-            }
-            lblLcSummary->setText(QStringLiteral("已加载：%1 个构件 / %2 个运动副 / %3 个极值工况")
-                .arg(bArr.size()).arg(jArr.size()).arg(cArr.size()));
-            lblLcSummary->setStyleSheet(QStringLiteral("color:%1; font-weight:600;").arg(MxFunctions::UiPalette::success().name()));
-            rebuildPage2JointFaceRows();
-        });
-
-        connect(btnGenStaticRbe3, &QPushButton::clicked, panel, [=] {
-            QJsonObject activeLcRoot = lcState->root;
-            if (!lcState->loaded)
-            {
-                if (!m_hasSolvedResult)
-                {
-                    MechMainWindow::mFramelessMessageBox::warning(
-                        m_host.mainWindow, QStringLiteral("多体载荷导入"),
-                        QStringLiteral("请先浏览加载 MxMotionLoadCases json 文件，或完成当前多体模型求解。"));
-                    return;
-                }
-                MotionOcc::NativeLoadCaseOptions lcOpts;
-                lcOpts.analysisBodyId = comboInt(cmbLcBody, -1);
-                lcOpts.peaksPerSignal = 4;
-                lcOpts.synchronized = true;
-                for (const auto& jr : *page2JointRows)
-                    if (jr.chk && jr.chk->isChecked())
-                        lcOpts.jointIds.push_back(jr.jointId);
-                QString bErr;
-                if (!MotionOcc::buildNativeLoadCases(m_lastPreparedInput, m_lastResult, lcOpts, activeLcRoot, bErr))
-                {
-                    MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("生成静力工况"), bErr);
-                    return;
-                }
-            }
-
-            QVector<int> activeJointIds;
-            QMap<int, QVector<int>> pickedFacesByJoint;
-            QMap<int, QString> jointNames;
-            QMap<int, QVector3D> jointPoints;
-            for (const auto& jv : activeLcRoot.value(QStringLiteral("joints")).toArray())
-            {
-                const QJsonObject jo = jv.toObject();
-                const int jid = jo.value(QStringLiteral("id")).toInt(-1);
-                jointNames[jid] = jo.value(QStringLiteral("name")).toString(QStringLiteral("Joint_%1").arg(jid));
-                const QJsonArray ap = jo.value(QStringLiteral("actionPoint")).toArray();
-                if (ap.size() >= 3)
-                    jointPoints[jid] = QVector3D(float(ap[0].toDouble()), float(ap[1].toDouble()), float(ap[2].toDouble()));
-                else
-                    jointPoints[jid] = readVec3Json(m_motionDoc.entity(QStringLiteral("joints"), jid).value(QStringLiteral("origin")));
-            }
-
-            for (const auto& jr : *page2JointRows)
-            {
-                if (!jr.chk || !jr.chk->isChecked())
-                    continue;
-                activeJointIds.push_back(jr.jointId);
-                QVector<int> faceIds;
-                if (jr.facePicker)
-                {
-                    for (const auto& h : jr.facePicker->hits())
-                        faceIds.push_back(static_cast<int>(h.subShapeIndex));
-                }
-                if (faceIds.isEmpty())
-                    faceIds.push_back(1);
-                pickedFacesByJoint[jr.jointId] = faceIds;
-            }
-            if (activeJointIds.isEmpty())
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("生成静力工况"), QStringLiteral("请至少勾选一个运动副。"));
-                return;
-            }
-
-            const QString outPath = QFileDialog::getSaveFileName(
-                m_host.mainWindow, QStringLiteral("生成结构静力载荷步与 RBE3 耦合文件"),
-                QStringLiteral("multibody_rbe3_static_cases.inp"),
-                QStringLiteral("结构有限元静力载荷与RBE3卡片 (*.inp);;迈曦结构有限元静力工况 (*.mx)"));
-            if (outPath.isEmpty())
-                return;
-
-            QFile outF(outPath);
-            if (!outF.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("写入失败"), QStringLiteral("无法写入：%1").arg(outPath));
-                return;
-            }
-            QTextStream ts(&outF);
-            ts.setCodec("UTF-8");
-            const bool isMx = outPath.endsWith(QStringLiteral(".mx"), Qt::CaseInsensitive);
-            const QJsonArray casesArr = activeLcRoot.value(QStringLiteral("cases")).toArray();
-
-            ts << "** MxSim Multibody Load Cases -> Structural Static Steps & RBE3 Distributing Couplings\n";
-            ts << (isMx ? "*node\n" : "*NODE, NSET=NSET_MBD_REF\n");
-            for (int i = 0; i < activeJointIds.size(); ++i)
-            {
-                const int jid = activeJointIds[i];
-                const int refNid = 900001 + i;
-                const QVector3D pt = jointPoints.value(jid);
-                ts << refNid << ", " << pt.x() << ", " << pt.y() << ", " << pt.z() << "\n";
-            }
-
-            int nRbe3 = 0;
-            for (int i = 0; i < activeJointIds.size(); ++i)
-            {
-                const int jid = activeJointIds[i];
-                const int refNid = 900001 + i;
-                const auto fIds = pickedFacesByJoint.value(jid);
-                QStringList fStrs;
-                for (int fid : fIds) fStrs << QStringLiteral("FACE_%1").arg(fid);
-                if (isMx)
-                {
-                    ts << "** RBE3 Coupling for " << jointNames.value(jid) << " -> " << fStrs.join(QLatin1Char(',')) << "\n"
-                       << "*rbe3, refnode=" << refNid << ", faceset=" << fStrs.first() << "\n";
-                }
-                else
-                {
-                    ts << "*COUPLING, CONSTRAINT NAME=RBE3_J" << jid << ", REF NODE=" << refNid
-                       << ", SURFACE=SURF_J" << jid << "_" << fStrs.first() << "\n"
-                       << "*DISTRIBUTING\n1, 6\n";
-                }
-                ++nRbe3;
-            }
-
-            int nCases = 0, nLoads = 0;
-            for (const auto& cv : casesArr)
-            {
-                const QJsonObject co = cv.toObject();
-                const QString cName = co.value(QStringLiteral("name")).toString(QStringLiteral("Case_%1").arg(nCases + 1));
-                const double tSec = co.value(QStringLiteral("timeSeconds")).toDouble(0.0);
-                if (isMx)
-                {
-                    ts << "*subcase, name=" << cName << "\nlinearstatic, inrel=-2\n*nodalload\n";
-                }
-                else
-                {
-                    ts << "*STEP, NAME=" << cName << "\n** Time = " << tSec << " s\n*STATIC\n*CLOAD\n";
-                }
-                for (const auto& lv : co.value(QStringLiteral("loads")).toArray())
-                {
-                    const QJsonObject lo = lv.toObject();
-                    const int jid = lo.value(QStringLiteral("jointId")).toInt(-1);
-                    const int idx = activeJointIds.indexOf(jid);
-                    if (idx < 0) continue;
-                    const int refNid = 900001 + idx;
-                    const QJsonObject comp = lo.value(QStringLiteral("components")).toObject();
-                    const double vals[6] = {
-                        comp.value(QStringLiteral("FX")).toDouble(),
-                        comp.value(QStringLiteral("FY")).toDouble(),
-                        comp.value(QStringLiteral("FZ")).toDouble(),
-                        comp.value(QStringLiteral("TX")).toDouble(),
-                        comp.value(QStringLiteral("TY")).toDouble(),
-                        comp.value(QStringLiteral("TZ")).toDouble()
-                    };
-                    for (int d = 0; d < 6; ++d)
-                        ts << refNid << ", " << (d + 1) << ", " << vals[d] << "\n";
-                    ++nLoads;
-                }
-                if (!isMx)
-                    ts << "*END STEP\n";
-                ++nCases;
-            }
-            outF.close();
-            logMessage(QStringLiteral("[多体载荷] 已生成 %1 个静力工况、%2 个载荷、%3 个 RBE3 耦合 -> %4")
-                .arg(nCases).arg(nLoads).arg(nRbe3).arg(outPath));
         });
 
         panelHost->setMainWidget(panel);
@@ -2710,14 +1947,13 @@ namespace MxMotionUi
         panel->setCommitBarVisible(false);
 
         QJsonObject pkgObj = row.value(QStringLiteral("oneDimPackage")).toObject();
-        if (pkgObj.isEmpty() &&
-            (row.contains(QStringLiteral("parameters")) ||
-             row.contains(QStringLiteral("inputPorts")) ||
-             row.contains(QStringLiteral("outputPorts")) ||
-             row.contains(QStringLiteral("autoSyncToSolver"))))
-        {
-            pkgObj = row;
-        }
+        if (pkgObj.isEmpty())pkgObj=row;
+        if(!pkgObj.contains("parameterOverrides") && row["parameterOverrides"].isObject())
+            pkgObj["parameterOverrides"]=row["parameterOverrides"];
+        // 优先使用本次保存的端口。显式清空不回退到旧行。
+        pkgObj["inputPorts"]=MotionOcc::ParameterExchange::portRows(row,false);
+        pkgObj["outputPorts"]=MotionOcc::ParameterExchange::portRows(row,true);
+        pkgObj.remove("portDetails");
         auto deckState = std::make_shared<OneDimDeckState>(
             deserializeOneDimDeck(pkgObj,
                                   row.value(QStringLiteral("name")).toString(QStringLiteral("一维联合模型_1"))));
@@ -2725,8 +1961,6 @@ namespace MxMotionUi
 
         // -------------------- Fold 1: 基础信息与一维模型源 --------------------
         auto* foldBasic = new MechMainWindow::FoldSection(QStringLiteral("基础信息与一维模型源"), panel->bodyWidget());
-        auto* edtName = new QLineEdit(row.value(QStringLiteral("name")).toString(QStringLiteral("一维联合模型_1")), foldBasic);
-        edtName->setObjectName(QStringLiteral("mxElectroNameEdit"));
 
         auto* cmbKind = new QComboBox(foldBasic);
         cmbKind->setObjectName(QStringLiteral("mxElectroCoSimTypeCombo"));
@@ -2784,10 +2018,10 @@ namespace MxMotionUi
         auto* extractRowLay  = new QHBoxLayout(extractRowWrap);
         extractRowLay->setContentsMargins(0, 0, 0, 0);
         extractRowLay->setSpacing(4);
-        auto* btnExtract3D = new QPushButton(QStringLiteral("提取三维机电参数"), extractRowWrap);
+        auto* btnExtract3D = new QPushButton(QStringLiteral("读取本机参数"), extractRowWrap);
         btnExtract3D->setObjectName(QStringLiteral("mxElectroExtractNativeBtn"));
         btnExtract3D->setToolTip(QStringLiteral("反向扫描当前三维工程中的电机、油缸、控制阀与控制器参数填入表格"));
-        auto* btnAutoMatch = new QPushButton(QStringLiteral("自动匹配映射"), extractRowWrap);
+        auto* btnAutoMatch = new QPushButton(QStringLiteral("自动绑定"), extractRowWrap);
         btnAutoMatch->setObjectName(QStringLiteral("mxElectroAutoBindBtn"));
         btnAutoMatch->setToolTip(QStringLiteral("按参数符号与物理量语义自动匹配三维机电液实体目标字段"));
         styleCompactPanelBtn(btnExtract3D, false, 78);
@@ -2795,35 +2029,36 @@ namespace MxMotionUi
         extractRowLay->addWidget(btnExtract3D, 1);
         extractRowLay->addWidget(btnAutoMatch, 1);
 
-        auto* chkAutoInject = new QCheckBox(QStringLiteral("求解与频响分析前自动注入一维覆盖参数"), foldBasic);
+        auto* chkAutoInject = new QCheckBox(QStringLiteral("求解时采用映射值"), foldBasic);
         chkAutoInject->setObjectName(QStringLiteral("mxElectroAutoSyncChk"));
-        chkAutoInject->setChecked(deckState->autoSyncToSolver);
+        chkAutoInject->setChecked(row["autoSyncToSolver"].toBool(true) && deckState->autoSyncToSolver);
+        chkAutoInject->setToolTip("仅在本次计算副本中采用一维参数。要改变原始零件参数，请使用写回。");
 
         auto* lblSummary = new QLabel(foldBasic);
         lblSummary->setObjectName(QStringLiteral("mxElectroSummaryLabel"));
         lblSummary->setWordWrap(true);
         lblSummary->setStyleSheet(QStringLiteral(
-            "QLabel { background-color:%1; color:%2; border:1px solid %3; padding:4px 6px; font-size:12px; }")
+            "QLabel { background-color:%1; color:%2; border:1px solid %3; padding:4px 6px; }")
             .arg(MxFunctions::UiPalette::headerHex(),
                  MxFunctions::UiPalette::textHex(),
                  MxFunctions::UiPalette::borderHex()));
 
-        foldBasic->addRow(QStringLiteral("模型名称:"), edtName);
         foldBasic->addRow(QStringLiteral("耦合类型:"), cmbKind);
         foldBasic->addRow(QStringLiteral("建模平台:"), edtPlatform);
         foldBasic->addRow(QStringLiteral("模型文件:"), modelFileWrap);
         foldBasic->addRow(QStringLiteral("头文件:"),   headerWrap);
         foldBasic->addRow(extractRowWrap);
-        foldBasic->addRow(chkAutoInject);
-        foldBasic->addRow(lblSummary);
+        foldBasic->setObjectName("mxImportSource");
         panel->addSection(foldBasic);
 
-        // -------------------- Fold 2: 一维模型参数审查与直编 --------------------
-        auto* foldParams = new MechMainWindow::FoldSection(QStringLiteral("一维模型参数审查与直编"), panel->bodyWidget());
+        // -------------------- Fold 2: 一维参数 --------------------
+        auto* foldParams = new MechMainWindow::FoldSection(QStringLiteral("一维参数"), panel->bodyWidget());
+        foldParams->addRow(chkAutoInject);
+        foldParams->addRow(lblSummary);
         auto* edtSearch = new QLineEdit(foldParams);
         edtSearch->setObjectName(QStringLiteral("mxElectroParamSearchEdit"));
         edtSearch->setClearButtonEnabled(true);
-        edtSearch->setPlaceholderText(QStringLiteral("搜索参数名、单位、三维映射或说明..."));
+        edtSearch->setPlaceholderText(QStringLiteral("搜索参数、单位或目标"));
 
         auto* filterWrap = new QWidget(foldParams);
         auto* filterLay  = new QHBoxLayout(filterWrap);
@@ -2849,18 +2084,14 @@ namespace MxMotionUi
         tblParams->setStyleSheet(loadPanelTableQss());
         tblParams->setHorizontalHeaderLabels({
             QStringLiteral("参数名"), QStringLiteral("当前值"), QStringLiteral("默认值"),
-            QStringLiteral("单位"), QStringLiteral("三维映射/说明")
+            QStringLiteral("源单位"), QStringLiteral("换算及目标")
         });
         tblParams->verticalHeader()->setVisible(false);
         tblParams->verticalHeader()->setDefaultSectionSize(MxFunctions::UiMetrics::controlHeight());
         tblParams->setSelectionBehavior(QAbstractItemView::SelectRows);
         tblParams->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        tblParams->horizontalHeader()->setStretchLastSection(true);
-        tblParams->setColumnWidth(0, 86);
-        tblParams->setColumnWidth(1, 58);
-        tblParams->setColumnWidth(2, 54);
-        tblParams->setColumnWidth(3, 42);
-        tblParams->setMinimumHeight(180);
+        MotionParameterUi::fitColumns(tblParams);
+        tblParams->setMinimumHeight(7*MxFunctions::UiMetrics::controlHeight()+6);
 
         auto* actRow1Wrap = new QWidget(foldParams);
         auto* actRow1Lay  = new QHBoxLayout(actRow1Wrap);
@@ -2883,15 +2114,15 @@ namespace MxMotionUi
         auto* actRow2Lay  = new QHBoxLayout(actRow2Wrap);
         actRow2Lay->setContentsMargins(0, 0, 0, 0);
         actRow2Lay->setSpacing(4);
-        auto* btnWriteBack3D = new QPushButton(QStringLiteral("写回三维实体"), actRow2Wrap);
+        auto* btnWriteBack3D = new QPushButton(QStringLiteral("写回模型"), actRow2Wrap);
         btnWriteBack3D->setObjectName(QStringLiteral("mxElectroWriteBackBtn"));
         btnWriteBack3D->setToolTip(QStringLiteral("将已映射参数批量写回三维机电液模型实体"));
-        auto* btnExportDeck  = new QPushButton(QStringLiteral("导出参数卡…"), actRow2Wrap);
+        auto* btnExportDeck  = new QPushButton(QStringLiteral("导出…"), actRow2Wrap);
         btnExportDeck->setObjectName(QStringLiteral("mxElectroExportBtn"));
-        btnExportDeck->setToolTip(QStringLiteral("将当前参数映射表导出为 JSON、CSV 或 C 头文件参数卡"));
-        auto* btnWideInspect = new QPushButton(QStringLiteral("宽屏审查…"), actRow2Wrap);
+        btnExportDeck->setToolTip(QStringLiteral("JSON 保存参数及三维绑定。XML 保存参数与端口说明，不含可执行模型。"));
+        auto* btnWideInspect = new QPushButton(QStringLiteral("展开…"), actRow2Wrap);
         btnWideInspect->setObjectName(QStringLiteral("mxElectroPopoutBtn"));
-        btnWideInspect->setToolTip(QStringLiteral("打开宽幅双栏窗口详细审查与编辑全部参数映射及端口绑定"));
+        btnWideInspect->setToolTip(QStringLiteral("查看全部参数、三维目标及换算结果，双击当前值可编辑。"));
         styleCompactPanelBtn(btnWriteBack3D, true,  64);
         styleCompactPanelBtn(btnExportDeck,  false, 60);
         styleCompactPanelBtn(btnWideInspect, false, 56);
@@ -2902,6 +2133,10 @@ namespace MxMotionUi
         foldParams->addRow(edtSearch);
         foldParams->addRow(filterWrap);
         foldParams->addRow(tblParams);
+        auto* targetPicker=new MotionParameterUi::Picker(foldParams,"mxParameterConversion");
+        foldParams->addRow(targetPicker);
+        targetPicker->relayout=[foldParams]{foldParams->refreshLayout();};
+        connect(tblParams,&QTableWidget::cellClicked,targetPicker,[=](int,int){targetPicker->revealSummary();});
         foldParams->addRow(actRow1Wrap);
         foldParams->addRow(actRow2Wrap);
         panel->addSection(foldParams);
@@ -2913,21 +2148,12 @@ namespace MxMotionUi
 
         auto setup4ColPortTbl = [](QTableWidget* tbl) {
             tbl->setStyleSheet(loadPanelTableQss());
-            tbl->setHorizontalHeaderLabels({
-                QStringLiteral("端口名"), QStringLiteral("因果性"),
-                QStringLiteral("绑定三维通道"), QStringLiteral("单位")
-            });
-            tbl->verticalHeader()->setVisible(false);
-            tbl->verticalHeader()->setDefaultSectionSize(MxFunctions::UiMetrics::controlHeight());
-            tbl->setSelectionBehavior(QAbstractItemView::SelectRows);
-            tbl->horizontalHeader()->setStretchLastSection(true);
-            tbl->setColumnWidth(0, 74);
-            tbl->setColumnWidth(1, 52);
-            tbl->setColumnWidth(2, 96);
-            tbl->setMinimumHeight(110);
+            MotionParameterUi::configurePorts(tbl);
         };
         auto* tblInPorts  = new QTableWidget(0, 4, tabPorts);
         auto* tblOutPorts = new QTableWidget(0, 4, tabPorts);
+        tblInPorts->setObjectName("mxElectroInputPortTable");
+        tblOutPorts->setObjectName("mxElectroOutputPortTable");
         setup4ColPortTbl(tblInPorts);
         setup4ColPortTbl(tblOutPorts);
         tabPorts->addTab(tblInPorts,  QStringLiteral("输入端口 · 0"));
@@ -2937,10 +2163,9 @@ namespace MxMotionUi
         auto* portBtnLay  = new QHBoxLayout(portBtnWrap);
         portBtnLay->setContentsMargins(0, 0, 0, 0);
         portBtnLay->setSpacing(4);
-        auto* btnAddPort = new QPushButton(QStringLiteral("+添加端口"), portBtnWrap);
+        auto* btnAddPort = new QPushButton(QStringLiteral("添加端口"), portBtnWrap);
         auto* btnDelPort = new QPushButton(QStringLiteral("删除选中"), portBtnWrap);
-        btnAddPort->setToolTip(QStringLiteral("新增一行外部一维信号端口与三维传感器或控制输入映射"));
-        btnDelPort->setToolTip(QStringLiteral("删除当前选中的端口映射行"));
+        MotionParameterUi::observePortSelection(tabPorts,btnAddPort,btnDelPort);
         styleCompactPanelBtn(btnAddPort, false, 56);
         styleCompactPanelBtn(btnDelPort, false, 56);
         portBtnLay->addWidget(btnAddPort);
@@ -2955,18 +2180,24 @@ namespace MxMotionUi
         auto persistImportState = [=] {
             QJsonObject updated = m_motionDoc.entity(QStringLiteral("electroImports"), eid);
             if (updated.isEmpty()) updated = row;
-            deckState->modelName = edtName->text().trimmed().isEmpty()
-                ? QStringLiteral("一维联合模型_1") : edtName->text().trimmed();
+            deckState->modelName = updated.value("name").toString(QStringLiteral("一维联合模型_1"));
             deckState->autoSyncToSolver = chkAutoInject->isChecked();
             updated[QStringLiteral("name")]          = deckState->modelName;
-            updated[QStringLiteral("enabled")]       = true;
+            if(!updated.contains("enabled"))updated["enabled"]=true;
             updated[QStringLiteral("modelKind")]     = cmbKind->currentData().toString();
             updated[QStringLiteral("coSimType")]     = cmbKind->currentData().toString();
             updated[QStringLiteral("platform")]      = edtPlatform->text().trimmed();
             updated[QStringLiteral("filePath")]      = edtPath->text().trimmed();
             updated[QStringLiteral("modelFile")]     = edtPath->text().trimmed();
             updated[QStringLiteral("headerFile")]    = edtHeaderPath->text().trimmed();
-            updated[QStringLiteral("oneDimPackage")] = serializeOneDimDeck(*deckState);
+            updated["autoSyncToSolver"]=deckState->autoSyncToSolver;
+            updated.remove("parameterOverrides");
+            const auto saved=serializeOneDimDeck(*deckState);
+            auto package=updated["oneDimPackage"].toObject();
+            package.remove("parameterOverrides");
+            package.remove("portDetails");
+            for(auto it=saved.constBegin();it!=saved.constEnd();++it)package[it.key()]=it.value();
+            updated["oneDimPackage"]=package;
             upsertMotionEntityLive(QStringLiteral("electroImports"), updated);
         };
 
@@ -2990,16 +2221,38 @@ namespace MxMotionUi
                 if (p.isModified()) ++modCnt;
                 if (!p.targetBinding.trimmed().isEmpty()) ++boundCnt;
             }
-            lblSummary->setText(
-                QStringLiteral("模型: %1 · %2 | 参数: %3 项 | 已修改: %4 项 | 三维联动映射: %5 项 | 端口: %6入/%7出")
-                    .arg(deckState->modelName, deckState->fmiVersion)
-                    .arg(deckState->params.size())
-                    .arg(modCnt)
-                    .arg(boundCnt)
-                    .arg(deckState->inputPorts.size())
-                    .arg(deckState->outputPorts.size()));
+            const auto status=QString("共 %1 项，已绑定 %2 项，已修改 %3 项").arg(deckState->params.size()).arg(boundCnt).arg(modCnt);
+            auto snapshot=m_motionDoc;
+            auto pack=serializeOneDimDeck(*deckState);pack["autoSyncToSolver"]=true;
+            QString why;
+            const bool valid=MotionOcc::applyParameterImports(snapshot,QJsonArray{QJsonObject{{"oneDimPackage",pack}}},why);
+            lblSummary->setTextFormat(Qt::PlainText);
+            lblSummary->setText(status+(valid?QString():QString("\n%1").arg(why)));
+            lblSummary->setToolTip(why);
+            lblSummary->setStyleSheet("QLabel {color:"+(valid?MxFunctions::UiPalette::textHex():MxFunctions::UiPalette::errorHex())+";}");
+            lblSummary->setMinimumHeight(lblSummary->fontMetrics().lineSpacing()*(valid?2:5));
         };
 
+        auto targetMap=[=] {
+            QMap<QString,ThreeDimParamTarget> targets;
+            for(const auto& target:collectThreeDimParameterTargets(m_motionDoc)) targets.insert(target.bindingKey,target);
+            return targets;
+        };
+
+        auto currentMapping=[=] {
+            const int index=tblParams->currentRow();
+            if(index<0 || index>=visibleIndices->size()) { targetPicker->reset();return; }
+            const auto pos=(*visibleIndices)[index];
+            if(pos<0 || pos>=deckState->params.size()){targetPicker->reset();return;}
+            const auto& p=deckState->params[pos];
+            auto occupied=MotionOcc::ParameterExchange::activeSources(m_motionDoc,eid);
+            for(int i=0;i<deckState->params.size();++i)if(i!=pos) {
+                const auto& other=deckState->params[i];
+                if(!other.targetBinding.isEmpty())occupied.insert(other.targetBinding,other.name);
+            }
+            targetPicker->select(p.name,p.currentValue,p.unit,p.targetBinding,targetMap(),occupied);
+        };
+        connect(tblParams,&QTableWidget::currentCellChanged,panel,[=]{currentMapping();});
         auto rebuildParamTable = [=] {
             const QSignalBlocker blk(tblParams);
             visibleIndices->clear();
@@ -3007,6 +2260,7 @@ namespace MxMotionUi
             const QString cat = (cmbCategory->currentIndex() > 0) ? cmbCategory->currentText() : QString();
             const bool modOnly = chkModifiedOnly->isChecked();
 
+            const auto targets=targetMap();
             for (int i = 0; i < deckState->params.size(); ++i)
             {
                 const auto& p = deckState->params[i];
@@ -3048,16 +2302,19 @@ namespace MxMotionUi
                 itDef->setForeground(roCol);
 
                 auto* itUnit = new QTableWidgetItem(p.unit);
-                itUnit->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
-
-                QString bindTxt = p.targetBinding;
-                if (!bindTxt.isEmpty() && !p.description.isEmpty())
-                    bindTxt += QStringLiteral(" | ") + p.description;
-                else if (bindTxt.isEmpty())
-                    bindTxt = p.description.isEmpty() ? QStringLiteral("双击绑定三维参数") : p.description;
-                auto* itBind = new QTableWidgetItem(bindTxt);
+                itUnit->setToolTip("修改源单位声明时保留输入数字。需要换算时，在当前值中输入带单位的数值。");
+                auto* itBind = new QTableWidgetItem("未绑定");
                 itBind->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
                 itBind->setToolTip(tip);
+                if(!p.targetBinding.isEmpty()) {
+                    const auto target=targets.value(p.targetBinding);
+                    const auto preview=MotionOcc::previewBoundParameter(target,p.currentValue,p.unit);
+                    itBind->setText(preview.valid?preview.summary+"  "+target.displayLabel:preview.error);
+                    for(auto* item:{itBind,itCur,itUnit}) {
+                        if(!preview.valid) item->setForeground(QColor(MxFunctions::UiPalette::errorHex()));
+                        item->setToolTip(itBind->text()+"\n"+tip);
+                    }
+                }
 
                 tblParams->setItem(r, 0, itNm);
                 tblParams->setItem(r, 1, itCur);
@@ -3065,6 +2322,8 @@ namespace MxMotionUi
                 tblParams->setItem(r, 3, itUnit);
                 tblParams->setItem(r, 4, itBind);
             }
+            if(tblParams->currentRow()<0 && tblParams->rowCount()) tblParams->setCurrentCell(0,0);
+            currentMapping();
         };
 
         auto rebuildPortTables = [=] {
@@ -3073,12 +2332,8 @@ namespace MxMotionUi
                 tbl->setRowCount(ports.size());
                 for (int r = 0; r < ports.size(); ++r)
                 {
-                    tbl->setItem(r, 0, new QTableWidgetItem(ports[r].name));
-                    auto* itCaus = new QTableWidgetItem(ports[r].causality);
-                    itCaus->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
-                    tbl->setItem(r, 1, itCaus);
-                    tbl->setItem(r, 2, new QTableWidgetItem(ports[r].binding));
-                    tbl->setItem(r, 3, new QTableWidgetItem(ports[r].unit));
+                    const auto& p=ports[r];
+                    MotionParameterUi::fillPort(tbl,r,p.name,p.unit,p.binding,p.description,p.dataType);
                 }
             };
             fillTbl(tblInPorts,  deckState->inputPorts);
@@ -3109,7 +2364,7 @@ namespace MxMotionUi
                 const QJsonObject o = v.toObject();
                 deckState->inputPorts.push_back({
                     QStringLiteral("u_ctrl_%1").arg(o.value(QStringLiteral("id")).toInt()),
-                    QStringLiteral("input"), o.value(QStringLiteral("name")).toString(), QStringLiteral("-")
+                    QStringLiteral("input"), o.value(QStringLiteral("name")).toString(), MotionOcc::plantChannelUnit(m_motionDoc,QString("controlInputs:%1:Value").arg(o["id"].toInt()))
                 });
             }
             for (const auto& v : m_motionDoc.collection(QStringLiteral("drives")))
@@ -3117,7 +2372,7 @@ namespace MxMotionUi
                 const QJsonObject o = v.toObject();
                 deckState->inputPorts.push_back({
                     QStringLiteral("u_drv_%1").arg(o.value(QStringLiteral("id")).toInt()),
-                    QStringLiteral("input"), o.value(QStringLiteral("name")).toString(), QStringLiteral("°/s")
+                    QStringLiteral("input"), o.value(QStringLiteral("name")).toString(), MotionOcc::nativeDriveCommandUnit(o)
                 });
             }
             deckState->outputPorts.clear();
@@ -3126,7 +2381,7 @@ namespace MxMotionUi
                 const QJsonObject o = v.toObject();
                 deckState->outputPorts.push_back({
                     QStringLiteral("y_sen_%1").arg(o.value(QStringLiteral("id")).toInt()),
-                    QStringLiteral("output"), o.value(QStringLiteral("name")).toString(), QStringLiteral("SI")
+                    QStringLiteral("output"), o.value(QStringLiteral("name")).toString(), MotionOcc::nativeSensorQuantityUnit(o,m_motionDoc)
                 });
             }
             deckState->fmiVersion = QStringLiteral("MxSim-1D");
@@ -3139,25 +2394,13 @@ namespace MxMotionUi
 
         auto writeBackToThreeDimEntities = [=]() -> int {
             MotionOcc::NativeMotionDocument next = m_motionDoc;
-            int applied = 0;
-            for (const auto& p : deckState->params)
-            {
-                if (p.targetBinding.trimmed().isEmpty())
-                    continue;
-                const QStringList tk = p.targetBinding.split(QLatin1Char(':'));
-                if (tk.size() != 3)
-                    continue;
-                double val = 0.0;
-                if (!MxMotionExt::evalMotionCalcText(p.currentValue, val))
-                    continue;
-                QJsonObject ent = next.entity(tk[0], tk[1].toInt());
-                if (ent.isEmpty())
-                    continue;
-                ent[tk[2]] = val;
-                if (tk[0] == QLatin1String("drives") && tk[2] == QLatin1String("constantValue"))
-                    ent[QStringLiteral("expression")] = QString::number(val, 'g', 12);
-                MxMotionCore::MxNextMotionBridge::upsertEntity(next, tk[0], ent);
-                ++applied;
+            int applied=0;
+            auto pack=serializeOneDimDeck(*deckState);pack["autoSyncToSolver"]=true;
+            QString error;
+            error=MotionOcc::ParameterExchange::claimedSource(deckState->params,next,eid);
+            if(!error.isEmpty() || !MotionOcc::applyParameterImports(next,QJsonArray{QJsonObject{{"oneDimPackage",pack}}},error,&applied)) {
+                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow,"参数未写回",error);
+                return 0;
             }
             if (applied > 0)
             {
@@ -3177,29 +2420,37 @@ namespace MxMotionUi
             return (!resolved.isEmpty() && QFileInfo::exists(resolved)) ? resolved : trimmed;
         };
 
-        auto doParseFile = [=](const QString& rawOrResolvedPath) {
+        auto doParseFile = [=](const QString& rawOrResolvedPath, bool restoreProject=false) {
             const QString path = resolveElectroAssetPath(rawOrResolvedPath);
             OneDimDeckState parsed;
             QString err;
-            if (!parseOneDimModelDeckFile(path, parsed, err))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("一维模型解析失败"), err);
+            if (!parseOneDimModelDeckFile(path,parsed,err) ||
+                (parsed.params.isEmpty() && parsed.inputPorts.isEmpty() && parsed.outputPorts.isEmpty())) {
+                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("一维模型解析失败"),
+                    err.isEmpty()?QStringLiteral("文件中没有可用的参数或端口。"):err);
                 return;
             }
-            autoMatchOneDimBindings(parsed, m_motionDoc);
-            const QJsonObject savedOverrides = row.value(QStringLiteral("parameterOverrides")).toObject();
-            if (!savedOverrides.isEmpty())
+            MotionOcc::ParameterExchange::matchTargets(parsed.params,m_motionDoc,false,parsed.policy,
+                MotionOcc::ParameterExchange::activeSources(m_motionDoc,eid));
+            // 仅在恢复原工程时应用历史覆盖值。
+            const QJsonObject savedOverrides=row.value(QStringLiteral("parameterOverrides")).toObject();
+            if (restoreProject && !savedOverrides.isEmpty())
             {
                 for (auto& p : parsed.params)
                 {
                     if (savedOverrides.contains(p.name))
                     {
                         const QJsonValue v = savedOverrides.value(p.name);
-                        p.currentValue = v.isDouble() ? QString::number(v.toDouble(), 'g', 12) : v.toString(p.currentValue);
+                        p.currentValue=MotionOcc::ParameterExchange::scalarText(v,p.currentValue);
                     }
                 }
             }
-            parsed.autoSyncToSolver = chkAutoInject->isChecked();
+            if(!parsed.policy.syncDeclared)parsed.autoSyncToSolver=chkAutoInject->isChecked();
+            else if(restoreProject)parsed.autoSyncToSolver=parsed.autoSyncToSolver && chkAutoInject->isChecked();
+            {
+                const QSignalBlocker guard(chkAutoInject);
+                chkAutoInject->setChecked(parsed.autoSyncToSolver);
+            }
             *deckState = std::move(parsed);
             if (!deckState->generationTool.isEmpty())
                 edtPlatform->setText(deckState->generationTool);
@@ -3216,13 +2467,9 @@ namespace MxMotionUi
 
         // 若绑定了伴随 .fmu / 参数文件则优先自动解析；仅在无外部模型文件且未载入参数时回退扫描当前三维机电参数
         const QString initResolvedFile = resolveElectroAssetPath(edtPath->text());
-        if (deckState->params.isEmpty() && !initResolvedFile.isEmpty() && QFileInfo::exists(initResolvedFile))
+        if (!MotionOcc::ParameterExchange::hasStoredData(row) && !initResolvedFile.isEmpty() && QFileInfo::exists(initResolvedFile))
         {
-            doParseFile(initResolvedFile);
-        }
-        else if (deckState->params.isEmpty() && initResolvedFile.isEmpty() && !collectThreeDimParameterTargets(m_motionDoc).isEmpty())
-        {
-            extractFromCurrent3DModel();
+            doParseFile(initResolvedFile,true);
         }
         else
         {
@@ -3262,14 +2509,14 @@ namespace MxMotionUi
         });
         connect(btnExtract3D, &QPushButton::clicked, panel, extractFromCurrent3DModel);
         connect(btnAutoMatch, &QPushButton::clicked, panel, [=] {
-            const int n = autoMatchOneDimBindings(*deckState, m_motionDoc);
+            const int n = MotionOcc::ParameterExchange::matchTargets(deckState->params,m_motionDoc,false,{},
+                MotionOcc::ParameterExchange::activeSources(m_motionDoc,eid));
             rebuildParamTable();
             refreshSummaryBanner();
             persistImportState();
             logMessage(QStringLiteral("[一维参数映射] 已自动匹配 %1 项三维机电实体参数").arg(n));
         });
 
-        connect(edtName,       &QLineEdit::editingFinished, panel, [=] { refreshSummaryBanner(); persistImportState(); });
         connect(edtPlatform,   &QLineEdit::editingFinished, panel, persistImportState);
         connect(edtPath,       &QLineEdit::editingFinished, panel, persistImportState);
         connect(edtHeaderPath, &QLineEdit::editingFinished, panel, persistImportState);
@@ -3283,52 +2530,45 @@ namespace MxMotionUi
         connect(cmbCategory, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { rebuildParamTable(); });
         connect(chkModifiedOnly, &QCheckBox::toggled, panel, [=](bool) { rebuildParamTable(); });
 
+        auto setCurrentValue=[=](int pos,const QString& text,QString& why){
+            auto& p=deckState->params[pos];
+            auto candidate=text;
+            if(!MotionOcc::ParameterExchange::editedValue(p,candidate,targetMap().value(p.targetBinding).unit,why)){
+                why=p.name+"　"+why;
+                return false;
+            }
+            p.currentValue=candidate;
+            return true;
+        };
         connect(tblParams, &QTableWidget::cellChanged, panel, [=](int r, int c) {
-            if (c != 1 || r < 0 || r >= visibleIndices->size())
+            if ((c!=1 && c!=3) || r < 0 || r >= visibleIndices->size()) return;
+            const int pos=(*visibleIndices)[r];
+            const auto raw=tblParams->item(r,c)?tblParams->item(r,c)->text():QString();
+            QString why;
+            if(c==3)deckState->params[pos].unit=raw.trimmed();
+            else if(!setCurrentValue(pos,raw,why)){
+                rebuildParamTable();
+                lblSummary->setText(why);
+                lblSummary->setToolTip(why);
+                lblSummary->setMinimumHeight(lblSummary->fontMetrics().lineSpacing()*4);
+                logMessage(why);
                 return;
-            const int idx = (*visibleIndices)[r];
-            double numVal = 0.0;
-            const QString raw = tblParams->item(r, 1) ? tblParams->item(r, 1)->text().trimmed() : QString();
-            if (MxMotionExt::evalMotionCalcText(raw, numVal))
-                deckState->params[idx].currentValue = QString::number(numVal, 'g', 12);
-            else if (!raw.isEmpty())
-                deckState->params[idx].currentValue = raw;
+            }
             rebuildParamTable();
             refreshSummaryBanner();
             persistImportState();
-            if (chkAutoInject->isChecked() && !deckState->params[idx].targetBinding.isEmpty())
-                writeBackToThreeDimEntities();
         });
 
-        connect(tblParams, &QTableWidget::cellDoubleClicked, panel, [=](int r, int c) {
-            if (c != 4 || r < 0 || r >= visibleIndices->size())
-                return;
-            const int idx = (*visibleIndices)[r];
-            const auto targets = collectThreeDimParameterTargets(m_motionDoc);
-            QStringList labels{QStringLiteral("不绑定三维实体")};
-            QStringList keys{QString()};
-            int curSel = 0;
-            for (const auto& t : targets)
-            {
-                if (t.bindingKey == deckState->params[idx].targetBinding)
-                    curSel = labels.size();
-                labels << QStringLiteral("%1 [%2]").arg(t.displayLabel, t.bindingKey);
-                keys << t.bindingKey;
-            }
-            bool ok = false;
-            const QString chosen = QInputDialog::getItem(
-                m_host.mainWindow, QStringLiteral("绑定三维机电实体参数"),
-                QStringLiteral("为参数 %1 选择联动的三维目标属性：").arg(deckState->params[idx].name),
-                labels, curSel, false, &ok);
-            if (!ok) return;
-            const int selIdx = labels.indexOf(chosen);
-            if (selIdx >= 0 && selIdx < keys.size())
-            {
-                deckState->params[idx].targetBinding = keys[selIdx];
-                rebuildParamTable();
-                refreshSummaryBanner();
-                persistImportState();
-            }
+        targetPicker->change=[=](const QString& key){
+            const int pos=visibleIndices->value(tblParams->currentRow(),-1);
+            if(pos<0 || pos>=deckState->params.size())return;
+            deckState->params[pos].targetBinding=key;
+            rebuildParamTable();
+            refreshSummaryBanner();
+            persistImportState();
+        };
+        connect(tblParams,&QTableWidget::cellDoubleClicked,panel,[=](int row,int col){
+            if(col==0 && row>=0 && row<visibleIndices->size())targetPicker->openEditor();
         });
 
         connect(btnResetSel, &QPushButton::clicked, panel, [=] {
@@ -3371,32 +2611,13 @@ namespace MxMotionUi
             const QString fn = QFileDialog::getSaveFileName(
                 m_host.mainWindow, QStringLiteral("导出一维模型参数覆盖卡"),
                 deckState->modelName + QStringLiteral("_params.json"),
-                QStringLiteral("一维参数覆盖卡 (*.json);;FMI 2.0 modelDescription (*.xml)"));
+                QStringLiteral("一维参数覆盖卡 (*.json);;FMI 2.0 参数说明 (*.xml)"));
             if (fn.isEmpty()) return;
-            QFile f(fn);
-            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+            QString issue;
+            if (!ParameterDeck::writeFile(fn,serializeOneDimDeck(*deckState),issue)) {
+                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow,QStringLiteral("一维参数导出失败"),issue);
                 return;
-            if (fn.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive))
-            {
-                QTextStream ts(&f);
-                ts.setCodec("UTF-8");
-                ts << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                   << "<fmiModelDescription fmiVersion=\"2.0\" modelName=\"" << deckState->modelName << "\">\n"
-                   << "  <ModelVariables>\n";
-                int vr = 1;
-                for (const auto& p : deckState->params)
-                {
-                    ts << "    <ScalarVariable name=\"" << p.name << "\" valueReference=\"" << (vr++)
-                       << "\" causality=\"parameter\" variability=\"tunable\">\n"
-                       << "      <Real start=\"" << p.currentValue << "\"/>\n    </ScalarVariable>\n";
-                }
-                ts << "  </ModelVariables>\n</fmiModelDescription>\n";
             }
-            else
-            {
-                f.write(QJsonDocument(serializeOneDimDeck(*deckState)).toJson(QJsonDocument::Indented));
-            }
-            f.close();
             logMessage(QStringLiteral("[一维参数导出] 已保存一维参数卡：%1").arg(fn));
         });
 
@@ -3404,7 +2625,7 @@ namespace MxMotionUi
         connect(btnWideInspect, &QPushButton::clicked, panel, [=] {
             MechMainWindow::mFramelessDialog dlg(m_host.mainWindow);
             dlg.setObjectName(QStringLiteral("mxElectroWideInspectorDialog"));
-            dlg.setWindowTitle(QStringLiteral("一维模型参数三维联动宽屏审查 — %1").arg(deckState->modelName));
+            dlg.setWindowTitle(QStringLiteral("一维参数"));
 
             auto* vlay = new QVBoxLayout();
             const int inset = MxFunctions::UiMetrics::windowInset();
@@ -3419,69 +2640,31 @@ namespace MxMotionUi
                      MxFunctions::UiPalette::borderHex()));
             vlay->addWidget(banner);
 
-            auto* wideTbl = new QTableWidget(deckState->params.size(), 7, &dlg);
+            auto* wideTbl = new QTableWidget(deckState->params.size(), 8, &dlg);
             wideTbl->setStyleSheet(loadPanelTableQss());
-            wideTbl->setHorizontalHeaderLabels({
-                QStringLiteral("参数名称"),
-                QStringLiteral("学科类别"),
-                QStringLiteral("当前值"),
-                QStringLiteral("模型默认值"),
-                QStringLiteral("单位"),
-                QStringLiteral("三维机电联动绑定"),
-                QStringLiteral("物理说明与范围")
-            });
-            wideTbl->verticalHeader()->setDefaultSectionSize(MxFunctions::UiMetrics::controlHeight());
-            wideTbl->horizontalHeader()->setStretchLastSection(true);
-            wideTbl->setColumnWidth(0, 148);
-            wideTbl->setColumnWidth(1, 92);
-            wideTbl->setColumnWidth(2, 96);
-            wideTbl->setColumnWidth(3, 86);
-            wideTbl->setColumnWidth(4, 60);
-            wideTbl->setColumnWidth(5, 172);
-
-            auto populateWide = [&] {
+            banner->setTextFormat(Qt::PlainText);
+        banner->setWordWrap(true);
+        MotionParameterUi::setupInspection(wideTbl);
+        auto populateWide = [&] {
                 const QSignalBlocker b(wideTbl);
-                const QColor focusCol(MxFunctions::UiPalette::focusHex());
-                for (int i = 0; i < deckState->params.size(); ++i)
-                {
-                    const auto& p = deckState->params[i];
-                    const bool ov = p.isModified();
-                    auto mkRo = [&](const QString& txt) {
-                        auto* it = new QTableWidgetItem(txt);
-                        it->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
-                        return it;
-                    };
-                    auto* itNm = mkRo(ov ? (p.name + QStringLiteral(" [已修改]")) : p.name);
-                    if (ov) itNm->setForeground(focusCol);
-                    wideTbl->setItem(i, 0, itNm);
-                    wideTbl->setItem(i, 1, mkRo(p.category));
-
-                    auto* itVal = new QTableWidgetItem(p.currentValue);
-                    itVal->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsEditable);
-                    if (ov) itVal->setForeground(focusCol);
-                    wideTbl->setItem(i, 2, itVal);
-
-                    wideTbl->setItem(i, 3, mkRo(p.defaultValue));
-                    wideTbl->setItem(i, 4, mkRo(p.unit));
-                    wideTbl->setItem(i, 5, mkRo(p.targetBinding.isEmpty() ? QStringLiteral("—") : p.targetBinding));
-                    QString desc = p.description;
-                    if (!p.minValue.isEmpty() || !p.maxValue.isEmpty())
-                        desc += QStringLiteral(" [%1..%2]").arg(p.minValue, p.maxValue);
-                    wideTbl->setItem(i, 6, mkRo(desc));
-                }
-                banner->setText(lblSummary->text());
+                const auto targets=targetMap();
+            for (int i=0;i<deckState->params.size();++i){
+                const auto& p=deckState->params[i];
+                MotionParameterUi::inspectionRow(wideTbl,i,p,p.isModified(),targets);
+            }
+            banner->setText(lblSummary->text());
             };
             populateWide();
 
             connect(wideTbl, &QTableWidget::cellChanged, &dlg, [&](int r, int c) {
-                if (c != 2 || r < 0 || r >= deckState->params.size())
+                if (c != 2 || r < 0 || r >= deckState->params.size()) return;
+                const auto raw=wideTbl->item(r,c)?wideTbl->item(r,c)->text():QString();
+                QString why;
+                if(!setCurrentValue(r,raw,why)){
+                    populateWide();
+                    banner->setText(why);
                     return;
-                const QString raw = wideTbl->item(r, 2) ? wideTbl->item(r, 2)->text().trimmed() : QString();
-                double num = 0.0;
-                if (MxMotionExt::evalMotionCalcText(raw, num))
-                    deckState->params[r].currentValue = QString::number(num, 'g', 12);
-                else if (!raw.isEmpty())
-                    deckState->params[r].currentValue = raw;
+                }
                 rebuildParamTable();
                 refreshSummaryBanner();
                 persistImportState();
@@ -3490,10 +2673,10 @@ namespace MxMotionUi
             vlay->addWidget(wideTbl, 1);
 
             auto* btnRow = new QHBoxLayout();
-            auto* btnSync  = new QPushButton(QStringLiteral("写回三维实体"), &dlg);
-            auto* btnClose = new QPushButton(QStringLiteral("完成并关闭"), &dlg);
+            auto* btnSync  = new QPushButton(QStringLiteral("写回模型"), &dlg);
+            auto* btnClose = new QPushButton(QStringLiteral("关闭"), &dlg);
             btnSync->setToolTip(QStringLiteral("将已映射参数批量写回三维机电液模型实体"));
-            btnClose->setToolTip(QStringLiteral("完成审查并关闭宽屏参数映射窗口"));
+            btnClose->setToolTip(QStringLiteral("保留当前值，返回参数栏。"));
             MxMotionExt::styleMotionSecondaryButton(btnSync, true);
             MxMotionExt::styleMotionPrimaryButton(btnClose, true);
             connect(btnSync,  &QPushButton::clicked, &dlg, [&] { writeBackToThreeDimEntities(); });
@@ -3504,7 +2687,7 @@ namespace MxMotionUi
             vlay->addLayout(btnRow);
 
             dlg.setExternalLayout(vlay, true);
-            dlg.resize(860, 520);
+            dlg.resize(1040,qBound(310,165+(wideTbl->rowCount()+1)*wideTbl->verticalHeader()->defaultSectionSize(),600));
             dlg.exec();
         });
 
@@ -3514,7 +2697,8 @@ namespace MxMotionUi
             const QString txt = tblInPorts->item(r, c)->text().trimmed();
             if (c == 0) deckState->inputPorts[r].name = txt;
             else if (c == 2) deckState->inputPorts[r].binding = txt;
-            else if (c == 3) deckState->inputPorts[r].unit = txt;
+            else if (c == 1) deckState->inputPorts[r].unit = txt;
+            else if (c == 3) deckState->inputPorts[r].description = txt;
             persistImportState();
         });
         connect(tblOutPorts, &QTableWidget::cellChanged, panel, [=](int r, int c) {
@@ -3522,26 +2706,25 @@ namespace MxMotionUi
             const QString txt = tblOutPorts->item(r, c)->text().trimmed();
             if (c == 0) deckState->outputPorts[r].name = txt;
             else if (c == 2) deckState->outputPorts[r].binding = txt;
-            else if (c == 3) deckState->outputPorts[r].unit = txt;
+            else if (c == 1) deckState->outputPorts[r].unit = txt;
+            else if (c == 3) deckState->outputPorts[r].description = txt;
             persistImportState();
         });
         connect(btnAddPort, &QPushButton::clicked, panel, [=] {
             const bool isOut = (tabPorts->currentIndex() == 1);
-            if (isOut)
-                deckState->outputPorts.push_back({QStringLiteral("y_%1").arg(deckState->outputPorts.size() + 1),
-                                                  QStringLiteral("output"), QString(), QStringLiteral("SI")});
-            else
-                deckState->inputPorts.push_back({QStringLiteral("u_%1").arg(deckState->inputPorts.size() + 1),
-                                                 QStringLiteral("input"), QString(), QStringLiteral("-")});
+            const auto name=MotionOcc::ParameterExchange::newPortName(deckState->inputPorts,deckState->outputPorts,isOut);
+            auto& ports=isOut?deckState->outputPorts:deckState->inputPorts;
+            ports.push_back({name,isOut?"output":"input",{},{}});
             rebuildPortTables();
+            MotionParameterUi::selectNewPort(tabPorts);
             refreshSummaryBanner();
             persistImportState();
         });
         connect(btnDelPort, &QPushButton::clicked, panel, [=] {
             const bool isOut = (tabPorts->currentIndex() == 1);
             QTableWidget* tbl = isOut ? tblOutPorts : tblInPorts;
-            const int r = tbl->currentRow() >= 0 ? tbl->currentRow() : (tbl->rowCount() - 1);
-            if (r < 0) return;
+            if(tbl->selectionModel()->selectedRows().isEmpty())return;
+            const int r=tbl->selectionModel()->selectedRows().first().row();
             if (isOut && r < deckState->outputPorts.size()) deckState->outputPorts.removeAt(r);
             else if (!isOut && r < deckState->inputPorts.size()) deckState->inputPorts.removeAt(r);
             rebuildPortTables();
@@ -3551,6 +2734,7 @@ namespace MxMotionUi
 
         panelHost->setMainWidget(panel);
         panelHost->activatePanelDock();
+        MotionParameterUi::fitSource(foldBasic,tblParams,btnWideInspect);
     }
 
     // =========================================================================
@@ -3573,109 +2757,48 @@ namespace MxMotionUi
         const bool autoLaunch = exportSpec.value(QStringLiteral("autoLaunch")).toBool(true);
         const QString modelId = exportSpec.value(QStringLiteral("modelName")).toString(QStringLiteral("MxSimMotionPlant"));
 
+        QVector<PlantChannelCand> vars;
+        QJsonArray mapping;
+        QMap<QString,QJsonObject> units;
+        QSet<QString> seen;
+        int inputCount=0;
+        const auto fail=[=](const QString& why) { if(outError) *outError=why;return false; };
+        for(const bool input:{true,false}) {
+            const auto group=input?QStringLiteral("inputs"):QStringLiteral("outputs");
+            auto ports=exportSpec.value(group).toArray();
+            if(!exportSpec.contains(group)) {
+                for(const auto& p:plantCandidates(m_motionDoc,input))
+                    ports.append(QJsonObject{{"name",p.suggestedVar},{"binding",p.key},{"unit",p.unit}});
+            }
+            if(ports.isEmpty()) return fail(input?"请先添加一个有效的输入通道。":"请先添加一个有效的输出通道。");
+            for(const auto& json:ports) {
+                auto port=json.toObject();
+                const auto name=port["name"].toString().trimmed();
+                if(!QRegularExpression("^[a-zA-Z_][a-zA-Z0-9_]*$").match(name).hasMatch() || seen.contains(name))
+                    return fail(QString("端口名 %1 重复或无效。请用字母、数字和下划线，首位不能是数字。").arg(name));
+                seen.insert(name);
+                QString why;
+                if(!MotionOcc::convertPlantPort(m_motionDoc,port,input,why)) return fail(why);
+                const auto unit=port["unit"].toString();
+                const auto def=MotionOcc::physicalUnitDefinition(unit);
+                if(def.isEmpty()) return fail("无法换算为国际单位  "+unit);
+                units[unit]=def;
+                port["name"]=name;
+                port["valueReference"]=vars.size()+1;
+                vars.push_back({port["binding"].toString(),name,unit,name});
+                mapping.append(port);
+            }
+            if(input) inputCount=vars.size();
+        }
+        const int outputCount=vars.size()-inputCount;
         QString plantErr;
-        if (!MotionOcc::writeNativeMotionDocument(dir.filePath(QStringLiteral("mxsim_plant.motion.json")), m_motionDoc, plantErr, true))
-        {
-            if (outError) *outError = plantErr;
-            return false;
-        }
-
-        struct PortVar
-        {
-            QString name;
-            QString desc;
-            QString unit;
-            double scale = 1.0;
-            double offset = 0.0;
-            bool isInput = true;
-            int vr = 1;
-        };
-        QVector<PortVar> vars;
-        int nextVr = 1;
-
-        const QJsonArray customIns  = exportSpec.value(QStringLiteral("inputs")).toArray();
-        const QJsonArray customOuts = exportSpec.value(QStringLiteral("outputs")).toArray();
-
-        if (!customIns.isEmpty())
-        {
-            for (const auto& iv : customIns)
-            {
-                const QJsonObject io = iv.toObject();
-                vars.push_back({
-                    io.value(QStringLiteral("name")).toString(QStringLiteral("u_%1").arg(nextVr)),
-                    io.value(QStringLiteral("binding")).toString(),
-                    io.value(QStringLiteral("unit")).toString(QStringLiteral("-")),
-                    io.value(QStringLiteral("scale")).toDouble(1.0),
-                    io.value(QStringLiteral("offset")).toDouble(0.0),
-                    true, nextVr++
-                });
-            }
-        }
-        else
-        {
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("controlInputs")))
-            {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                vars.push_back({QStringLiteral("u_ctrl_%1").arg(id), o.value(QStringLiteral("name")).toString(), QStringLiteral("-"), 1.0, 0.0, true, nextVr++});
-            }
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("drives")))
-            {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                vars.push_back({QStringLiteral("u_drive_%1").arg(id), o.value(QStringLiteral("name")).toString(), QStringLiteral("deg_or_mm"), 1.0, 0.0, true, nextVr++});
-            }
-            for (const char* actCol : {"inverters", "ehaActuators", "emaActuators", "proportionalValves", "servoValves"})
-            {
-                for (const auto& v : m_motionDoc.collection(QLatin1String(actCol)))
-                {
-                    const QJsonObject o = v.toObject();
-                    const int id = o.value(QStringLiteral("id")).toInt(0);
-                    vars.push_back({QStringLiteral("u_%1_%2").arg(QLatin1String(actCol)).arg(id),
-                                    o.value(QStringLiteral("name")).toString(), QStringLiteral("cmd"), 1.0, 0.0, true, nextVr++});
-                }
-            }
-            if (vars.isEmpty())
-                vars.push_back({QStringLiteral("u_cmd_default"), QStringLiteral("默认控制激励输入"), QStringLiteral("-"), 1.0, 0.0, true, nextVr++});
-        }
-
-        const int inputCount = vars.size();
-        if (!customOuts.isEmpty())
-        {
-            for (const auto& ov : customOuts)
-            {
-                const QJsonObject oo = ov.toObject();
-                vars.push_back({
-                    oo.value(QStringLiteral("name")).toString(QStringLiteral("y_%1").arg(nextVr)),
-                    oo.value(QStringLiteral("binding")).toString(),
-                    oo.value(QStringLiteral("unit")).toString(QStringLiteral("SI")),
-                    oo.value(QStringLiteral("scale")).toDouble(1.0),
-                    oo.value(QStringLiteral("offset")).toDouble(0.0),
-                    false, nextVr++
-                });
-            }
-        }
-        else
-        {
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("sensors")))
-            {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                vars.push_back({QStringLiteral("y_sensor_%1").arg(id), o.value(QStringLiteral("name")).toString(), QStringLiteral("SI"), 1.0, 0.0, false, nextVr++});
-            }
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("joints")))
-            {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                vars.push_back({QStringLiteral("y_joint_q_%1").arg(id),
-                                o.value(QStringLiteral("name")).toString() + QStringLiteral("_位移"), QStringLiteral("deg_or_mm"), 1.0, 0.0, false, nextVr++});
-                vars.push_back({QStringLiteral("y_joint_v_%1").arg(id),
-                                o.value(QStringLiteral("name")).toString() + QStringLiteral("_速度"), QStringLiteral("rate"), 1.0, 0.0, false, nextVr++});
-            }
-            if (vars.size() == inputCount)
-                vars.push_back({QStringLiteral("y_body_disp_1"), QStringLiteral("默认构件位移响应"), QStringLiteral("mm"), 1.0, 0.0, false, nextVr++});
-        }
-        const int outputCount = vars.size() - inputCount;
+        if(!MotionOcc::writeNativeMotionDocument(dir.filePath("mxsim_plant.motion.json"),m_motionDoc,plantErr,true))
+            return fail(plantErr);
+        QSaveFile portFile(dir.filePath("port-mapping.json"));
+        const auto bytes=QJsonDocument(QJsonObject{{"formula","target = source * effectiveScale + offset"},{"ports",mapping},
+             {"runtime","interface-template"}}).toJson();
+        if(!portFile.open(QIODevice::WriteOnly) || portFile.write(bytes)!=bytes.size() || !portFile.commit())
+            return fail("无法写入端口换算表。");
 
         // 1) FMI 2.0 完整 modelDescription.xml (含 <ModelVariables> 与 <ModelStructure>)
         {
@@ -3688,22 +2811,31 @@ namespace MxMotionUi
             QTextStream ts(&xmlFile);
             ts.setCodec("UTF-8");
             ts << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-               << "<fmiModelDescription fmiVersion=\"2.0\" modelName=\"" << modelId
+               << "<fmiModelDescription fmiVersion=\"2.0\" modelName=\"" << modelId.toHtmlEscaped()
                << "\" guid=\"{853cea42-255e-472c-ba24-ddf1c4daa91c}\" generationTool=\"MxSim Studio\" numberOfEventIndicators=\"0\">\n"
-               << "  <CoSimulation modelIdentifier=\"" << modelId
+               << "  <CoSimulation modelIdentifier=\"" << modelId.toHtmlEscaped()
                << "\" canHandleVariableCommunicationStepSize=\"true\" canInterpolateInputs=\"true\"/>\n"
+               << "  <UnitDefinitions>\n";
+            for(auto it=units.cbegin();it!=units.cend();++it) {
+                const auto& def=it.value();
+                ts<<"    <Unit name=\""<<it.key().toHtmlEscaped()<<"\"><BaseUnit";
+                for(const auto* key:{"kg","m","s","A","rad"})
+                    if(def.value(key).toInt()) ts<<" "<<key<<"=\""<<def.value(key).toInt()<<"\"";
+                ts<<" factor=\""<<QString::number(def["factor"].toDouble(),'g',17)<<"\"/></Unit>\n";
+            }
+            ts << "  </UnitDefinitions>\n"
                << "  <DefaultExperiment startTime=\"0.0\" stopTime=\"" << stopTime << "\" stepSize=\"" << commStep << "\"/>\n"
                << "  <ModelVariables>\n";
             for (int i = 0; i < vars.size(); ++i)
             {
                 const auto& pv = vars[i];
-                QString safeDesc = pv.desc;
+                QString safeDesc = pv.key;
                 safeDesc.replace(QLatin1Char('&'), QStringLiteral("&amp;")).replace(QLatin1Char('"'), QStringLiteral("&quot;"));
                 ts << "    <!-- Index " << (i + 1) << " -->\n"
-                   << "    <ScalarVariable name=\"" << pv.name << "\" valueReference=\"" << pv.vr
-                   << "\" causality=\"" << (pv.isInput ? "input" : "output")
+                   << "    <ScalarVariable name=\"" << pv.suggestedVar << "\" valueReference=\"" << (i+1)
+                   << "\" causality=\"" << (i<inputCount ? "input" : "output")
                    << "\" variability=\"continuous\" description=\"" << safeDesc << "\">\n"
-                   << "      <Real" << (pv.isInput ? " start=\"0.0\"" : "") << "/>\n"
+                   << "      <Real unit=\"" << pv.unit.toHtmlEscaped() << "\"" << (i<inputCount ? " start=\"0.0\"" : "") << "/>\n"
                    << "    </ScalarVariable>\n";
             }
             ts << "  </ModelVariables>\n"
@@ -3738,8 +2870,8 @@ namespace MxMotionUi
                    << "    ssSetSampleTime(S, 0, " << commStep << ");\n"
                    << "    ssSetOffsetTime(S, 0, 0.0);\n}\n\n"
                    << "static void mdlOutputs(SimStruct *S, int_T tid)\n{\n"
-                   << "    real_T *y = ssGetOutputPortRealSignal(S, 0);\n"
-                   << "    for (int_T i = 0; i < " << outputCount << "; ++i) y[i] = 0.0;\n}\n\n"
+                   << "    (void)tid;\n"
+                   << "    ssSetErrorStatus(S, \"Interface template only. Connect the motion runtime using port-mapping.json before running.\");\n}\n\n"
                    << "static void mdlTerminate(SimStruct *S) { (void)S; }\n"
                    << "#ifdef MATLAB_MEX_FILE\n#include \"simulink.c\"\n#else\n#include \"cg_sfun.h\"\n#endif\n";
             }
@@ -3778,14 +2910,14 @@ namespace MxMotionUi
                    << "add_line(mdl, 'MxSim_3D_Plant/1', 'Demux_y/1');\n";
                 for (int i = 0; i < inputCount; ++i)
                 {
-                    const QString pName = vars[i].name;
+                    const QString pName = vars[i].suggestedVar;
                     const int yTop = 55 + i * 35;
                     ts << "add_block('simulink/Sources/Constant', [mdl '/" << pName << "'], 'Value', '0', 'Position', [50 " << yTop << " 120 " << (yTop + 22) << "]);\n"
                        << "add_line(mdl, '" << pName << "/1', 'Mux_u/" << (i + 1) << "');\n";
                 }
                 for (int i = 0; i < outputCount; ++i)
                 {
-                    const QString pName = vars[inputCount + i].name;
+                    const QString pName = vars[inputCount + i].suggestedVar;
                     const int yTop = 55 + i * 35;
                     ts << "add_block('simulink/Sinks/Out1', [mdl '/" << pName << "'], 'Position', [510 " << yTop << " 560 " << (yTop + 22) << "]);\n"
                        << "add_line(mdl, 'Demux_y/" << (i + 1) << "', '" << pName << "/1');\n";
@@ -3794,7 +2926,7 @@ namespace MxMotionUi
             }
         }
 
-        logMessage(QStringLiteral("[联合仿真] 已导出 FMI 2.0 + Simulink S-Function + 自动建框图脚本至 %1 · 输入 %2 / 输出 %3")
+        logMessage(QStringLiteral("[联合仿真] 已导出端口单位换算表、接口描述与接线模板至 %1 · 输入 %2 / 输出 %3")
             .arg(outputDir).arg(inputCount).arg(outputCount));
         return true;
     }
@@ -3817,7 +2949,6 @@ namespace MxMotionUi
 
         // -------------------- Fold 1: 联合仿真配置 --------------------
         auto* foldBasic = new MechMainWindow::FoldSection(QStringLiteral("联合仿真配置"), panel->bodyWidget());
-        auto* edtName = new QLineEdit(row.value(QStringLiteral("name")).toString(QStringLiteral("MxSimMotionPlant")), foldBasic);
 
         auto* cmbMode = new QComboBox(foldBasic);
         MxMotionExt::makeComboCompactShrinkable(cmbMode, 4);
@@ -3849,7 +2980,6 @@ namespace MxMotionUi
         auto* chkAutoLaunch = new QCheckBox(QStringLiteral("Simulink 自动后台拉起多体"), foldBasic);
         chkAutoLaunch->setChecked(row.value(QStringLiteral("autoLaunch")).toBool(true));
 
-        foldBasic->addRow(QStringLiteral("名称:"),     edtName);
         foldBasic->addRow(QStringLiteral("协同模式:"), cmbMode);
         foldBasic->addRow(QStringLiteral("求解方案:"), cmbScenario);
         foldBasic->addRow(QStringLiteral("TCP端口:"),  spTcpPort);
@@ -3881,78 +3011,13 @@ namespace MxMotionUi
         portToolsLay->addWidget(btnAddOut, 1);
         portToolsLay->addWidget(btnDelPort, 1);
 
-        struct PlantChannelCand { QString key; QString label; QString unit; QString suggestedVar; };
-        auto buildInputCands = [this]() -> QVector<PlantChannelCand> {
-            QVector<PlantChannelCand> cands;
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("controlInputs")))
-            {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                cands.push_back({QStringLiteral("controlInputs:%1:Value").arg(id),
-                                 QStringLiteral("[控制输入] %1").arg(o.value(QStringLiteral("name")).toString()),
-                                 QStringLiteral("-"), QStringLiteral("u_ctrl_%1").arg(id)});
-            }
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("drives")))
-            {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                cands.push_back({QStringLiteral("drives:%1:Command").arg(id),
-                                 QStringLiteral("[驱动] %1").arg(o.value(QStringLiteral("name")).toString()),
-                                 QStringLiteral("°/s"), QStringLiteral("u_drv_%1").arg(id)});
-            }
-            for (const char* col : {"inverters", "ehaActuators", "emaActuators", "proportionalValves", "servoValves", "vectorForces"})
-            {
-                for (const auto& v : m_motionDoc.collection(QLatin1String(col)))
-                {
-                    const QJsonObject o = v.toObject();
-                    const int id = o.value(QStringLiteral("id")).toInt(0);
-                    cands.push_back({QStringLiteral("%1:%2:Command").arg(QLatin1String(col)).arg(id),
-                                     o.value(QStringLiteral("name")).toString(),
-                                     QStringLiteral("cmd"), QStringLiteral("u_%1_%2").arg(QLatin1String(col)).arg(id)});
-                }
-            }
-            if (cands.isEmpty())
-                cands.push_back({QStringLiteral("plant:0:DefaultCmd"), QStringLiteral("默认激励输入通道"), QStringLiteral("-"), QStringLiteral("u1_cmd")});
-            return cands;
-        };
-
-        auto buildOutputCands = [this]() -> QVector<PlantChannelCand> {
-            QVector<PlantChannelCand> cands;
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("sensors")))
-            {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                cands.push_back({QStringLiteral("sensors:%1:Value").arg(id),
-                                 QStringLiteral("[传感器] %1").arg(o.value(QStringLiteral("name")).toString()),
-                                 QStringLiteral("SI"), QStringLiteral("y_sen_%1").arg(id)});
-            }
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("joints")))
-            {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                const QString nm = o.value(QStringLiteral("name")).toString();
-                cands.push_back({QStringLiteral("joints:%1:Position").arg(id), QStringLiteral("[运动副] %1·位移").arg(nm), QStringLiteral("°/mm"), QStringLiteral("y_jq_%1").arg(id)});
-                cands.push_back({QStringLiteral("joints:%1:Velocity").arg(id), QStringLiteral("[运动副] %1·速度").arg(nm), QStringLiteral("°/s"),  QStringLiteral("y_jv_%1").arg(id)});
-            }
-            for (const auto& v : m_motionDoc.collection(QStringLiteral("bodies")))
-            {
-                const QJsonObject o = v.toObject();
-                if (o.value(QStringLiteral("isFixed")).toBool(false)) continue;
-                const int id = o.value(QStringLiteral("id")).toInt(0);
-                cands.push_back({QStringLiteral("bodies:%1:VelocityMag").arg(id),
-                                 QStringLiteral("[构件] %1·合速度").arg(o.value(QStringLiteral("name")).toString()),
-                                 QStringLiteral("mm/s"), QStringLiteral("y_bv_%1").arg(id)});
-            }
-            if (cands.isEmpty())
-                cands.push_back({QStringLiteral("plant:0:DefaultOut"), QStringLiteral("默认响应输出通道"), QStringLiteral("mm"), QStringLiteral("y1_out")});
-            return cands;
-        };
-
+        auto buildInputCands = [this] {return plantCandidates(m_motionDoc,true);};
+        auto buildOutputCands = [this] {return plantCandidates(m_motionDoc,false);};
         auto setup5ColPlantTbl = [](QTableWidget* tbl) {
             tbl->setStyleSheet(loadPanelTableQss());
             tbl->setHorizontalHeaderLabels({
                 QStringLiteral("变量"), QStringLiteral("绑定三维通道"),
-                QStringLiteral("缩放"), QStringLiteral("偏移"), QStringLiteral("单位")
+                QStringLiteral("缩放"), QStringLiteral("偏移"), QStringLiteral("外部单位")
             });
             tbl->verticalHeader()->setVisible(false);
             tbl->verticalHeader()->setDefaultSectionSize(MxFunctions::UiMetrics::controlHeight());
@@ -3976,24 +3041,24 @@ namespace MxMotionUi
 
         auto* lblPortSummary = new QLabel(foldPorts);
         lblPortSummary->setWordWrap(true);
-        lblPortSummary->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblPortSummary->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
 
         foldPorts->addRow(portToolsWrap);
         foldPorts->addRow(tabPorts);
         foldPorts->addRow(lblPortSummary);
         panel->addSection(foldPorts);
 
-        // -------------------- Fold 3: 联合仿真包导出与本机回环校验 --------------------
-        auto* foldRun = new MechMainWindow::FoldSection(QStringLiteral("联合仿真包导出与本机回环校验"), panel->bodyWidget());
-        auto* btnExport = new QPushButton(QStringLiteral("导出 FMI / Simulink 联合仿真包…"), foldRun);
+        // -------------------- Fold 3: 接口导出与本机求解 --------------------
+        auto* foldRun = new MechMainWindow::FoldSection(QStringLiteral("接口导出与本机求解"), panel->bodyWidget());
+        auto* btnExport = new QPushButton(QStringLiteral("导出端口与接线模板…"), foldRun);
         btnExport->setObjectName(QStringLiteral("mxCoSimExportExecuteBtn"));
-        btnExport->setToolTip(QStringLiteral("选择输出目录并生成 FMI 2.0 modelDescription.xml、C S-Function 源码及 Simulink 自动建图脚本"));
+        btnExport->setToolTip(QStringLiteral("导出接口描述、单位换算表和接线模板，需另行连接外部运行时。"));
         styleCompactPanelBtn(btnExport, true, 64);
 
-        auto* btnLoopback = new QPushButton(QStringLiteral("本机回环自检"), foldRun);
+        auto* btnLoopback = new QPushButton(QStringLiteral("本机求解校验"), foldRun);
         btnLoopback->setObjectName(QStringLiteral("mxCoSimLoopbackCheckBtn"));
         styleCompactPanelBtn(btnLoopback, false, 64);
-        btnLoopback->setToolTip(QStringLiteral("对当前多体与控制端口执行本机闭环步进回环校验"));
+        btnLoopback->setToolTip(QStringLiteral("求解本机多体与控制模型，外部单元需另行连接。"));
 
         auto* barProgress = new QProgressBar(foldRun);
         barProgress->setRange(0, 100);
@@ -4003,18 +3068,13 @@ namespace MxMotionUi
 
         auto* lblLiveStatus = new QLabel(QStringLiteral("就绪"), foldRun);
         lblLiveStatus->setWordWrap(true);
-        lblLiveStatus->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblLiveStatus->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
 
         foldRun->addRow(btnExport);
         foldRun->addRow(btnLoopback);
         foldRun->addRow(barProgress);
         foldRun->addRow(lblLiveStatus);
         panel->addSection(foldRun);
-
-        auto refreshPortCountLabel = [=] {
-            lblPortSummary->setText(QStringLiteral("已绑定 %1 路控制输入 u，%2 路传感器/状态输出 y")
-                .arg(tblIn->rowCount()).arg(tblOut->rowCount()));
-        };
 
         auto serializePortTable = [](QTableWidget* tbl) -> QJsonArray {
             QJsonArray arr;
@@ -4026,25 +3086,62 @@ namespace MxMotionUi
                     bind = cmb->currentData().toString();
                 else if (tbl->item(r, 1))
                     bind = tbl->item(r, 1)->text().trimmed();
-                const double sc  = tbl->item(r, 2) ? tbl->item(r, 2)->text().toDouble() : 1.0;
-                const double off = tbl->item(r, 3) ? tbl->item(r, 3)->text().toDouble() : 0.0;
+                auto readNumber=[&](int c,double def) {
+                    if(!tbl->item(r,c))return QJsonValue(def);
+                    bool ok=false;
+                    const auto str=tbl->item(r,c)->text().trimmed();
+                    double val=str.toDouble(&ok);
+                    return ok && std::isfinite(val)?QJsonValue(val):QJsonValue(str);
+                };
                 const QString u  = tbl->item(r, 4) ? tbl->item(r, 4)->text().trimmed() : QStringLiteral("-");
                 arr.append(QJsonObject{
                     {QStringLiteral("name"), name},
                     {QStringLiteral("binding"), bind},
-                    {QStringLiteral("scale"), (std::isfinite(sc) && std::abs(sc) > 1e-15) ? sc : 1.0},
-                    {QStringLiteral("offset"), std::isfinite(off) ? off : 0.0},
+                    {QStringLiteral("scale"), readNumber(2,1.)},
+                    {QStringLiteral("offset"), readNumber(3,0.)},
                     {QStringLiteral("unit"), u}
                 });
             }
             return arr;
         };
 
+        auto refreshPortCountLabel = [=] {
+            QString issue;
+            for(auto* table:{tblIn,tblOut}) {
+                QSignalBlocker block(table);
+                const auto ports=serializePortTable(table);
+                for(int i=0;i<ports.size();++i) {
+                    auto port=ports.at(i).toObject();
+                    auto* item=table->item(i,4);
+                    if(!item) continue;
+                    QString why;
+                    const bool input=table==tblIn;
+                    if(!MotionOcc::convertPlantPort(m_motionDoc,port,input,why)) {
+                        if(issue.isEmpty()) issue=why;
+                        item->setForeground(QColor(MxFunctions::UiPalette::errorHex()));
+                        item->setToolTip(why);
+                    } else {
+                        item->setForeground(QColor(MxFunctions::UiPalette::textHex()));
+                        const auto source=port[input?"unit":"nativeUnit"].toString();
+                        const auto target=port[input?"nativeUnit":"unit"].toString();
+                        item->setToolTip(QString("%1 → %2，单位系数 %3\n目标值 = 源值 × %4 + %5").arg(source,target)
+                             .arg(port["unitFactor"].toDouble(),0,'g',12).arg(port["effectiveScale"].toDouble(),0,'g',12)
+                             .arg(port["offset"].toDouble(),0,'g',12));
+                    }
+                }
+            }
+            lblPortSummary->setTextFormat(Qt::PlainText);
+            lblPortSummary->setToolTip(issue.isEmpty()?QStringLiteral("先换算单位，再应用缩放和偏移。"):issue);
+            lblPortSummary->setText(issue.isEmpty()?QString("输入 %1 路，输出 %2 路").arg(tblIn->rowCount()).arg(tblOut->rowCount()):issue);
+            lblPortSummary->setStyleSheet("color:"+(issue.isEmpty()?MxFunctions::UiPalette::textHex():MxFunctions::UiPalette::errorHex()));
+            btnExport->setEnabled(issue.isEmpty());
+        };
+
         auto saveExportEntity = [=] {
+            refreshPortCountLabel();
             if (cid < 0) return;
             QJsonObject updated = m_motionDoc.entity(QStringLiteral("electroExports"), cid);
             if (updated.isEmpty()) return;
-            updated[QStringLiteral("name")]              = edtName->text().trimmed();
             updated[QStringLiteral("cosimMode")]         = cmbMode->currentIndex();
             updated[QStringLiteral("scenarioId")]        = comboInt(cmbScenario, m_activeScenarioId);
             updated[QStringLiteral("tcpPort")]           = spTcpPort->value();
@@ -4065,7 +3162,7 @@ namespace MxMotionUi
 
             auto* cmb = new QComboBox(tbl);
             MxMotionExt::makeComboCompactShrinkable(cmb, 3);
-            int sel = 0;
+            int sel = -1;
             for (int i = 0; i < cands.size(); ++i)
             {
                 cmb->addItem(cands[i].label, cands[i].key);
@@ -4073,13 +3170,20 @@ namespace MxMotionUi
                 if (cands[i].key == bindKey)
                     sel = i;
             }
+            if(sel<0) {
+                sel=cmb->count();
+                cmb->addItem("目标已失效，请重新选择",bindKey);
+            }
             cmb->setCurrentIndex(sel);
+            cmb->setToolTip(cmb->currentText());
             tbl->setCellWidget(r, 1, cmb);
-            tbl->setItem(r, 2, new QTableWidgetItem(QString::number(sc, 'g', 6)));
-            tbl->setItem(r, 3, new QTableWidgetItem(QString::number(off, 'g', 6)));
-            tbl->setItem(r, 4, new QTableWidgetItem(unitStr.isEmpty() ? cands.value(sel).unit : unitStr));
+            tbl->setItem(r, 2, new QTableWidgetItem(QString::number(sc, 'g', 15)));
+            tbl->setItem(r, 3, new QTableWidgetItem(QString::number(off, 'g', 15)));
+            const bool infer=unitStr.isEmpty() || QStringList{"-","cmd","SI","°/mm","deg_or_mm","rate"}.contains(unitStr);
+            tbl->setItem(r,4,new QTableWidgetItem(infer?cands.value(sel).unit:unitStr));
 
             connect(cmb, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int idx) {
+                cmb->setToolTip(cmb->currentText());
                 for (int rr = 0; rr < tbl->rowCount(); ++rr)
                 {
                     if (tbl->cellWidget(rr, 1) == cmb && tbl->item(rr, 4))
@@ -4139,6 +3243,7 @@ namespace MxMotionUi
         });
         connect(btnAddIn, &QPushButton::clicked, panel, [=] {
             const auto inCands = buildInputCands();
+            if(inCands.isEmpty()) {lblLiveStatus->setText("没有可用的输入通道。");return;}
             const auto& c = inCands[std::min(tblIn->rowCount(), inCands.size() - 1)];
             appendPlantPortRow(tblIn, inCands, QStringLiteral("u%1").arg(tblIn->rowCount() + 1), c.key, 1.0, 0.0, c.unit);
             tabPorts->setCurrentIndex(0);
@@ -4147,6 +3252,7 @@ namespace MxMotionUi
         });
         connect(btnAddOut, &QPushButton::clicked, panel, [=] {
             const auto outCands = buildOutputCands();
+            if(outCands.isEmpty()) {lblLiveStatus->setText("没有可用的输出通道。");return;}
             const auto& c = outCands[std::min(tblOut->rowCount(), outCands.size() - 1)];
             appendPlantPortRow(tblOut, outCands, QStringLiteral("y%1").arg(tblOut->rowCount() + 1), c.key, 1.0, 0.0, c.unit);
             tabPorts->setCurrentIndex(1);
@@ -4162,7 +3268,6 @@ namespace MxMotionUi
             saveExportEntity();
         });
 
-        connect(edtName,       &QLineEdit::editingFinished, panel, saveExportEntity);
         connect(leCommStep,    &QLineEdit::editingFinished, panel, saveExportEntity);
         connect(cmbMode,       qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { saveExportEntity(); });
         connect(cmbScenario,   qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { saveExportEntity(); });
@@ -4180,7 +3285,7 @@ namespace MxMotionUi
             const int sid = comboInt(cmbScenario, m_activeScenarioId);
             const double scEnd = m_motionDoc.entity(QStringLiteral("scenarios"), sid).value(QStringLiteral("endTime")).toDouble(1.0);
             QJsonObject spec{
-                {QStringLiteral("modelName"),         edtName->text().trimmed()},
+                {QStringLiteral("modelName"), m_motionDoc.entity(QStringLiteral("electroExports"), cid).value("name").toString(QStringLiteral("MxSimMotionPlant"))},
                 {QStringLiteral("communicationStep"), leCommStep->value()},
                 {QStringLiteral("stopTime"),          scEnd},
                 {QStringLiteral("tcpPort"),           spTcpPort->value()},
@@ -4195,19 +3300,19 @@ namespace MxMotionUi
             }
             else
             {
-                lblLiveStatus->setText(QStringLiteral("已导出 FMI 2.0 + S-Function + build_mxsim_simulink_diagram.m 至：%1").arg(dir));
+                lblLiveStatus->setText(QStringLiteral("已导出端口换算表、接口描述与接线模板。运行前请连接外部求解器。目录  %1").arg(dir));
                 lblLiveStatus->setStyleSheet(QStringLiteral("color:%1; font-weight:600;").arg(MxFunctions::UiPalette::success().name()));
             }
         });
 
-        // 本机闭环步进回环自检（后台多线程求解 + 进度窗可中止）
+        // 本机模型求解（后台多线程求解 + 进度窗可中止）
         connect(btnLoopback, &QPushButton::clicked, panel, [=] {
             if (!m_host.assemblyDoc || !m_host.prototypeMeshes)
                 return;
             const int sid = comboInt(cmbScenario, m_activeScenarioId);
             barProgress->setValue(0);
             barProgress->setVisible(true);
-            lblLiveStatus->setText(QStringLiteral("正在执行本机数字控制器闭环回环步进校验…"));
+            lblLiveStatus->setText(QStringLiteral("正在执行本机模型求解校验…"));
             lblLiveStatus->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
 
             const MxGeo::MxAssemblyDocument docSnap = *m_host.assemblyDoc;
@@ -4223,8 +3328,8 @@ namespace MxMotionUi
             bool wasCancelled = false;
 
             MxUi::AsyncTaskOptions loopOpts;
-            loopOpts.title = QStringLiteral("联合仿真闭环步进回环自检");
-            loopOpts.initialStage = QStringLiteral("正在准备数字控制器闭环交换接口...");
+            loopOpts.title = QStringLiteral("本机模型求解校验");
+            loopOpts.initialStage = QStringLiteral("正在准备本机模型…");
             loopOpts.cancellable = true;
             loopOpts.indeterminate = false;
             loopOpts.parent = m_host.mainWindow;
@@ -4243,7 +3348,7 @@ namespace MxMotionUi
                     const int pct = 10 + std::clamp(static_cast<int>(std::lround(frac * 90.0)), 0, 90);
                     ctx.setProgress(pct);
                 };
-                ctx.setStage(QStringLiteral("正在后台执行联合仿真闭环步进回环校验..."));
+                ctx.setStage(QStringLiteral("正在后台执行本机模型求解..."));
                 const auto st = MotionOcc::solveNativeMotion(prep, solved, err, cb);
                 return (st == MotionOcc::SolveStatus::Completed && !solved.frames.empty());
             }, &wasCancelled);
@@ -4252,31 +3357,31 @@ namespace MxMotionUi
             {
                 barProgress->setVisible(false);
                 if (wasCancelled && err.isEmpty())
-                    err = QStringLiteral("用户已中止闭环回环自检");
+                    err = QStringLiteral("用户已中止本机模型求解");
                 lblLiveStatus->setText(QStringLiteral("%1：%2")
-                    .arg(prepFailed ? QStringLiteral("回环自检未通过") : QStringLiteral("回环自检失败"), err));
+                    .arg(prepFailed ? QStringLiteral("本机求解未通过") : QStringLiteral("本机求解失败"), err));
                 lblLiveStatus->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::error().name()));
                 return;
             }
 
-            const double dtComm = std::max(1.0e-5, leCommStep->value());
-            const double simSpan = std::max(dtComm, solved.frames.back().seconds - solved.frames.front().seconds);
-            const int commSteps = std::max(1, static_cast<int>(std::round(simSpan / dtComm)));
 
-            const int targetSid = (sid >= 0) ? sid : 0;
+            const int targetSid=solved.scenarioId;
+            if (targetSid<0 || (sid>=0 && sid!=targetSid) || prep.scenario.id!=targetSid || solved.frames.empty()) {
+                lblLiveStatus->setText(QStringLiteral("结果与求解方案不匹配，已保留原结果。"));
+                return;
+            }
+            retainPreviousRun(targetSid,solved.runId);
+            if (m_host.assemblyDoc) prep.document.root["_resultGeometrySource"]=
+                MxMotionCore::motionAssemblySignature(*m_host.assemblyDoc,m_motionDoc,targetSid);
+            recordResultSource(targetSid,m_motionDoc);
             m_inputsByScenario[targetSid]  = prep;
             m_resultsByScenario[targetSid] = solved;
             activateScenarioResult(targetSid);
 
             barProgress->setValue(100);
-            lblLiveStatus->setText(
-                QStringLiteral("本机回环自检通过：输入 %1 路 / 输出 %2 路，协同交换 %3 步，生成 %4 帧闭环响应")
-                    .arg(tblIn->rowCount()).arg(tblOut->rowCount()).arg(commSteps).arg(solved.frames.size()));
-            lblLiveStatus->setStyleSheet(QStringLiteral(
-                "color:%1; background:rgba(22,163,74,18); border:1px solid rgba(22,163,74,90); border-radius:3px; padding:3px 6px; font-weight:600;")
-                .arg(MxFunctions::UiPalette::success().name()));
-            logMessage(QStringLiteral("[联合仿真] 本机闭环回环自检通过：交换 %1 步，生成 %2 帧结果")
-                .arg(commSteps).arg(solved.frames.size()));
+            lblLiveStatus->setText(QStringLiteral("本机模型求解完成，共 %1 帧。未连接外部程序。").arg(solved.frames.size()));
+            lblLiveStatus->setStyleSheet("color:"+MxFunctions::UiPalette::success().name());
+            logMessage(lblLiveStatus->text());
         });
 
         panelHost->setMainWidget(panel);

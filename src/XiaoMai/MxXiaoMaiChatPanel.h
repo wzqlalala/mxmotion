@@ -24,9 +24,11 @@ class QScrollArea;
 class QToolButton;
 class QVBoxLayout;
 
+namespace XiaoMaiUi { class MessageView; }
+
 namespace MxXiaoMai
 {
-    class AutoFitEngineeringBubble;
+    using AutoFitEngineeringBubble = XiaoMaiUi::MessageView;
 
     // =========================================================================
     // MxXiaoMaiChatPanel — 可无缝挂载于“悬浮伴侣卡片”或“QtADS 右侧停靠副驾驶窗”的统一对话面板
@@ -125,29 +127,25 @@ namespace MxXiaoMai
         std::function<void()> onCloseRequested;
 
     protected:
-        void resizeEvent(QResizeEvent* event) override;
+        bool eventFilter(QObject* watched, QEvent* event) override;
 
     private:
         void rebuildQuickChipsForDomain(int domainIndex);
         void clearMessageWidgetsOnly();
+        void updateActionVisibility();
         void rebuildFilteredSessionList();
         int bubbleMaxWidth() const;
         void scrollToBottomDeferred();
         void handleAnchorUrl(const QString& href);
 
-        QPixmap m_avatar;
         QFrame* m_cardFrame   = nullptr;
         QFrame* m_headerFrame = nullptr;
-        QLabel* m_avatarBadge = nullptr;
-        QLabel* m_statusDot   = nullptr;
         QLabel* m_titleLbl    = nullptr;
-        QLabel* m_subLbl      = nullptr;
 
         QPushButton* m_btnReport   = nullptr;
         QPushButton* m_btnDockMode = nullptr;
         QPushButton* m_btnWideMode = nullptr;
         QPushButton* m_btnConfig   = nullptr;
-        QPushButton* m_btnClear    = nullptr;
         QToolButton* m_btnClose    = nullptr;
 
         // v3: 会话与多配置快捷栏 + 折叠式历史会话抽屉
@@ -164,7 +162,11 @@ namespace MxXiaoMai
         QString      m_activeSessionId;
         QString      m_activeSessionTitle;
 
-        QVector<QPushButton*> m_domainTabs;
+        QWidget* m_actionBar = nullptr;
+        QComboBox* m_domainCombo = nullptr;
+        QPushButton* m_quickToggle = nullptr;
+        QPushButton* m_sopToggle = nullptr;
+        QLabel* m_emptySessions = nullptr;
         int m_activeDomainIndex = 0;
         QWidget* m_chipHost = nullptr;
         QGridLayout* m_chipGrid = nullptr;
@@ -191,7 +193,6 @@ namespace MxXiaoMai
         QLabel*  m_pendingStepsLbl  = nullptr;
         AutoFitEngineeringBubble* m_pendingReplyBubble = nullptr;
 
-        QVector<QLabel*> m_plainBubbles;
         QVector<AutoFitEngineeringBubble*> m_richBubbles;
         QVector<QPair<AutoFitEngineeringBubble*, QString>> m_markdownHistory;
 
@@ -201,8 +202,7 @@ namespace MxXiaoMai
         QLineEdit*   m_inputEdit     = nullptr;
         QPushButton* m_btnSend       = nullptr;
 
-        QString m_idleBadgeText = QStringLiteral("28 项全栈工具就绪");
-        bool m_onlineConfigured   = false;
+        QString m_idleBadgeText = QStringLiteral("本地工具");
         bool m_dockedPresentation = false;
         bool m_widePresentation   = false;
         bool m_streaming          = false;

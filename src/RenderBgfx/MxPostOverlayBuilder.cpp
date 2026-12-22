@@ -9,6 +9,8 @@
 #include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
+#include <QQuaternion>
+#include <QtMath>
 
 #include <algorithm>
 #include <array>
@@ -293,15 +295,18 @@ namespace MxRender
         float sectionOffset,
         bool generateWireframe,
         std::vector<MxGeo::RenderSolidVertex>& outSolidTris,
-        std::vector<MxGeo::RenderEdgeVertex>& outWireLines)
+        std::vector<MxGeo::RenderEdgeVertex>& outWireLines,
+        bool suppressInternalWireframe,QColor uniformSurface)
     {
         const int nNodes = static_cast<int>(deformedWorldXyz.size() / 3);
-        if (nNodes < 3 || static_cast<int>(nodalScalars.size()) < nNodes)
+        if (nNodes < 3 || (!uniformSurface.isValid() && static_cast<int>(nodalScalars.size()) < nNodes))
             return;
 
         const double span = std::max(1.0e-9, static_cast<double>(maxScalar - minScalar));
         std::vector<uint32_t> nodeColors(static_cast<std::size_t>(nNodes));
-        for (int i = 0; i < nNodes; ++i)
+        if (uniformSurface.isValid())
+            std::fill(nodeColors.begin(),nodeColors.end(),packQColor(uniformSurface));
+        else for (int i = 0; i < nNodes; ++i)
         {
             const double t = (static_cast<double>(nodalScalars[static_cast<std::size_t>(i)]) - minScalar) / span;
             nodeColors[static_cast<std::size_t>(i)] = packQColor(
@@ -439,10 +444,10 @@ namespace MxRender
                 return 0u;
             auto it = defEdges.find(makeDefEdgeKey(u, v));
             if (it == defEdges.end())
-                return 1u;
+                return suppressInternalWireframe ? 0u : 1u;
             if (it->second.count == 1 || it->second.isCrease)
                 return 2u;
-            return 1u;
+            return suppressInternalWireframe ? 0u : 1u;
         };
 
         outSolidTris.reserve(outSolidTris.size() + drawTris.size() * 3);
@@ -486,11 +491,14 @@ namespace MxRender
         const UnifiedPostRenderState& state,
         std::vector<MxGeo::RenderSolidVertex>& outSolidTris,
         std::vector<MxGeo::RenderEdgeVertex>& outEdgeLines,
-        const QVector3D& cameraEyeWorld)
+        const QVector3D& cameraEyeWorld,
+        std::vector<MxGeo::RenderSolidVertex>* cableSurfaces)
     {
         if (!state.showMultibodySymbols &&
             state.jointGlyphs.empty() &&
             state.spanGlyphs.empty() &&
+            state.cableRoutes.empty() &&
+            state.pulleyCables.empty() &&
             state.trajectories.empty() &&
             state.deformedFlexBatches.empty() &&
             !state.clearanceOverlay.active)
@@ -1900,11 +1908,37 @@ namespace MxRender
             }
             else if (sg.kind == SpanOverlayGlyph3D::Kind::TensionCable)
             {
-                addCircleUV(sg.pointAWorld, u, v, s * 0.12f, col, 16);
-                addCircleUV(sg.pointBWorld, u, v, s * 0.12f, col, 16);
-                addLine(sg.pointAWorld, sg.pointBWorld, col);
-                appendOrigConeHead(sg.pointAWorld + dir * (L * 0.28f), dir, u, v, s * 0.20f, s * 0.08f, col, fCol);
-                appendOrigConeHead(sg.pointBWorld - dir * (L * 0.28f), -dir, u, v, s * 0.20f, s * 0.08f, col, fCol);
+                const uint32_t effLineCol = sg.isSlack ? packAbgr(135, 148, 168, 200) : col;
+                addCircleUV(sg.pointAWorld, u, v, s * 0.12f, effLineCol, 16);
+                addCircleUV(sg.pointBWorld, u, v, s * 0.12f, effLineCol, 16);
+                if (sg.isSlack)
+                {
+                    // 松弛状态采用虚线，明确提示单边拉索当前处于卸载/余量状态
+                    const int dashCount = std::clamp(static_cast<int>(L / std::max(4.0f, s * 0.18f)), 6, 28);
+                    for (int di = 0; di < dashCount; di += 2)
+                    {
+                        const float f0 = static_cast<float>(di) / static_cast<float>(dashCount);
+                        const float f1 = std::min(1.0f, static_cast<float>(di + 1) / static_cast<float>(dashCount));
+                        addLine(sg.pointAWorld + dir * (L * f0), sg.pointAWorld + dir * (L * f1), effLineCol);
+                    }
+                }
+                else
+                {
+                    addLine(sg.pointAWorld, sg.pointBWorld, effLineCol);
+                    appendOrigConeHead(sg.pointAWorld + dir * (L * 0.28f), dir, u, v, s * 0.20f, s * 0.08f, effLineCol, fCol);
+                    appendOrigConeHead(sg.pointBWorld - dir * (L * 0.28f), -dir, u, v, s * 0.20f, s * 0.08f, effLineCol, fCol);
+                }
+                if (sg.isPreloaded && L > s * 0.35f)
+                {
+                    // 预紧花篮螺丝套筒符号：标识初始预张力加载模式
+                    const QVector3D mid = 0.5f * (sg.pointAWorld + sg.pointBWorld);
+                    const float tbHalf = std::min(L * 0.12f, s * 0.24f);
+                    const float tbRad = s * 0.08f;
+                    const uint32_t tbCol = packAbgr(245, 158, 11, 235);
+                    appendCylinderSolid(outSolidTris, mid - dir * tbHalf, mid + dir * tbHalf, tbRad, tbCol, 12);
+                    addCircleUV(mid - dir * tbHalf, u, v, tbRad * 1.15f, effLineCol, 16);
+                    addCircleUV(mid + dir * tbHalf, u, v, tbRad * 1.15f, effLineCol, 16);
+                }
             }
             else if (sg.kind == SpanOverlayGlyph3D::Kind::SoftStop)
             {
@@ -1938,6 +1972,187 @@ namespace MxRender
                 addLine(sg.pointAWorld, sg.pointBWorld, col);
                 appendOctaBeacon(outSolidTris, sg.pointAWorld, s * 0.14f, fCol);
                 appendOctaBeacon(outSolidTris, sg.pointBWorld, s * 0.14f, fCol);
+            }
+        }
+
+        // 3c. 柔性线缆（16 边形光滑管体 + 1D FEA 节点离散环）与滑轮拉索（三维凹槽轮盘 + 包角缆绳）
+        // 截面和管体参加实体深度测试，编辑定位和节点标记仍绘制为符号。
+        auto& skin = cableSurfaces ? *cableSurfaces : outSolidTris;
+        auto appendSmoothTubeChain = [&](const std::vector<QVector3D>& pts, float radiusMm, uint32_t solidCol) {
+            const int n = static_cast<int>(pts.size());
+            if (n < 2 || radiusMm <= 1.0e-4f)
+                return;
+            constexpr int kSlices = 16;
+            QVector3D tPrev = pts[1] - pts[0];
+            QVector3D u, v;
+            tPrev = buildRightHandBasis(tPrev, u, v);
+            std::vector<QVector3D> prevRing(kSlices);
+            for (int k = 0; k < kSlices; ++k)
+            {
+                const float a = (2.0f * kPiF * static_cast<float>(k)) / static_cast<float>(kSlices);
+                prevRing[k] = pts[0] + (std::cos(a) * u + std::sin(a) * v) * radiusMm;
+            }
+            auto coverEnd = [&](const QVector3D& center, const QVector3D& normal, bool start) {
+                for (int k = 0; k < kSlices; ++k)
+                {
+                    const int next = (k + 1) % kSlices;
+                    for (const auto& pt : {center, prevRing[start ? next : k], prevRing[start ? k : next]})
+                        skin.push_back({pt.x(), pt.y(), pt.z(), normal.x(), normal.y(), normal.z(), solidCol, 0.0f, 0.0f});
+                }
+            };
+            coverEnd(pts.front(), -tPrev, true);
+            for (int i = 1; i < n; ++i)
+            {
+                QVector3D tCur = (i + 1 < n) ? (pts[i + 1] - pts[i - 1]) : (pts[i] - pts[i - 1]);
+                if (tCur.lengthSquared() <= 1.0e-10f)
+                    tCur = tPrev;
+                else
+                    tCur.normalize();
+                const QVector3D axis = QVector3D::crossProduct(tPrev, tCur);
+                const float sinA = axis.length();
+                if (sinA > 1.0e-5f)
+                {
+                    const float cosA = std::clamp(QVector3D::dotProduct(tPrev, tCur), -1.0f, 1.0f);
+                    const QQuaternion dq = QQuaternion::fromAxisAndAngle(axis / sinA, qRadiansToDegrees(std::atan2(sinA, cosA)));
+                    u = dq.rotatedVector(u);
+                }
+                v = QVector3D::crossProduct(tCur, u).normalized();
+                u = QVector3D::crossProduct(v, tCur).normalized();
+                tPrev = tCur;
+
+                std::vector<QVector3D> curRing(kSlices);
+                for (int k = 0; k < kSlices; ++k)
+                {
+                    const float a = (2.0f * kPiF * static_cast<float>(k)) / static_cast<float>(kSlices);
+                    curRing[k] = pts[i] + (std::cos(a) * u + std::sin(a) * v) * radiusMm;
+                }
+                for (int k = 0; k < kSlices; ++k)
+                {
+                    const int kn = (k + 1) % kSlices;
+                    const QVector3D n0 = (prevRing[k] - pts[i - 1]).normalized();
+                    const QVector3D n1 = (prevRing[kn] - pts[i - 1]).normalized();
+                    const QVector3D n2 = (curRing[kn] - pts[i]).normalized();
+                    const QVector3D n3 = (curRing[k] - pts[i]).normalized();
+                    skin.push_back({prevRing[k].x(),  prevRing[k].y(),  prevRing[k].z(),  n0.x(), n0.y(), n0.z(), solidCol, 0.0f, 0.0f});
+                    skin.push_back({curRing[k].x(),   curRing[k].y(),   curRing[k].z(),   n3.x(), n3.y(), n3.z(), solidCol, 0.0f, 0.0f});
+                    skin.push_back({curRing[kn].x(),  curRing[kn].y(),  curRing[kn].z(),  n2.x(), n2.y(), n2.z(), solidCol, 0.0f, 0.0f});
+                    skin.push_back({prevRing[k].x(),  prevRing[k].y(),  prevRing[k].z(),  n0.x(), n0.y(), n0.z(), solidCol, 0.0f, 0.0f});
+                    skin.push_back({curRing[kn].x(),  curRing[kn].y(),  curRing[kn].z(),  n2.x(), n2.y(), n2.z(), solidCol, 0.0f, 0.0f});
+                    skin.push_back({prevRing[kn].x(), prevRing[kn].y(), prevRing[kn].z(), n1.x(), n1.y(), n1.z(), solidCol, 0.0f, 0.0f});
+                }
+                prevRing.swap(curRing);
+            }
+            coverEnd(pts.back(), tPrev, false);
+        };
+
+        if (state.showMultibodySymbols)
+        {
+            for (const auto& cr : state.cableRoutes)
+            {
+                const float rVis = cr.radiusMm;
+                const uint32_t bodyCol = cr.toleranceEnvelope ? packAbgr(37, 151, 165, 248) : cr.selected
+                    ? packAbgr(249, 115, 22, 238)
+                    : (cr.bendWarning
+                        ? packAbgr(245, 158, 11, 236)
+                        : (cr.isBranch ? packAbgr(16, 131, 139, 238) : cr.isAncf ? packAbgr(14, 132, 199, 232) : packAbgr(45, 96, 178, 232)));
+                if (cr.sectionTriangles.empty())
+                    appendSmoothTubeChain(cr.centerlinePoints, rVis, bodyCol);
+                else
+                {
+                    const auto& vertices = cr.sectionTriangles;
+                    for (size_t i = 0; i + 2 < vertices.size(); i += 3)
+                    {
+                        const auto n = QVector3D::normal(vertices[i], vertices[i + 1], vertices[i + 2]);
+                        if (n.isNull())
+                            continue;
+                        for (size_t j = i; j < i + 3; ++j)
+                        {
+                            const auto& p = vertices[j];
+                            skin.push_back({p.x(), p.y(), p.z(), n.x(), n.y(), n.z(), bodyCol, 0.0f, 0.0f});
+                        }
+                    }
+                }
+                if (!cr.selected || cr.toleranceEnvelope)
+                    continue;
+
+                const uint32_t clampCol = packAbgr(71, 85, 105, 245);
+                const uint32_t edgeDark = packAbgr(30, 41, 59, 255);
+                if (cr.centerlinePoints.size() >= 2)
+                {
+                    const QVector3D d0 = (cr.centerlinePoints[1] - cr.centerlinePoints[0]).normalized();
+                    const QVector3D d1 = (cr.centerlinePoints.back() - cr.centerlinePoints[cr.centerlinePoints.size() - 2]).normalized();
+                    if (!cr.freeI)
+                        appendCylinderSolid(outSolidTris, cr.anchorI - d0 * (rVis * 1.4f), cr.anchorI + d0 * (rVis * 1.4f), rVis * 1.45f, clampCol, 14);
+                    if (!cr.freeJ)
+                        appendCylinderSolid(outSolidTris, cr.anchorJ - d1 * (rVis * 1.4f), cr.anchorJ + d1 * (rVis * 1.4f), rVis * 1.45f, clampCol, 14);
+                }
+                for (const auto& cp : cr.clampPoints)
+                    appendOctaBeacon(outSolidTris, cp, rVis * 1.55f, packAbgr(234, 88, 12, 235));
+
+                const uint32_t nodeCol = packAbgr(250, 204, 21, 255);
+                for (std::size_t ni = 0; ni < cr.feaNodePoints.size(); ++ni)
+                {
+                    const QVector3D& pt = cr.feaNodePoints[ni];
+                    const QVector3D tang = (ni + 1 < cr.feaNodePoints.size())
+                        ? (cr.feaNodePoints[ni + 1] - pt)
+                        : ((ni > 0) ? (pt - cr.feaNodePoints[ni - 1]) : QVector3D(1, 0, 0));
+                    addCircleNormal(pt, tang, rVis * 1.18f, (ni == 0 || ni + 1 == cr.feaNodePoints.size()) ? edgeDark : nodeCol, 16);
+                }
+            }
+
+            for (const auto& pc : state.pulleyCables)
+            {
+                const float rVis = std::max(0.5f, pc.cableRadiusMm);
+                const uint32_t strandCol = pc.selected
+                    ? packAbgr(249, 115, 22, 240)
+                    : (pc.isSlack ? packAbgr(148, 163, 184, 195) : packAbgr(202, 58, 49, 240));
+                if (pc.isSlack && pc.cablePathPoints.size() >= 2)
+                {
+                    for (std::size_t pi = 1; pi < pc.cablePathPoints.size(); ++pi)
+                        addLine(pc.cablePathPoints[pi - 1], pc.cablePathPoints[pi], strandCol);
+                }
+                else
+                {
+                    appendSmoothTubeChain(pc.cablePathPoints, rVis, strandCol);
+                }
+
+                const uint32_t anchorCol = packAbgr(51, 65, 85, 240);
+                appendOctaBeacon(outSolidTris, pc.anchorI, rVis * 2.1f, anchorCol);
+                appendOctaBeacon(outSolidTris, pc.anchorJ, rVis * 2.1f, anchorCol);
+
+                const uint32_t rimCol = pc.selected ? packAbgr(249, 115, 22, 235) : packAbgr(148, 163, 184, 225);
+                const uint32_t grooveCol = packAbgr(71, 85, 105, 235);
+                const uint32_t lineCol = pc.selected ? packAbgr(234, 88, 12, 255) : packAbgr(30, 41, 59, 255);
+                for (const auto& pl : pc.pulleys)
+                {
+                    const float R = std::max(1.0f, pl.radiusMm);
+                    QVector3D pu, pv;
+                    const QVector3D ax = buildRightHandBasis(pl.axis, pu, pv);
+                    const float halfW = std::max(rVis * 1.4f, R * 0.22f);
+                    // 三维带凹槽滑轮实体：两侧挡边法兰 + 中心凹槽 + 中心轴销
+                    appendCylinderSolid(outSolidTris, pl.center - ax * halfW, pl.center - ax * (halfW * 0.45f), R * 1.18f, rimCol, 24);
+                    appendCylinderSolid(outSolidTris, pl.center + ax * (halfW * 0.45f), pl.center + ax * halfW, R * 1.18f, rimCol, 24);
+                    appendCylinderSolid(outSolidTris, pl.center - ax * (halfW * 0.45f), pl.center + ax * (halfW * 0.45f), R * 0.96f, grooveCol, 24);
+                    appendCylinderSolid(outSolidTris, pl.center - ax * (halfW * 1.45f), pl.center + ax * (halfW * 1.45f), R * 0.30f, anchorCol, 14);
+                    addCircleUV(pl.center - ax * halfW, pu, pv, R * 1.18f, lineCol, 28);
+                    addCircleUV(pl.center + ax * halfW, pu, pv, R * 1.18f, lineCol, 28);
+                    addLine(pl.center - pu * R, pl.center + pu * R, lineCol);
+                    addLine(pl.center - pv * R, pl.center + pv * R, lineCol);
+
+                    const float fMag = pl.reactionForceN.length();
+                    if (fMag > 1.0e-3f)
+                    {
+                        const QVector3D fDir = pl.reactionForceN / fMag;
+                        QVector3D fu, fv;
+                        buildRightHandBasis(fDir, fu, fv);
+                        const float arrowL = std::clamp(R * 2.2f, 18.0f, 65.0f);
+                        const QVector3D tip = pl.center + fDir * arrowL;
+                        const uint32_t fLineCol = packAbgr(220, 38, 38, 255);
+                        const uint32_t fFaceCol = packAbgr(239, 68, 68, 225);
+                        addLine(pl.center, tip, fLineCol);
+                        appendOrigConeHead(tip, fDir, fu, fv, arrowL * 0.28f, arrowL * 0.11f, fLineCol, fFaceCol);
+                    }
+                }
             }
         }
 
@@ -2010,7 +2225,7 @@ namespace MxRender
 
         // 1:1 对齐原版 m3DChartView::applyColormapLegendStyle (R59 规范)：
         // 思源黑体 Regular 全行非粗体 (400) / 17px 逻辑像素 / 无背景卡片边框直接悬浮视口 /
-        // 色带 17x199 / 9 档 (10 个 4 位有效小数刻度值) / 刻度文字净距 25px / 无刻度短线 / 浅色纯黑文本。
+        // 色带默认 17x199 / 分级时按实际色阶绘制 / 刻度文字净距 25px / 无刻度短线 / 浅色纯黑文本。
         static const QString s_r59LegendFamily = []() -> QString {
             const QString appDir = QCoreApplication::applicationDirPath();
             for (const QString& rel : {QStringLiteral("SourceHanSansSC-Regular.otf"),
@@ -2062,15 +2277,17 @@ namespace MxRender
         const double maxAbs = std::max(std::abs(static_cast<double>(hud.maxValue)),
                                        std::abs(static_cast<double>(hud.minValue)));
         const bool useFixed4 = (maxAbs >= 1.0e-2 && maxAbs < 1.0e4) || (maxAbs < 1.0e-20);
-        auto formatR59Tick = [useFixed4](double v) -> QString {
+        const bool percentRange=hud.unitText==QLatin1String("%") && hud.minValue==0.f && hud.maxValue==100.f;
+        auto formatR59Tick = [useFixed4,percentRange](double v) -> QString {
+            if (percentRange) return QString::number(v,'f',1);
             if (std::abs(v) < 1.0e-15)
                 v = 0.0;
             return useFixed4 ? QString::number(v, 'f', 4)
                              : QString::number(v, 'E', 4);
         };
 
-        constexpr int kDivisions = 9;
-        constexpr int kTickCount = kDivisions + 1; // 10 个刻度值
+        const int kDivisions = hud.discreteBands ? std::clamp(hud.bandCount,2,64) : (percentRange ? 8 : 9);
+        const int kTickCount = kDivisions + 1;
         int maxTickTextW = 0;
         QStringList tickLabels;
         tickLabels.reserve(kTickCount);
@@ -2089,7 +2306,7 @@ namespace MxRender
         const int titleH   = fm.height() + static_cast<int>(std::lround(4.0 * scale));
         const int titleGap = static_cast<int>(std::lround(10.0 * scale));
         const int barW     = std::max(14, static_cast<int>(std::lround(17.0 * scale)));
-        const int barH     = std::max(160, static_cast<int>(std::lround(199.0 * scale)));
+        const int barH     = std::max(kDivisions * (fm.height()+1), static_cast<int>(std::lround(199.0 * scale)));
         const int textGap  = std::max(18, static_cast<int>(std::lround(25.0 * scale)));
         const int barX     = padLeft;
         const int barTop   = padTop + titleH + titleGap;
@@ -2107,9 +2324,17 @@ namespace MxRender
         p.setFont(legendFont);
 
         const QColor textCol = darkTheme ? QColor(237, 242, 247) : QColor(0, 0, 0);
-        p.setPen(textCol);
-        p.drawText(QRect(padLeft, padTop, cardW - padLeft - 4, titleH),
-                   Qt::AlignLeft | Qt::AlignVCenter, fullTitle);
+        // 局部放大后零件会移到色标下方。只在字形边缘加反差，保留透明背景和原字体。
+        const auto label=[&](const QRect& box,const QString& s) {
+            constexpr int align=Qt::AlignLeft | Qt::AlignVCenter;
+            p.setPen(darkTheme ? QColor(0,0,0,170) : QColor(255,255,255,180));
+            for (int y=-1;y<=1;++y)
+                for (int x=-1;x<=1;++x)
+                    if (x || y) p.drawText(box.translated(x,y),align,s);
+            p.setPen(textCol);
+            p.drawText(box,align,s);
+        };
+        label(QRect(padLeft, padTop, cardW - padLeft - 4, titleH),fullTitle);
 
         if (hud.discreteBands)
         {
@@ -2132,15 +2357,14 @@ namespace MxRender
             }
         }
 
-        // 绘制 10 级无刻度短线等距工程数值标签（Max .. Min，全行 Regular 17px 同族同色）
+        // 确保刻度值与离散色带的边界一致。
         const int textH = fm.height() + 2;
         p.setPen(textCol);
         for (int k = 0; k < kTickCount; ++k)
         {
             const double fracFromTop = static_cast<double>(k) / static_cast<double>(kDivisions);
             const int ty = barTop + static_cast<int>(std::lround(fracFromTop * barH));
-            p.drawText(QRect(textX, ty - textH / 2, cardW - textX - 2, textH),
-                       Qt::AlignLeft | Qt::AlignVCenter, tickLabels[k]);
+            label(QRect(textX, ty - textH / 2, cardW - textX - 2, textH),tickLabels[k]);
         }
 
         p.end();

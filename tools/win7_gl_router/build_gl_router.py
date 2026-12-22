@@ -17,13 +17,31 @@ Why this exists:
   System32\\opengl32.dll via a single indirect JMP with zero CRT dependency.
 """
 import os
+import shutil
 import struct
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYS_GL = r"C:\Windows\System32\opengl32.dll"
-VCVARS = r"D:\Program Files\Siemens\ChronoDev\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+
+
+def find_vcvars64():
+    if os.environ.get("MX_VCVARS64") and os.path.exists(os.environ["MX_VCVARS64"]):
+        return os.environ["MX_VCVARS64"]
+    vswhere = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    if os.path.exists(vswhere):
+        out = subprocess.check_output([vswhere, "-all", "-products", "*", "-property", "installationPath"], text=True)
+        for line in out.splitlines():
+            cand = os.path.join(line.strip(), "VC", "Auxiliary", "Build", "vcvars64.bat")
+            if os.path.exists(cand):
+                return cand
+    for ed in ("Enterprise", "Professional", "Community", "BuildTools"):
+        for yr in ("2022", "2019"):
+            cand = fr"C:\Program Files\Microsoft Visual Studio\{yr}\{ed}\VC\Auxiliary\Build\vcvars64.bat"
+            if os.path.exists(cand):
+                return cand
+    return None
 
 
 def parse_exports(pe_path):
@@ -395,20 +413,33 @@ def build():
     print(f"Parsed {len(exports)} exports from {SYS_GL}")
     generate_sources(exports)
 
-    bat_path = os.path.join(HERE, "_compile.bat")
-    open(bat_path, "w", encoding="utf-8").write(
-        f'@echo off\n'
-        f'call "{VCVARS}" >nul || exit /b 1\n'
-        f'cd /d "{HERE}" || exit /b 1\n'
-        f'ml64 /nologo /c /Fo"opengl32_thunks.obj" "opengl32_thunks.asm" || exit /b 1\n'
-        f'cl /nologo /O1 /GS- /Zl /c /Fo"gl_router.obj" "gl_router.c" || exit /b 1\n'
-        f'link /nologo /DLL /NODEFAULTLIB /ENTRY:DllMain /DEF:"opengl32.def" '
-        f'/SUBSYSTEM:WINDOWS,6.00 /OSVERSION:6.00 '
-        f'/OUT:"opengl32.dll" "gl_router.obj" "opengl32_thunks.obj" kernel32.lib || exit /b 1\n'
-    )
-    res = subprocess.run(["cmd.exe", "/c", bat_path], capture_output=True, text=True)
-    if os.path.exists(bat_path):
-        os.remove(bat_path)
+    if shutil.which("cl") and shutil.which("ml64") and shutil.which("link"):
+        res = subprocess.run(
+            ["cmd.exe", "/c",
+             f'cd /d "{HERE}" && ml64 /nologo /c /Fo"opengl32_thunks.obj" "opengl32_thunks.asm" '
+             f'&& cl /nologo /O1 /GS- /Zl /c /Fo"gl_router.obj" "gl_router.c" '
+             f'&& link /nologo /DLL /NODEFAULTLIB /ENTRY:DllMain /DEF:"opengl32.def" '
+             f'/SUBSYSTEM:WINDOWS,6.00 /OSVERSION:6.00 /OUT:"opengl32.dll" "gl_router.obj" "opengl32_thunks.obj" kernel32.lib'],
+            capture_output=True, text=True,
+        )
+    else:
+        vcvars = find_vcvars64()
+        if not vcvars:
+            raise FileNotFoundError("未找到 cl.exe/ml64.exe 或 vcvars64.bat")
+        bat_path = os.path.join(HERE, "_compile.bat")
+        open(bat_path, "w", encoding="utf-8").write(
+            f'@echo off\n'
+            f'call "{vcvars}" >nul || exit /b 1\n'
+            f'cd /d "{HERE}" || exit /b 1\n'
+            f'ml64 /nologo /c /Fo"opengl32_thunks.obj" "opengl32_thunks.asm" || exit /b 1\n'
+            f'cl /nologo /O1 /GS- /Zl /c /Fo"gl_router.obj" "gl_router.c" || exit /b 1\n'
+            f'link /nologo /DLL /NODEFAULTLIB /ENTRY:DllMain /DEF:"opengl32.def" '
+            f'/SUBSYSTEM:WINDOWS,6.00 /OSVERSION:6.00 '
+            f'/OUT:"opengl32.dll" "gl_router.obj" "opengl32_thunks.obj" kernel32.lib || exit /b 1\n'
+        )
+        res = subprocess.run(["cmd.exe", "/c", bat_path], capture_output=True, text=True)
+        if os.path.exists(bat_path):
+            os.remove(bat_path)
     print(res.stdout)
     if res.returncode != 0:
         print(res.stderr, file=sys.stderr)

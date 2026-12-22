@@ -513,7 +513,7 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
         markBody(o.value("targetBodyId").toInt(-1));
         markBody(o.value("referenceBodyId").toInt(-1));
     }
-    for (const auto* col : {"springs", "tensionCables", "softStops", "vectorForces",
+    for (const auto* col : {"springs", "tensionCables", "flexibleCables", "pulleyCables", "softStops", "vectorForces",
                             "scalarForces", "scalarTorques", "threePointForces",
                             "threePointTorques", "contacts", "hydraulicCylinders", "hydraulicMotors",
                             "electricMotors", "ehaActuators", "emaActuators"}) {

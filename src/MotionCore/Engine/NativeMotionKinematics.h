@@ -13,6 +13,9 @@ namespace MotionOcc {
 class NativeMotionSystem;
 struct SolverCallbacks;
 
+// 时序到位检查使用真实转角。把四元数残差控制到微度量级，避免不同输出间隔改变触发时刻。
+inline constexpr double sequencePositionTolerance = 5.e-9;
+
 /**
  * @brief 纯运动学与逆动力学序列求解统计报告
  */
@@ -45,5 +48,11 @@ MX_EXT_MOTION_EXPORT NativeKinematicReport solveKinematicNativeMotion(
     double stepSizeSec,
     const SolverCallbacks& callbacks,
     const std::function<void(double, int)>& onStepAccepted = {});
+
+// 内部调度入口。保留上方原有导出签名；在正常输出序列中插入条件及动作边界。
+NativeKinematicReport solveScheduledKinematicNativeMotion(
+    NativeMotionSystem& system, const QJsonObject& scenario, double durationSec, double stepSizeSec,
+    const SolverCallbacks& callbacks, const std::function<void(double, int)>& onStepAccepted,
+    const std::function<double(double, double)>& nextFrame);
 
 } // namespace MotionOcc

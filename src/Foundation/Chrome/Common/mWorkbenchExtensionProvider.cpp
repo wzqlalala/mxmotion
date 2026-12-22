@@ -44,6 +44,22 @@ namespace MechCommon
 			static QList<QLibrary*> s_libs;
 			return s_libs;
 		}
+
+		void*& sdkHostPointerStorage()
+		{
+			static void* s_sdkHost = nullptr;
+			return s_sdkHost;
+		}
+	}
+
+	void setPluginSdkHostPointer(void* sdkHostPtr)
+	{
+		sdkHostPointerStorage() = sdkHostPtr;
+	}
+
+	void* pluginSdkHostPointer()
+	{
+		return sdkHostPointerStorage();
 	}
 
 	void registerWorkbenchModule(IWorkbenchModule* module)
@@ -89,6 +105,7 @@ namespace MechCommon
 		};
 
 		using RegisterExtensionFn = void (*)();
+		using InitializeSdkPluginFn = bool (*)(void*);
 		QSet<QString> visitedFiles;
 
 		for (const QString& dirPath : searchDirs)
@@ -115,7 +132,13 @@ namespace MechCommon
 				}
 				loadedLibrariesStorage().append(lib);
 
-				if (auto fn = reinterpret_cast<RegisterExtensionFn>(
+				if (auto sdkFn = reinterpret_cast<InitializeSdkPluginFn>(
+						lib->resolve("mxInitializeWorkbenchPlugin")))
+				{
+					if (void* hostPtr = pluginSdkHostPointer())
+						sdkFn(hostPtr);
+				}
+				else if (auto fn = reinterpret_cast<RegisterExtensionFn>(
 						lib->resolve("mxRegisterWorkbenchExtension")))
 				{
 					fn();

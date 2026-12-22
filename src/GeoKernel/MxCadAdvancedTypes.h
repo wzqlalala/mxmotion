@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QJsonObject>
 #include <QMatrix4x4>
 #include <QString>
 #include <QVector3D>
@@ -254,7 +255,10 @@ namespace MxGeo
         Parallel       = 3, // 平行配合（两轴线或两平面法向平行）
         Perpendicular  = 4, // 垂直配合（两轴线或平面法向正交 90°）
         Angle          = 5, // 角度配合（两平面或轴线呈精确夹角 θ°）
-        FixComponent   = 6  // 固定组件当前空间位姿
+        FixComponent   = 6, // 固定组件当前空间位姿
+        PointCoincidence = 7, // 点重合，仅约束两点相对位移
+        Width = 9, Symmetry, Tangent, PointOnLine, PointOnPlane, LineOnPlane,
+        RigidGroup, DistanceRange, AngleRange, SlotMate, FrameAlign, EqualSpacing
     };
 
     struct AssemblyMateConstraint
@@ -281,7 +285,31 @@ namespace MxGeo
         bool suppressed      = false;
         bool satisfied       = true;
         double maxError      = 0.0;
+        bool axialOffsetEnabled = false; // 同轴时约束两个轴点沿参考轴的有符号距离，默认保留滑移自由度
+        QJsonObject parameters; // 复合配合的局部几何、附加方向和限位参数
+        uint32_t thirdNodeId() const { return uint32_t(parameters.value("third").toInt(0)); }
+        bool advanced() const { return kind >= AssemblyMateKind::Width || parameters.value("lockRotation").toBool(); }
     };
+
+    inline QString advancedMateLabel(AssemblyMateKind kind)
+    {
+        using K=AssemblyMateKind;
+        switch(kind) {
+        case K::Width:return QStringLiteral("居中（宽度）");
+        case K::Symmetry:return QStringLiteral("对称");
+        case K::Tangent:return QStringLiteral("相切");
+        case K::PointOnLine:return QStringLiteral("点在线上");
+        case K::PointOnPlane:return QStringLiteral("点在面上");
+        case K::LineOnPlane:return QStringLiteral("线在面上");
+        case K::RigidGroup:return QStringLiteral("刚性组合");
+        case K::DistanceRange:return QStringLiteral("距离范围");
+        case K::AngleRange:return QStringLiteral("角度范围");
+        case K::SlotMate:return QStringLiteral("槽配合");
+        case K::FrameAlign:return QStringLiteral("坐标系对齐");
+        case K::EqualSpacing:return QStringLiteral("等间距");
+        default:return {};
+        }
+    }
 
     // =========================================================================
     // 6. 国产三维 CAD 与中性格式直接导入的材料物性、装配约束及血统元数据

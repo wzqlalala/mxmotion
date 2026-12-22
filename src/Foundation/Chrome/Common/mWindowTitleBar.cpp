@@ -189,11 +189,20 @@ namespace MechMainWindow
 				{
 					p.setRenderHint(QPainter::Antialiasing);
 					p.setPen(Qt::NoPen);
-					p.setBrush(QColor(QStringLiteral("#EFF1F2")));
+					p.setBrush(UiPalette::hover());
 					p.drawRoundedRect(rect().adjusted(1, 1, -1, -1),
 						UiMetrics::zoneRadius(), UiMetrics::zoneRadius());
 				}
-				m_flatIcon.paint(&p, rect(), Qt::AlignCenter);
+				if (UiPalette::theme() == UiPalette::Theme::Dark) {
+                    const QPoint c = rect().center();
+                    const int r = qMax(3,qMin(width(),height())/5);
+                    p.setRenderHint(QPainter::Antialiasing);
+                    p.setPen(QPen(UiPalette::text(),1.3));
+                    p.drawLine(c-QPoint(r,r),c+QPoint(r,r));
+                    p.drawLine(c-QPoint(r,-r),c+QPoint(r,-r));
+                } else {
+                    m_flatIcon.paint(&p, rect(), Qt::AlignCenter);
+                }
 				return;
 			}
 
@@ -668,7 +677,9 @@ namespace MechMainWindow
 	void mWindowTitleBar::changeEvent(QEvent* event)
 	{
 		// 激活态切换（原生标题栏失活变灰）：刷新标题/图标文字色与按钮图标色
-		if (event->type() == QEvent::ActivationChange)
+		if (event->type() == QEvent::PaletteChange)
+			refreshIfStale();
+		else if (event->type() == QEvent::ActivationChange)
 			applyColors();
 		QWidget::changeEvent(event);
 	}

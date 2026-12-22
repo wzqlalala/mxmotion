@@ -1,3 +1,4 @@
+#include "NativeMeasurementSignals.h"
 #include "NativeMotionTypedPanels.h"
 #include "UiPalette.h"
 
@@ -97,7 +98,7 @@ QString variableLabel(const QString& key)
         {"ImposedValue", "给定位移"}, {"ImposedSpeed", "给定速度"}, {"ImposedAcc", "给定加速度"},
         {"Coordinate", "实际位移 / 转角"}, {"Rate", "实际速度"}, {"CoordinateAcceleration", "实际加速度"},
         {"Distance", "两点距离"}, {"RelVelocity", "距离变化速度"}, {"RelAcceleration", "距离变化加速度"},
-        {"Angle", "绕测量轴的相对转角"}};
+        {"SwingAngle","两轴摆角"},{"Angle", "绕测量轴的相对转角"}};
     return labels.value(key, key);
 }
 
@@ -196,6 +197,16 @@ void setProblem(QLabel* text, const QString& issue)
 
 } // namespace
 
+QString nativeControllerFeedbackUnit(const QJsonObject& row,const NativeMotionDocument& doc)
+{
+    return controllerFeedbackUnit(row,doc);
+}
+
+QString nativeControllerOutputUnit(const QJsonObject& row,const NativeMotionDocument& doc)
+{
+    return controllerOutputUnit(row,doc);
+}
+
 void fitNativeFormToWidth(QWidget* panel)
 {
     if (panel && panel->layout()) new NativeFormWidthFitter(panel);
@@ -206,23 +217,36 @@ QStringList nativeSensorVariables(const QString& type)
     if (type == "BodyDisplacement") return {"Position", "Rotation"};
     if (type == "BodyVelocity") return {"Velocity", "AngularVelocity"};
     if (type == "BodyAcceleration") return {"Acceleration", "AngularAcceleration"};
-    if (type == "JointReaction") return {"ReactionForce", "ReactionTorque", "JointReactionForce", "JointReactionTorque"};
+    if (type == "JointReaction") return {"ReactionForce", "ReactionTorque", "JointReactionForce", "JointReactionTorque", "JointCoordinate", "JointRate", "FrictionForceZ", "FrictionTorqueZ", "RadialLoad", "SwingAngle"};
     if (type == "DriveActuation") return {"ActuationForce", "ActuationTorque", "ImposedValue", "ImposedSpeed", "ImposedAcc", "ReactionForce", "ReactionTorque"};
-    if (type == "Distance") return {"Distance", "RelVelocity", "RelAcceleration"};
-    if (type == "Angle") return {"Angle"};
+    if (type == "Distance") return {"Distance", "RelVelocity", "RelAcceleration", "DeltaPosition", "DeltaVelocity", "DeltaAcceleration", "SignedPlaneDistance", "SurfaceDistance", "PointEdgeDistance", "EdgeEdgeDistance", "EdgeFaceDistance", "FaceFaceDistance"};
+    if (type == "Angle") return {"Angle", "SwingAngle"};
     return {};
 }
 
 QString nativeSensorQuantityUnit(const QJsonObject& sensor, const NativeMotionDocument& document)
 {
     const auto type = sensor.value("sensorType").toString(), variable = sensor.value("variable").toString();
-    if (type == "Angle" || variable == "Rotation") return QStringLiteral("°");
+    if(type=="Expression") return sensor.value("outputUnit").toString("1");
+    if(type=="Output") {
+        for(const auto& f:nativeSignalVariables(document))
+            if(f.kind==sensor.value("sourceType").toString() && f.id==sensor.value("sourceId").toInt(-1) && f.variable==variable)
+                return f.unit;
+        return {};
+    }
+    if(variable=="FrictionTorqueZ") return QStringLiteral("N·mm");
+    if(variable=="FrictionForceZ" || variable=="RadialLoad") return QStringLiteral("N");
+    if (type == "Angle" || variable == "SwingAngle" || variable == "Rotation") return QStringLiteral("°");
     if (variable.endsWith("Torque")) return QStringLiteral("N·mm");
     if (variable.endsWith("Force")) return QStringLiteral("N");
     if (variable == "AngularVelocity") return QStringLiteral("°/s");
     if (variable == "AngularAcceleration") return QStringLiteral("°/s²");
-    if (variable == "Velocity" || variable == "RelVelocity") return QStringLiteral("mm/s");
-    if (variable == "Acceleration" || variable == "RelAcceleration") return QStringLiteral("mm/s²");
+    if (variable=="JointCoordinate" || variable=="JointRate") {
+        const bool angle=document.entity("joints",sensor.value("targetJointId").toInt(-1)).value("jointType")=="Revolute";
+        return (angle?QStringLiteral("°"):QStringLiteral("mm"))+(variable=="JointRate"?QStringLiteral("/s"):QString{});
+    }
+    if (variable == "Velocity" || variable=="DeltaVelocity" || variable == "RelVelocity") return QStringLiteral("mm/s");
+    if (variable == "Acceleration" || variable=="DeltaAcceleration" || variable == "RelAcceleration") return QStringLiteral("mm/s²");
     if (variable.startsWith("Imposed") || variable == "Coordinate" || variable == "Rate" || variable == "CoordinateAcceleration") {
         const auto drive = document.entity("drives", sensor.value("targetDriveId").toInt(-1));
         const auto unit = drive.value("motionType").toString() == "Rotation" ? QStringLiteral("°") : QStringLiteral("mm");
@@ -272,9 +296,8 @@ void completeNativeTypedRecord(QJsonObject& row, const QString& collection, cons
     }
     for (auto it = defaults.constBegin(); it != defaults.constEnd(); ++it)
         if (!row.contains(it.key())) row.insert(it.key(), it.value());
-    // Angle always measures the relative angle about its axis. Old exports can
-    // retain a variable from a previous sensor type, which the solver ignores.
-    if (collection == "sensors" && row.value("sensorType").toString() == "Angle")
+    // 旧工程可能保留上一个传感器类型的变量。只有明确选择摆角才启用双轴定义。
+    if (collection == "sensors" && row.value("sensorType").toString() == "Angle" && row.value("variable")!="SwingAngle")
         row.insert("variable", "Angle");
 }
 
@@ -284,6 +307,7 @@ QString nativeTypedRecordIssue(const QJsonObject& row, const QString& collection
     if (collection == "sensors") {
         const auto type = row.value("sensorType").toString();
         const auto variable = row.value("variable").toString(type == "Angle" || type == "Distance" ? type : QString{});
+        if(type=="Output" || type=="Expression") return signalIssue(document,row);
         const bool legacyBodyVariable = type.startsWith("Body") && QStringList{"Position", "Velocity", "Acceleration", "Rotation", "AngularVelocity", "AngularAcceleration"}.contains(variable);
         if (type != "Angle" && !legacyBodyVariable && !sensorVariablesFor(type, row, document).contains(variable))
             return QStringLiteral("测量变量与传感器类型不匹配");
@@ -305,11 +329,8 @@ QString nativeTypedRecordIssue(const QJsonObject& row, const QString& collection
             const auto sensor = document.entity("sensors", row.value("feedbackSensorId").toInt(-1));
             if (sensor.isEmpty() || !sensor.value("enabled").toBool(true))
                 return QStringLiteral("请选择已启用的反馈传感器");
-            const auto type = sensor.value("sensorType").toString();
-            if (type == "JointReaction" || type == "DriveActuation")
-                return QStringLiteral("反馈请选用体、距离或角度传感器");
-            if (sensor.value("componentMode").toString() == "All" && type != "Distance" && type != "Angle")
-                return QStringLiteral("反馈分量请选 X/Y/Z 或幅值");
+            const auto feedbackError=feedbackIssue(document,sensor);
+            if(!feedbackError.isEmpty()) return feedbackError;
             const auto issue = nativeTypedRecordIssue(sensor, "sensors", document);
             if (!issue.isEmpty()) return issue;
         }
@@ -409,7 +430,7 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             const auto anyActive = [&](const QString& collection) {
                 const auto values=document.collection(collection);return std::any_of(values.begin(),values.end(),[](const QJsonValue& v){return v.toObject().value("enabled").toBool(true);});
             };
-            const bool stiff=anyActive("contacts")||anyActive("softStops")||anyActive("tensionCables");
+            const bool stiff=anyActive("contacts")||anyActive("softStops")||anyActive("tensionCables")||anyActive("flexibleCables")||anyActive("pulleyCables");
             const auto jointDefinitions=document.collection("joints");
             const bool curve=std::any_of(jointDefinitions.begin(),jointDefinitions.end(),[](const QJsonValue& v){return v.toObject().value("jointType").toString()=="CurveOnCurve";});
             QString actualSolver=solver->currentData().toString(),actualIntegrator=integration->currentData().toString();
@@ -477,7 +498,7 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
         auto* joint = b.group("nativeSensorJoint", QStringLiteral("目标运动副")); b.add(joint, "targetJointId");
         auto* drive = b.group("nativeSensorDrive", QStringLiteral("目标驱动")); b.add(drive, "targetDriveId");
         auto* distance = b.group("nativeSensorDistance", QStringLiteral("两点距离")); b.add(distance, QStringList{"pointA", "pointB"});
-        auto* angle = b.group("nativeSensorAngle", QStringLiteral("相对角度与参考轴")); b.add(angle, QStringList{"bodyAId", "bodyBId", "axisBodyId", "axisDirection"});
+        auto* angle = b.group("nativeSensorAngle", QStringLiteral("相对角度与参考轴")); b.add(angle, QStringList{"bodyAId", "bodyBId", "axisBodyId", "axisDirection", "axisDirectionB"});
         auto* coordinates = b.group("nativeSensorCoordinates", QStringLiteral("分量与坐标系"));
         b.add(coordinates, QStringList{"componentMode", "coordSystem", "referenceBodyId"});
         auto* issue = message(outer, "nativeTypedIssue");
@@ -491,7 +512,7 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             const bool typeChanged = currentType != *lastType;
             if (!variable->currentData().toString().isEmpty()) cachedVariable->insert(*lastType, variable->currentData().toString());
             QString selected = typeChanged ? cachedVariable->value(currentType) : cachedVariable->value(*lastType);
-            if (currentType == "Angle") selected = QStringLiteral("Angle");
+            if (currentType == "Angle" && selected!="SwingAngle") selected = QStringLiteral("Angle");
             QJsonObject context = original; context.insert("targetDriveId", panel->findChild<QComboBox*>("native_targetDriveId")->currentData().toInt());
             const auto options = sensorVariablesFor(currentType, context, document);
             if (selected.isEmpty() && !options.isEmpty()) selected = options.first();
@@ -502,7 +523,7 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             *lastType = currentType;
             cachedVariable->insert(currentType, selected);
             const bool bodyType = currentType.startsWith("Body");
-            const bool scalar = currentType == "Distance" || currentType == "Angle" || selected.startsWith("Imposed")
+            const bool scalar = selected=="SwingAngle" || selected=="FrictionForceZ" || selected=="FrictionTorqueZ" || selected=="RadialLoad" || currentType == "Distance" || currentType == "Angle" || selected.startsWith("Imposed")
                 || selected == "Coordinate" || selected == "Rate" || selected == "CoordinateAcceleration";
             body->parentWidget()->setVisible(bodyType); joint->parentWidget()->setVisible(currentType == "JointReaction");
             drive->parentWidget()->setVisible(currentType == "DriveActuation"); distance->parentWidget()->setVisible(currentType == "Distance");

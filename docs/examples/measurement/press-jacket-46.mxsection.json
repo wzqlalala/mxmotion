@@ -1,0 +1,23 @@
+{
+    "format": "MxMotion.CableSection",
+    "schemaVersion": 1,
+    "section": {
+        "axialRigidityEA": 5654.8667764616275,
+        "bendingRigidityEIy": 5654.8667764616275,
+        "bendingRigidityEIz": 5654.8667764616275,
+        "inspectionDiameter": 4.6,
+        "massPerLength": 0.01884955592153876,
+        "sectionMode": "DirectRigidity",
+        "torsionRigidityGJ": 4283.989982167899,
+        "visualDiameter": 4.0
+    },
+    "units": {
+        "axialRigidityEA": "N",
+        "bendingRigidityEIy": "N·mm²",
+        "bendingRigidityEIz": "N·mm²",
+        "inspectionDiameter": "mm",
+        "massPerLength": "kg/m",
+        "torsionRigidityGJ": "N·mm²",
+        "visualDiameter": "mm"
+    }
+}

@@ -283,6 +283,12 @@ namespace MxUi
                 bar->setValue(0);
             }
             vLay->addWidget(bar);
+            if (opts.createDetailWidget) {
+                if (auto* detail=opts.createDetailWidget(body)) {
+                    vLay->addWidget(detail);
+                    rawDlg->setFixedSize(554,rawDlg->height()+detail->sizeHint().height()+vLay->spacing());
+                }
+            }
 
             if (opts.cancellable)
             {

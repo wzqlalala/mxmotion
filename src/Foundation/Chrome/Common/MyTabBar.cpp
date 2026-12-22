@@ -195,7 +195,7 @@ namespace MechMainWindow
         {
             const int direction = event->key() == Qt::Key_Home ? 1 : -1;
             int index = direction > 0 ? 0 : count() - 1;
-            while (index >= 0 && index < count() && !isTabEnabled(index))
+            while (index >= 0 && index < count() && (!isTabEnabled(index) || !isTabVisible(index)))
                 index += direction;
             if (index >= 0 && index < count())
                 setCurrentIndex(index);

@@ -1,0 +1,784 @@
+{
+  "entityIdWatermarks": {
+    "bodies": 2,
+    "scalarForces": 4
+  },
+  "formatVersion": 1,
+  "motionData": {
+    "bodies": [
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 0,
+        "inertia": [
+          12000,
+          12000,
+          12000,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": true,
+        "mass": 2,
+        "name": "机架 A"
+      },
+      {
+        "centerOfMass": {
+          "x": 100,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 1,
+        "inertia": [
+          12000,
+          12000,
+          12000,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 2,
+        "name": "测量端 B"
+      }
+    ],
+    "controlInputs": [
+      {
+        "enabled": true,
+        "expression": "0.001[m]+0.02[m/s]*t",
+        "id": 1,
+        "inputType": "Expression",
+        "name": "目标行程",
+        "outputUnit": "m",
+        "timeEnd": 0.06,
+        "timeStart": 0
+      }
+    ],
+    "controllers": [
+      {
+        "controllerType": "PID",
+        "enabled": true,
+        "feedbackSensorId": 13,
+        "feedbackSign": 1,
+        "feedbackSource": "Sensor",
+        "feedbackType": "Position",
+        "id": 1,
+        "kd": 0,
+        "ki": 0,
+        "kp": 0.2,
+        "name": "行程控制",
+        "outputLimit": 10,
+        "targetDriveId": 0,
+        "targetInputId": 1
+      }
+    ],
+    "drives": [
+      {
+        "controlMode": "Force",
+        "enabled": true,
+        "expression": "0",
+        "id": 0,
+        "motionType": "Translation",
+        "name": "直线力驱动",
+        "targetJointId": 0,
+        "targetType": "Joint"
+      }
+    ],
+    "joints": [
+      {
+        "actionBodyId": 1,
+        "axis": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "id": 0,
+        "jointType": "Translational",
+        "name": "锁销导轨",
+        "origin": {
+          "x": 100,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "scalarForces": [],
+    "scenarios": [
+      {
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "endTime": 0.1,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "id": 0,
+        "name": "闭环行程跟踪",
+        "presetMode": "AUTO",
+        "stepSize": 0.002,
+        "linearizedSubsteps": 4,
+        "usePreset": true
+      }
+    ],
+    "sensors": [
+      {
+        "enabled": true,
+        "id": 12,
+        "name": "AB 长度",
+        "pointA": {
+          "bodyId": 0,
+          "localPos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "pointB": {
+          "bodyId": 1,
+          "localPos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "sensorType": "Distance",
+        "variable": "Distance"
+      },
+      {
+        "enabled": true,
+        "expression": "S12-100[mm]",
+        "id": 13,
+        "name": "实际伸长量",
+        "outputUnit": "mm",
+        "sensorType": "Expression",
+        "variable": "Expression"
+      }
+    ]
+  },
+  "geometryExchange": {
+    "stepFile": "pid-measurement.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "安装螺栓 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": -35.85,
+          "y": -32.85,
+          "z": -28.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "安装螺栓 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": -35.85,
+          "y": 35.85,
+          "z": -28.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "安装螺栓 3",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": 185.85,
+          "y": -32.85,
+          "z": -28.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 4,
+        "occurrence": "4",
+        "name": "安装螺栓 4",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": 185.85,
+          "y": 35.85,
+          "z": -28.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 5,
+        "occurrence": "5",
+        "name": "台架安装板",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 170740.483184,
+        "centroidMm": {
+          "x": 75.0,
+          "y": 1.5,
+          "z": -34.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 6,
+        "occurrence": "6",
+        "name": "测量轨道 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 8280.0,
+        "centroidMm": {
+          "x": 90.0,
+          "y": -16.0,
+          "z": -25.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 7,
+        "occurrence": "7",
+        "name": "测量轨道 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 8280.0,
+        "centroidMm": {
+          "x": 90.0,
+          "y": 16.0,
+          "z": -25.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 8,
+        "occurrence": "8",
+        "name": "直线滑座 B",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 20736.0,
+        "centroidMm": {
+          "x": 100.0,
+          "y": 0.0,
+          "z": -14.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 9,
+        "occurrence": "9",
+        "name": "基准销座 A",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 16544.0,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -19.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 10,
+        "occurrence": "10",
+        "name": "基准销",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 4222.300526,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -0.0,
+          "z": 2.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 11,
+        "occurrence": "11",
+        "name": "位移测头",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 5969.026042,
+        "centroidMm": {
+          "x": 100.0,
+          "y": -0.0,
+          "z": 1.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 12,
+        "occurrence": "12",
+        "name": "测头压盖",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 603.185789,
+        "centroidMm": {
+          "x": 100.0,
+          "y": 0.0,
+          "z": 12.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 13,
+        "occurrence": "13",
+        "name": "测量杆",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 3309.667861,
+        "centroidMm": {
+          "x": 49.0,
+          "y": -0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 14,
+        "occurrence": "14",
+        "name": "驱动杆",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 2984.513021,
+        "centroidMm": {
+          "x": 128.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 15,
+        "occurrence": "15",
+        "name": "驱动支架",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 19840.0,
+        "centroidMm": {
+          "x": 161.0,
+          "y": 0.0,
+          "z": -20.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 16,
+        "occurrence": "16",
+        "name": "驱动缸",
+        "color": [
+          53,
+          142,
+          139
+        ],
+        "volumeMm3": 22619.467106,
+        "centroidMm": {
+          "x": 157.0,
+          "y": 0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 17,
+        "occurrence": "17",
+        "name": "驱动端法兰",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 2902.831612,
+        "centroidMm": {
+          "x": 132.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          9,
+          10,
+          15,
+          16,
+          17
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          8,
+          11,
+          12,
+          13,
+          14
+        ]
+      }
+    ]
+  }
+}

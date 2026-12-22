@@ -35,6 +35,13 @@ namespace MxTests
                 outReason = QStringLiteral("frames is empty");
                 return false;
             }
+            // 分段结果允许回放，不表示旧工程已到达本次回归指定的终时。
+            if (!res.complete()) {
+                outReason=QString("仅保留 %1 帧，截止 %2 s，%3。%4")
+                    .arg(res.frames.size()).arg(res.frames.back().seconds,0,'g',12)
+                    .arg(MotionOcc::terminationText(res.termination),res.diagnostics.value(res.diagnostics.size()-1));
+                return false;
+            }
             const auto& lastF = res.frames.back();
             if (!std::isfinite(lastF.seconds))
             {
@@ -347,7 +354,13 @@ namespace MxTests
                 bool xyOk = true;
                 if (finOk && tf.startsWith(QStringLiteral("02_")) && wb->plotDockWidget())
                     xyOk = (wb->plotDockWidget()->xAxisChannelIndex() >= 0);
-                const bool ok = impOk && (leaves >= 1) && finOk && xyOk;
+                // 可选写出正式结果归档，供力、功率及版本一致性独立复算。仅在测试输出目录内保存。
+                bool saved=true;
+                if (finOk && qEnvironmentVariableIntValue("MX_LEGACY_ARCHIVES")==1) {
+                    const auto file=outDir.filePath(tf.left(tf.size()-QStringLiteral(".motion.json").size())+QStringLiteral(".mxmres"));
+                    saved=!QFileInfo::exists(file) && wb->exportMotionResultArchive(file,wb->activeScenarioId(),&err);
+                }
+                const bool ok = impOk && (leaves >= 1) && finOk && xyOk && saved;
                 recordCase(QStringLiteral("json_templates"), tf, ok,
                            QStringLiteral("leaves=%1, frames=%2, xyPlot=%3%4")
                                .arg(leaves).arg(finOk ? wb->lastSolvedResult()->frames.size() : 0).arg(xyOk)

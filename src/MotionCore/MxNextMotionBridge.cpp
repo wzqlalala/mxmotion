@@ -1,14 +1,24 @@
+#include "MotionCore/MxNativeParameterBinding.h"
 #include "MotionCore/MxNextMotionBridge.h"
+#include "MotionCore/MxMeasurementSurface.h"
+#include "MotionCore/MxMotionCadLinks.h"
+#include "Engine/NativeFlexInterfaces.h"
+#include "Engine/NativeCableTargets.h"
+#include "Engine/NativeCableEdge.h"
+#include "Engine/NativeCableRoutingSnapshot.h"
+#include "Engine/NativeDriveRestraints.h"
 #include "FemMesh.h"
 #include "motion/core/Matrix.h"
 #include "motion/utils/Parsermnf.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_UniformAbscissa.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
@@ -190,67 +200,6 @@ namespace MxMotionCore
                 }
             }
             return false;
-        }
-
-        void applyEnabledOneDimOverridesToDocument(MotionOcc::NativeMotionDocument& doc)
-        {
-            QJsonObject md = doc.root.value(QStringLiteral("motionData")).toObject();
-            const QJsonArray imports = md.value(QStringLiteral("electroImports")).toArray();
-            if (imports.isEmpty())
-                return;
-            bool anyModified = false;
-            for (const auto& ev : imports)
-            {
-                const QJsonObject eo = ev.toObject();
-                if (!eo.value(QStringLiteral("enabled")).toBool(true) ||
-                    !eo.value(QStringLiteral("autoSyncToSolver")).toBool(true))
-                {
-                    continue;
-                }
-                const QJsonObject pkg = eo.value(QStringLiteral("oneDimPackage")).toObject();
-                const QJsonObject overrides = pkg.value(QStringLiteral("parameterOverrides")).toObject();
-                const QJsonArray params = pkg.value(QStringLiteral("parameters")).isArray()
-                    ? pkg.value(QStringLiteral("parameters")).toArray()
-                    : eo.value(QStringLiteral("parameters")).toArray();
-                for (const auto& pv : params)
-                {
-                    const QJsonObject po = pv.toObject();
-                    const QString binding = po.value(QStringLiteral("targetBinding")).toString().trimmed();
-                    if (binding.isEmpty())
-                        continue;
-                    const QStringList parts = binding.split(QLatin1Char(':'));
-                    if (parts.size() != 3)
-                        continue;
-                    bool okId = false;
-                    const int targetId = parts[1].toInt(&okId);
-                    if (!okId || targetId < 0 || parts[0].isEmpty() || parts[2].isEmpty())
-                        continue;
-                    const QString pName = po.value(QStringLiteral("name")).toString().trimmed();
-                    double val = po.contains(QStringLiteral("defaultValue"))
-                        ? po.value(QStringLiteral("defaultValue")).toDouble(0.0)
-                        : po.value(QStringLiteral("value")).toDouble(0.0);
-                    if (!pName.isEmpty() && overrides.contains(pName))
-                        val = overrides.value(pName).toDouble(val);
-                    if (!std::isfinite(val))
-                        continue;
-
-                    QJsonArray colArr = md.value(parts[0]).toArray();
-                    for (int ci = 0; ci < colArr.size(); ++ci)
-                    {
-                        QJsonObject ent = colArr[ci].toObject();
-                        if (ent.value(QStringLiteral("id")).toInt(-1) == targetId)
-                        {
-                            ent[parts[2]] = val;
-                            colArr[ci] = ent;
-                            md[parts[0]] = colArr;
-                            anyModified = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (anyModified)
-                doc.root[QStringLiteral("motionData")] = md;
         }
 
         // 计算一组装配叶子节点的联合精确质量、质心 (mm) 与相对合质心的惯量张量 (kg·mm²)
@@ -1262,6 +1211,51 @@ namespace MxMotionCore
         }
     }
 
+    std::vector<MotionOcc::CablePartSnapshot> MxNextMotionBridge::cableRoutingParts(
+        const MxGeo::MxAssemblyDocument* assembly, const MotionOcc::NativeMotionDocument& doc,
+        const std::vector<int>& requested, QString& error)
+    {
+        if (!assembly) {
+            error = QStringLiteral("尚未载入装配几何。");
+            return {};
+        }
+        return MotionOcc::CableRoutingDetail::collect(doc, requested, error, [&](auto add) {
+            for (const auto& node : assembly->nodes()) {
+                if (node.isSubAssembly || !node.nodeId) continue;
+                if (node.nodeId > static_cast<uint32_t>((std::numeric_limits<int>::max)()))
+                    throw QStringLiteral("装配零件编号超出支持范围。");
+                add(static_cast<int>(node.nodeId),node.name);
+            }
+        }, [&](int id, MotionOcc::CableRoutingDetail::Surface& surface) {
+            const auto* node = assembly->node(static_cast<uint32_t>(id));
+            const auto* proto = node ? assembly->prototype(node->protoId) : nullptr;
+            if (!proto || proto->triIndices.size()%3) throw QStringLiteral("零件三角面数据不完整。");
+            // 实例初始安装矩阵只应用一次，不带爆炸位移和动画偏移。
+            const auto& world = node->worldTransform;
+            const auto& points = proto->triVertices;
+            std::vector<int> indices(points.size(),-1);
+            const auto vertex = [&](uint32_t key) {
+                if (key >= points.size()) throw QStringLiteral("三角面顶点缺失。");
+                int& index = indices[key];
+                if (index < 0) {
+                    const auto& p = points[key];
+                    const auto axis = [&](int row) {
+                        return double(world(row,0))*p.px + double(world(row,1))*p.py
+                             + double(world(row,2))*p.pz + world(row,3);
+                    };
+                    index = surface.point(axis(0),axis(1),axis(2));
+                }
+                return index;
+            };
+            const auto& ids = proto->triIndices;
+            for (std::size_t i = 0; i < ids.size(); i += 3) {
+                const int a = vertex(ids[i]);
+                const int b = vertex(ids[i+1]);
+                surface.triangle(a,b,vertex(ids[i+2]));
+            }
+        });
+    }
+
     void MxNextMotionBridge::ensureInitializedDocument(MotionOcc::NativeMotionDocument& doc)
     {
         if (!doc.root.contains(QStringLiteral("formatVersion")))
@@ -1332,9 +1326,14 @@ namespace MxMotionCore
 
     int MxNextMotionBridge::allocateEntityId(const MotionOcc::NativeMotionDocument& doc, const QString& collection)
     {
-        int maxId = -1;
-        for (const auto& v : doc.collection(collection))
-            maxId = std::max(maxId, v.toObject().value(QStringLiteral("id")).toInt(-1));
+        static const QStringList loads{"vectorForces","scalarForces","scalarTorques","threePointForces","threePointTorques"};
+        const auto marks=doc.root.value("entityIdWatermarks").toObject();
+        const auto kinds=loads.contains(collection)?loads:QStringList{collection};
+        int maxId=-1;
+        for(const QString& kind:kinds) {
+            maxId=std::max(maxId,marks.value(kind).toInt(-1));
+            for(const auto& v:doc.collection(kind)) maxId=std::max(maxId,v.toObject().value("id").toInt(-1));
+        }
         return maxId + 1;
     }
 
@@ -1384,6 +1383,9 @@ namespace MxMotionCore
         }
         if (removed)
         {
+            auto ids=doc.root.value("entityIdWatermarks").toObject();
+            ids[collection]=std::max(id,ids.value(collection).toInt(-1));
+            doc.root["entityIdWatermarks"]=ids;
             setCollection(doc, collection, next);
             if (collection == QLatin1String("bodies"))
                 doc.bodyPartBindings.remove(id);
@@ -1935,6 +1937,200 @@ namespace MxMotionCore
         return seed;
     }
 
+    MxNextMotionBridge::SmartPulleyPickSeed MxNextMotionBridge::resolvePickToPulleySeed(
+        const MxGeo::MxAssemblyDocument& assembly,
+        const MotionOcc::NativeMotionDocument& doc,
+        const MxGeo::SmartPickHit& hit)
+    {
+        SmartPulleyPickSeed seed;
+        if (!hit.isValid())
+            return seed;
+
+        seed.nodeId = hit.instanceNodeId;
+        for (auto it = doc.bodyPartBindings.cbegin(); it != doc.bodyPartBindings.cend(); ++it)
+        {
+            if (it.value().contains(static_cast<int>(hit.instanceNodeId)))
+            {
+                seed.bodyId = it.key();
+                break;
+            }
+        }
+
+        if (!hit.hasAnalyticInference)
+            return seed;
+
+        const auto kind = hit.worldFeature.kind;
+        QVector3D axis = hit.worldFeature.axis.lengthSquared() > 1.0e-8f
+            ? hit.worldFeature.axis.normalized()
+            : QVector3D(0.0f, 0.0f, 1.0f);
+
+        if (kind == MxGeo::AnalyticFeatureMeta::FeatureKind::Cylinder
+            || kind == MxGeo::AnalyticFeatureMeta::FeatureKind::CircleEdge)
+        {
+            seed.valid = (hit.worldFeature.radius > 0.1f);
+            seed.centerMm = hit.snappedWorldCenter;
+            seed.axisDir = axis;
+            seed.radiusMm = std::max(0.5, static_cast<double>(hit.worldFeature.radius));
+            seed.featureKind = (kind == MxGeo::AnalyticFeatureMeta::FeatureKind::CircleEdge)
+                ? QStringLiteral("CircleEdge")
+                : QStringLiteral("Cylinder");
+        }
+        else if (kind == MxGeo::AnalyticFeatureMeta::FeatureKind::Torus)
+        {
+            double effectiveRadius = static_cast<double>(hit.worldFeature.radius);
+            const auto* nd = assembly.node(hit.instanceNodeId);
+            const auto* pr = nd ? assembly.prototype(nd->protoId) : nullptr;
+            if (pr && hit.topoKind == MxGeo::TopoKind::Face
+                && hit.subShapeIndex >= 1
+                && hit.subShapeIndex <= static_cast<uint32_t>(pr->faceMap.Extent()))
+            {
+                try
+                {
+                    const TopoDS_Face face = TopoDS::Face(pr->faceMap(static_cast<int>(hit.subShapeIndex)));
+                    BRepAdaptor_Surface surf(face, true);
+                    if (surf.GetType() == GeomAbs_Torus)
+                    {
+                        const gp_Torus tor = surf.Torus();
+                        const double majorR = tor.MajorRadius();
+                        const double minorR = tor.MinorRadius();
+                        const QVector3D rel = hit.worldHitPoint - hit.worldFeature.origin;
+                        const double hitRadial = (rel - axis * QVector3D::dotProduct(rel, axis)).length();
+                        effectiveRadius = (hitRadial < majorR && majorR > minorR + 0.5)
+                            ? (majorR - minorR)
+                            : majorR;
+                    }
+                }
+                catch (...) {}
+            }
+            seed.valid = (effectiveRadius > 0.1);
+            seed.centerMm = hit.worldFeature.origin;
+            seed.axisDir = axis;
+            seed.radiusMm = std::max(0.5, effectiveRadius);
+            seed.featureKind = QStringLiteral("Torus");
+        }
+        else if (kind == MxGeo::AnalyticFeatureMeta::FeatureKind::Cone)
+        {
+            const QVector3D rel = hit.worldHitPoint - hit.worldFeature.origin;
+            const float axialProj = QVector3D::dotProduct(rel, axis);
+            const QVector3D projCenter = hit.worldFeature.origin + axis * axialProj;
+            const double radialDist = static_cast<double>((hit.worldHitPoint - projCenter).length());
+            seed.valid = (radialDist > 0.1);
+            seed.centerMm = projCenter;
+            seed.axisDir = axis;
+            seed.radiusMm = std::max(0.5, radialDist);
+            seed.featureKind = QStringLiteral("Cone");
+        }
+
+        if (seed.valid)
+        {
+            seed.summary = QStringLiteral("已识别解析滑轮[%1] · 体ID=%2 · 中心(%3,%4,%5) · R=%6 mm")
+                .arg(seed.featureKind)
+                .arg(seed.bodyId)
+                .arg(seed.centerMm.x(), 0, 'f', 1)
+                .arg(seed.centerMm.y(), 0, 'f', 1)
+                .arg(seed.centerMm.z(), 0, 'f', 1)
+                .arg(seed.radiusMm, 0, 'f', 2);
+        }
+        return seed;
+    }
+
+    bool MxNextMotionBridge::extractCableWaypointsFromPickedEdge(
+        const MxGeo::MxAssemblyDocument& assembly,
+        const MotionOcc::NativeMotionDocument& doc,
+        const MxGeo::SmartPickHit& hit,
+        int sampleCount,
+        std::vector<QVector3D>& outPointsWorldMm,
+        int* outBodyId,
+        QString* outSummary,
+        std::vector<std::array<double,3>>* preciseWorldMm)
+    {
+        outPointsWorldMm.clear();
+        if (preciseWorldMm) preciseWorldMm->clear();
+        if (outBodyId) *outBodyId = -1;
+        if (!hit.isValid() || hit.topoKind != MxGeo::TopoKind::Edge)
+        {
+            if (outSummary) *outSummary = QStringLiteral("请先在三维视口中拾取有效的实体几何边线。");
+            return false;
+        }
+
+        int resolvedBodyId = -1;
+        for (auto it = doc.bodyPartBindings.cbegin(); it != doc.bodyPartBindings.cend(); ++it)
+        {
+            if (it.value().contains(static_cast<int>(hit.instanceNodeId)))
+            {
+                resolvedBodyId = it.key();
+                break;
+            }
+        }
+        if (outBodyId) *outBodyId = resolvedBodyId;
+
+        const auto* nd = assembly.node(hit.instanceNodeId);
+        const auto* pr = nd ? assembly.prototype(nd->protoId) : nullptr;
+        if (!nd || !pr || hit.subShapeIndex < 1 || hit.subShapeIndex > static_cast<uint32_t>(pr->edgeMap.Extent()))
+        {
+            if (outSummary) *outSummary = QStringLiteral("所选几何边线索引超出部件原型边界范围。");
+            return false;
+        }
+
+        const TopoDS_Edge edge = TopoDS::Edge(pr->edgeMap(static_cast<int>(hit.subShapeIndex)));
+        if (BRep_Tool::Degenerated(edge))
+        {
+            if (outSummary) *outSummary = QStringLiteral("所选边线为退化边，无法提取有效线缆路径。");
+            return false;
+        }
+
+        try
+        {
+            BRepAdaptor_Curve crv(edge);
+            const double f = crv.FirstParameter();
+            const double l = crv.LastParameter();
+            if (!std::isfinite(f) || !std::isfinite(l) || std::abs(l - f) <= 1.0e-12)
+            {
+                if (outSummary) *outSummary = QStringLiteral("所选几何边参数域无效。");
+                return false;
+            }
+            const double totalLen = GCPnts_AbscissaPoint::Length(crv, f, l);
+            if (!std::isfinite(totalLen) || totalLen <= 0.1)
+            {
+                if (outSummary) *outSummary = QStringLiteral("请选择长度大于 0.1 mm 的开口边。");
+                return false;
+            }
+
+            using namespace MotionOcc::CableEdge;
+            const int count = std::clamp(sampleCount,minSamples,maxSamples);
+            GCPnts_UniformAbscissa ua(crv,count,f,l);
+            if (!ua.IsDone() || ua.NbPoints()!=count) {
+                if (outSummary) *outSummary=QStringLiteral("边线无法按弧长取点，请重新选择。");
+                return false;
+            }
+            // 仅取安装位姿，不带爆炸显示。坐标在写回和重验前保持双精度。
+            const QMatrix4x4 W=assembly.effectiveWorldMatrix(hit.instanceNodeId,0.0f);
+            MotionOcc::CableEdge::Path points;
+            points.reserve(count);
+            for (int i=1;i<=count;++i) {
+                const auto p=crv.Value(i==1?f:i==count?l:ua.Parameter(i));
+                MotionOcc::CableEdge::Point xyz;
+                for (int k=0;k<3;++k) xyz[k]=W(k,0)*p.X()+W(k,1)*p.Y()+W(k,2)*p.Z()+W(k,3);
+                points.push_back(xyz);
+            }
+            const auto issue=MotionOcc::CableEdge::validate(points,count);
+            if (!issue.isEmpty()) {
+                if (outSummary) *outSummary=issue;
+                return false;
+            }
+            for (const auto& xyz:points)
+                outPointsWorldMm.emplace_back(float(xyz[0]),float(xyz[1]),float(xyz[2]));
+            if (preciseWorldMm) *preciseWorldMm=points;
+            if (outSummary) *outSummary=QStringLiteral("沿边线等弧长取 %1 点，边长 %2 mm").arg(count).arg(totalLen,0,'g',8);
+            return outPointsWorldMm.size() >= 2;
+        }
+        catch (...)
+        {
+            if (outSummary) *outSummary = QStringLiteral("提取 CAD 边线离散采样点时发生拓扑异常。");
+            return false;
+        }
+    }
+
     bool MxNextMotionBridge::prepareMotionInput(
         const MxGeo::MxAssemblyDocument& assembly,
         std::unordered_map<uint32_t, MxMesh::PartMeshData>& inOutProtoMeshes,
@@ -1968,7 +2164,8 @@ namespace MxMotionCore
             }
 
             MotionOcc::NativeMotionDocument workingDoc = doc;
-            applyEnabledOneDimOverridesToDocument(workingDoc);
+            if(!MotionOcc::applyParameterImports(workingDoc,doc.collection("electroImports"),outError)) return false;
+            if(!MotionOcc::prepareActiveConstraints(workingDoc,outError)) return false;
 
             const QJsonObject scObj = workingDoc.entity(QStringLiteral("scenarios"), targetScenarioId);
             if (scObj.isEmpty())
@@ -2107,7 +2304,26 @@ namespace MxMotionCore
                 next.bodies.push_back(pb);
             }
 
+            QMap<int,QVector3D> centers;
+            for (const auto& entry:bodyCenters) {
+                const auto& c=entry.second;
+                centers.insert(entry.first,QVector3D(float(c[0]),float(c[1]),float(c[2])));
+            }
+            const auto linkErrors=refreshMotionCadLinks(assembly,workingDoc,true,&centers);
+            if (!linkErrors.isEmpty()) {
+                outError=linkErrors.join(QLatin1Char('\n'));
+                return false;
+            }
+            next.document=workingDoc;
+
             // 2. 为接触对与高阶曲线/曲面副按需提取享元三角网格与 OCCT 弧长曲率采样
+            MotionOcc::captureCableParts(*geometry,workingDoc,bodyCenters,
+                [&assembly](int part,const MotionOcc::Vector3d& center) {
+                    return buildWeldedMeshFromAssemblyNodes(assembly,QVector<int>{part},center);
+                },[&assembly](int part) {
+                    const auto* node=assembly.node(static_cast<uint32_t>(part));
+                    return node?node->name:QString();
+                });
             auto ensureContactBodyMesh = [&](int bodyId, const ContactFacetOptions& opts) -> const MotionOcc::NativeTriangleMesh& {
                 auto it = geometry->bodyMeshes.find(bodyId);
                 if (it != geometry->bodyMeshes.end())
@@ -2150,6 +2366,17 @@ namespace MxMotionCore
                     bOpts.distanceToleranceMm = cObj.value(QStringLiteral("baseDistanceTolerance")).toDouble(0.0);
                     bOpts.angleToleranceDeg = cObj.value(QStringLiteral("angleTolerance")).toDouble(0.0);
                     ensureContactBodyMesh(bId, bOpts);
+                }
+            }
+
+            // 线缆可单独接触三维表面，无需为目标体另外创建刚体接触对。
+            for (const auto& v : workingDoc.collection("flexibleCables")) {
+                const auto cable = v.toObject();
+                if (!cable.value("enabled").toBool(true) || !cable.value("contactEnabled").toBool(false)) continue;
+                for (const auto& entry : bodyCenters) {
+                    const int id = entry.first;
+                    if (workingDoc.bodyPartBindings.value(id).isEmpty() || !MotionOcc::cableUsesContactBody(cable, id)) continue;
+                    ensureContactBodyMesh(id, ContactFacetOptions{});
                 }
             }
 
@@ -2362,22 +2589,19 @@ namespace MxMotionCore
                 const QString meshFileRef = fObj.value(QStringLiteral("meshFile")).toString().trimmed();
                 const bool generatedOnTheFlyCadMesh = meshFileRef.isEmpty() && embeddedMesh.isEmpty();
 
-                // 预先收集连接在该柔性运动体上的运动副作用点（空间去重），供现场网格短边坍缩保护与 Voronoi 接口绑定共用
+                const auto plan=MotionOcc::planFlexInterfaces(workingDoc,fObj);
+                if (!plan.error.isEmpty()) {
+                    outError=QStringLiteral("柔性体「%1」%2").arg(fObj["name"].toString(),plan.error);
+                    return false;
+                }
+                geometry->diagnostics.append(plan.diagnostics);
                 std::vector<MotionOcc::Vector3d> jointPts;
-                for (const auto& jv : workingDoc.collection(QStringLiteral("joints")))
-                {
-                    const QJsonObject jObj = jv.toObject();
-                    if (!jObj.value(QStringLiteral("enabled")).toBool(true))
-                        continue;
-                    if (jObj.value(QStringLiteral("actionBodyId")).toInt(-1) == flex.bodyId ||
-                        jObj.value(QStringLiteral("baseBodyId")).toInt(-1) == flex.bodyId)
-                    {
-                        const auto p = readVec3(jObj.value(QStringLiteral("origin")));
-                        const bool dup = std::any_of(jointPts.begin(), jointPts.end(), [&](const MotionOcc::Vector3d& c) {
-                            return std::hypot(c[0] - p[0], std::hypot(c[1] - p[1], c[2] - p[2])) < 1.0e-4;
-                        });
-                        if (!dup)
-                            jointPts.push_back(p);
+                if (!plan.ports.isEmpty()) {
+                    for (const auto& c:plan.centers) jointPts.push_back({c.x(),c.y(),c.z()});
+                } else {
+                    for (const auto& j : plan.attachments) {
+                        if (j.suggestedGroup<=int(jointPts.size())) continue;
+                        jointPts.push_back({j.point.x(),j.point.y(),j.point.z()});
                     }
                 }
 
@@ -3053,6 +3277,19 @@ namespace MxMotionCore
                     }
                 }
 
+                const bool explicitPatches=!fObj.value("attachGroups").toArray().isEmpty();
+                for (const auto& group:fObj.value("attachGroups").toArray()) {
+                    if (!group.isArray() || group.toArray().isEmpty()) {
+                        outError=QString("自动柔性体「%1」接口节点应逐组填写，不能使用空组或混合节点表。")
+                            .arg(fObj.value("name").toString());
+                        return false;
+                    }
+                }
+                if (explicitPatches && fObj.value("interfaceMode")=="Independent") {
+                    outError=MotionOcc::validateInterfaceNodes(fObj.value("attachGroups").toArray(),flex.nodes);
+                    if (!outError.isEmpty()) return false;
+                }
+
                 // 优先读取 JSON 显式 attachGroups
                 for (const auto& entry : fObj.value(QStringLiteral("attachGroups")).toArray())
                 {
@@ -3192,7 +3429,7 @@ namespace MxMotionCore
 
                 // 四面体【三维面共享连通域】全覆盖防悬浮/防单边铰接保护（每个面连通四面体块至少锁定一整个非共面正体积四面体的 4 个顶点，彻底杜绝零频刚体模态）
                 const int numTetsFinal = static_cast<int>(flex.tetrahedra.size() / 4);
-                if (nFlexNodes >= 4 && numTetsFinal >= 1 && !flex.attachGroups.empty())
+                if (!explicitPatches && nFlexNodes >= 4 && numTetsFinal >= 1 && !flex.attachGroups.empty())
                 {
                     std::vector<int> tetUf(static_cast<std::size_t>(numTetsFinal));
                     for (int ti = 0; ti < numTetsFinal; ++ti)
@@ -3355,61 +3592,19 @@ namespace MxMotionCore
                 {
                     flex.independentInterfaces = true;
                     std::map<int, QJsonObject> bodyJoints;
-                    for (const auto& jv : doc.collection(QStringLiteral("joints")))
-                    {
-                        const QJsonObject jObj = jv.toObject();
-                        const bool isAct  = jObj.value(QStringLiteral("actionBodyId")).toInt(-1) == flex.bodyId;
-                        const bool isBase = jObj.value(QStringLiteral("baseBodyId")).toInt(-1) == flex.bodyId;
-                        if (!isAct && !isBase)
-                            continue;
-                        bodyJoints.emplace(jObj.value(QStringLiteral("id")).toInt(-1), jObj);
-                    }
-
+                    for (const auto& joint:plan.attachments)
+                        bodyJoints.emplace(joint.joint,workingDoc.entity("joints",joint.joint));
                     std::vector<MotionOcc::Vector3d> centers;
-                    std::map<int, int> jointPort;
-                    const QJsonArray explicitGroups = fObj.value(QStringLiteral("interfaceJointGroups")).toArray();
-                    if (!explicitGroups.isEmpty())
+                    if (!plan.ports.isEmpty())
                     {
-                        for (const auto& gv : explicitGroups)
-                        {
-                            const QJsonArray gArr = gv.toArray();
-                            if (gArr.isEmpty())
-                            {
-                                outError = QStringLiteral("interfaceJointGroups 每组需要至少一个有效运动副 ID。");
-                                return false;
-                            }
-                            std::vector<int> group;
-                            MotionOcc::Vector3d center{0.0, 0.0, 0.0};
-                            for (const auto& item : gArr)
-                            {
-                                const int jid = item.toInt(-1);
-                                if (jid < 0 || !bodyJoints.count(jid) || jointPort.count(jid))
-                                {
-                                    outError = QStringLiteral("独立接口副分组包含无效或重复的运动副 ID=%1。").arg(jid);
-                                    return false;
-                                }
-                                jointPort[jid] = static_cast<int>(centers.size());
-                                group.push_back(jid);
-                                const auto p = readVec3(bodyJoints.at(jid).value(QStringLiteral("origin")));
-                                center[0] += p[0];
-                                center[1] += p[1];
-                                center[2] += p[2];
-                            }
-                            for (double& c : center)
-                                c /= static_cast<double>(group.size());
-                            centers.push_back(center);
-                            flex.interfaceJointGroups.push_back(std::move(group));
-                        }
-                        if (jointPort.size() != bodyJoints.size())
-                        {
-                            outError = QStringLiteral("interfaceJointGroups 必须覆盖目标运动体的全部运动副端点。");
+                        if (flex.attachGroups.size()!=size_t(plan.ports.size())) {
+                            outError=QStringLiteral("实际节点组数与已确认的运动副分组不一致。请检查网格、影响半径和节点组。");
                             return false;
                         }
-                        if (flex.attachGroups.empty())
-                        {
-                            flex.attachPositions.clear();
-                            for (const auto& p : centers)
-                                flex.attachPositions.insert(flex.attachPositions.end(), {p[0], p[1], p[2]});
+                        for (const auto& group:plan.ports) {
+                            std::vector<int> ids;
+                            for (const auto& v:group.toArray()) ids.push_back(v.toInt());
+                            flex.interfaceJointGroups.push_back(std::move(ids));
                         }
                     }
                     else if (!flex.attachGroups.empty())
@@ -3468,6 +3663,26 @@ namespace MxMotionCore
             }
 
             next.geometry = geometry;
+            // 将几何积分得到的质心留在本次求解快照中，标记点变量和求解标记使用同一初始位置。
+            if(!next.document.collection("markers").isEmpty()) {
+                auto data=next.document.root.value("motionData").toObject();
+                auto bodies=data.value("bodies").toArray();
+                for(int i=0;i<bodies.size();++i) {
+                    auto item=bodies.at(i).toObject();
+                    auto found=bodyCenters.find(item.value("id").toInt(-1));
+                    if(found==bodyCenters.end()) continue;
+                    const auto& c=found->second;
+                    item["centerOfMass"]=QJsonObject{{"x",c[0]},{"y",c[1]},{"z",c[2]}};
+                    bodies[i]=item;
+                }
+                data["bodies"]=bodies;next.document.root["motionData"]=data;
+            }
+            if (!prepareMeasurementSurfaces(assembly, next.document, bodyCenters, outError)) return false;
+            for(const auto& value:next.document.collection("vectorForces")) {
+                const auto row=value.toObject();
+                if(row.contains("pressureFace") && row.value("enabled").toBool(true))
+                    geometry->preparedPressures.emplace(row.value("id").toInt(),row);
+            }
             outInput = std::move(next);
             return true;
         }

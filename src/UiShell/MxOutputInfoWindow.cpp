@@ -38,6 +38,7 @@
 #include <QTextStream>
 #include <QTime>
 #include <QToolButton>
+#include <QMenu>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -680,6 +681,32 @@ namespace MxUi
         m_btnClearNormal->setObjectName(QStringLiteral("mxOutClearNormalBtn"));
         m_btnClearNormal->setToolTip(QStringLiteral("清空结构化信息表中累积的常态信息记录"));
 
+        // 当信息区变窄时，将完整选项移入菜单，避免只剩勾选框或半截文字。
+        auto* filterMenu = new QToolButton(m_rightPane);
+        filterMenu->setObjectName("mxOutputFilters");
+        filterMenu->setText("信息筛选");
+        filterMenu->setToolTip("选择要显示的信息类型");
+        filterMenu->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        filterMenu->setPopupMode(QToolButton::InstantPopup);
+        auto* menu = new QMenu(filterMenu);
+        filterMenu->setMenu(menu);
+        for (auto* check : {m_chkError,m_chkWarning,m_chkNormalInfo,m_chkDynamicInfo}) {
+            auto* option = menu->addAction(check->text());
+            option->setCheckable(true);
+            option->setChecked(check->isChecked());
+            option->setToolTip(check->toolTip());
+            connect(option,&QAction::toggled,check,&QCheckBox::setChecked);
+            connect(check,&QCheckBox::toggled,option,&QAction::setChecked);
+        }
+        menu->addSeparator();
+        auto* clear = menu->addAction(m_btnClearNormal->text(),m_btnClearNormal,&QPushButton::click);
+        connect(menu,&QMenu::aboutToShow,this,[this,clear] {
+            clear->setVisible(m_btnClearNormal->isHidden());
+            clear->setEnabled(m_btnClearNormal->isEnabled());
+        });
+        filterMenu->hide();
+        m_rightPane->installEventFilter(this);
+        filterBarLay->addWidget(filterMenu);
         filterBarLay->addWidget(m_chkError);
         filterBarLay->addWidget(m_chkWarning);
         filterBarLay->addWidget(m_chkNormalInfo);
@@ -840,6 +867,18 @@ namespace MxUi
 
     bool MxOutputInfoWindow::eventFilter(QObject* watched, QEvent* event)
     {
+        if (watched==m_rightPane && event && (event->type()==QEvent::Resize || event->type()==QEvent::Show ||
+                                             event->type()==QEvent::LayoutRequest)) {
+            if (auto* menu=m_rightPane->findChild<QToolButton*>("mxOutputFilters")) {
+                int needed = m_btnClearNormal->sizeHint().width() + 62;
+                for(auto* c:{m_chkError,m_chkWarning,m_chkNormalInfo,m_chkDynamicInfo}) needed+=c->sizeHint().width();
+                const bool compact = m_rightPane->width()<needed;
+                menu->setVisible(compact);
+                for(auto* c:{m_chkError,m_chkWarning,m_chkNormalInfo,m_chkDynamicInfo}) c->setVisible(!compact);
+                m_btnClearNormal->setVisible(!compact || m_rightPane->width()>=
+                    menu->width()+m_btnClearNormal->sizeHint().width()+28);
+            }
+        }
         if (watched == m_commandEdit && event && event->type() == QEvent::KeyPress)
         {
             auto* ke = static_cast<QKeyEvent*>(event);
@@ -957,15 +996,12 @@ namespace MxUi
         cursor.movePosition(QTextCursor::End);
         m_textEdit->setTextCursor(cursor);
 
-        const bool isDark = (UiPalette::theme() == UiPalette::Theme::Dark);
-        QColor textColor = UiPalette::text();
-        if (level == WarningMessage)
-            textColor = isDark ? QColor(96, 165, 250) : QColor(29, 78, 216);
-        else if (level == ErrorMessage)
-            textColor = UiPalette::error();
-        else if (level == PythonCommandMessage)
-            textColor = UiPalette::primary();
-        m_textEdit->setTextColor(textColor);
+        // 普通信息继承当前前景色。把颜色写死在富文本中会导致切换主题后旧记录不可读。
+        QTextCharFormat format;
+        if (level == WarningMessage) format.setForeground(UiPalette::warning());
+        else if (level == ErrorMessage) format.setForeground(UiPalette::error());
+        else if (level == PythonCommandMessage) format.setForeground(UiPalette::primary());
+        m_textEdit->setCurrentCharFormat(format);
 
         const QString ts = QTime::currentTime().toString(QStringLiteral("hh:mm:ss"));
         QString formatted;
@@ -1426,6 +1462,18 @@ namespace MxUi
         const int rad    = UiMetrics::zoneRadius();
         const bool isDark = (UiPalette::theme() == UiPalette::Theme::Dark);
         const QString altRowHex = isDark ? QStringLiteral("#202938") : QStringLiteral("#ECF5FF");
+        if (auto* filters=findChild<QToolButton*>("mxOutputFilters")) {
+            filters->setFixedHeight(ctrlH);
+            QFont filterFont(fontFam);
+            filterFont.setPixelSize(bodyPx);
+            filters->setFixedWidth(QFontMetrics(filterFont).horizontalAdvance(filters->text())+42);
+            filters->setStyleSheet(QStringLiteral(
+                "QToolButton#mxOutputFilters { font-family:'%1'; font-size:%2px; color:%3; background:%4;"
+                " border:1px solid %5; border-radius:%6px; padding:0 9px; }"
+                "QToolButton#mxOutputFilters:hover { background:%7; border-color:%8; }")
+                .arg(fontFam).arg(bodyPx).arg(UiPalette::textHex(),UiPalette::surfaceHex(),UiPalette::borderHex())
+                .arg(rad).arg(UiPalette::hoverHex(),UiPalette::primaryHex()));
+        }
 
         setStyleSheet(QStringLiteral(
             "QWidget#OutputDock { background-color:%1; color:%2; }")

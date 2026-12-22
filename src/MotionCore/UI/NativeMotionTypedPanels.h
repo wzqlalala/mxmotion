@@ -31,6 +31,8 @@ QStringList nativeSensorVariables(const QString& type);
 QString nativeSensorQuantityUnit(const QJsonObject& sensor, const NativeMotionDocument& document);
 QString nativeTypedRecordIssue(const QJsonObject& row, const QString& collection,
                                const NativeMotionDocument& document);
+QString nativeControllerFeedbackUnit(const QJsonObject& row, const NativeMotionDocument& doc);
+QString nativeControllerOutputUnit(const QJsonObject& row, const NativeMotionDocument& doc);
 QString nativeDriveCommandUnit(const QJsonObject& drive);
 
 // Keep nested forms at their actual wrapped height in the original narrow dock.

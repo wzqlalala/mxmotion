@@ -3,13 +3,23 @@
 # Windows primary backend: Direct3D 11 (hardware + WARP fallback)
 # ==============================================================================
 
-set(MX_BGFX_SDK_DIR "${CMAKE_SOURCE_DIR}/.local/bgfx_sdk" CACHE PATH "Path to cloned bx/bimg/bgfx repositories")
+set(_MX_DEFAULT_BGFX_DIR "${CMAKE_SOURCE_DIR}/.local/sdk/bgfx_sdk")
+if(DEFINED ENV{MX_BGFX_SDK_DIR} AND EXISTS "$ENV{MX_BGFX_SDK_DIR}/bx/src/amalgamated.cpp")
+    set(_MX_DEFAULT_BGFX_DIR "$ENV{MX_BGFX_SDK_DIR}")
+elseif(NOT EXISTS "${_MX_DEFAULT_BGFX_DIR}/bx/src/amalgamated.cpp")
+    if(EXISTS "${CMAKE_SOURCE_DIR}/.local/bgfx_sdk/bx/src/amalgamated.cpp")
+        set(_MX_DEFAULT_BGFX_DIR "${CMAKE_SOURCE_DIR}/.local/bgfx_sdk")
+    elseif(EXISTS "${CMAKE_SOURCE_DIR}/third_party/bgfx_sdk/bx/src/amalgamated.cpp")
+        set(_MX_DEFAULT_BGFX_DIR "${CMAKE_SOURCE_DIR}/third_party/bgfx_sdk")
+    endif()
+endif()
+set(MX_BGFX_SDK_DIR "${_MX_DEFAULT_BGFX_DIR}" CACHE PATH "Path to bx/bimg/bgfx sources")
 set(BX_DIR   "${MX_BGFX_SDK_DIR}/bx")
 set(BIMG_DIR "${MX_BGFX_SDK_DIR}/bimg")
 set(BGFX_DIR "${MX_BGFX_SDK_DIR}/bgfx")
 
 if(NOT EXISTS "${BX_DIR}/src/amalgamated.cpp" OR NOT EXISTS "${BGFX_DIR}/src/amalgamated.cpp")
-    message(FATAL_ERROR "Missing bx/bimg/bgfx sources under ${MX_BGFX_SDK_DIR}")
+    message(FATAL_ERROR "Missing bx/bimg/bgfx sources under ${MX_BGFX_SDK_DIR}. Run build.cmd or powershell -File tools/setup_sdk.ps1 -FetchBgfx")
 endif()
 
 if(WIN32)

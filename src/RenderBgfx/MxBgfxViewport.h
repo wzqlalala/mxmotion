@@ -8,8 +8,12 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QPoint>
+#include <QPointer>
 #include <QString>
+#include <QTimer>
 #include <QWidget>
+
+#include <functional>
 
 class QFrame;
 class QLabel;
@@ -49,9 +53,16 @@ namespace MxRender
                 m_lastPickPos = QPoint(-9999, -9999);
                 if (m_selection)
                     m_selection->hoveredHit = MxGeo::SmartPickHit{};
+                m_middleClickTimer.stop();
+                emit pickFilterChanged();
             }
         }
         PickFilterMode pickFilterMode() const { return m_pickFilter; }
+        void setMiddleClickConfirmTarget(const std::function<QWidget*()>& target)
+        {
+            m_middleClickTimer.stop();
+            m_confirmTarget = target;
+        }
 
         // 三维视口键鼠交互模板与旋转中心管理（默认迈曦风格 + 模型旋转中心）
         void setNavigationPreset(ViewportNavigationPreset preset);
@@ -115,12 +126,15 @@ namespace MxRender
 
         // 触发指定屏幕坐标（逻辑像素）智能拾取或深度穿透轮换
         MxGeo::SmartPickHit performSmartPickAt(const QPoint& logicalPos, bool cycleNextDepthLayer = false);
+        using AssemblyDragPreview = std::function<QString(uint32_t,const QMatrix4x4&)>;
+        void setAssemblyDragPreview(AssemblyDragPreview fn) { m_assemblyDragPreview=std::move(fn); }
 
         int swapChainRebuildCount() const { return m_swapChainRebuildCount; }
         int depthLayerCountAtCursor() const { return static_cast<int>(m_depthLayersCache.size()); }
         int currentDepthLayerIndex() const { return m_depthLayerCursor; }
 
     signals:
+        void pickFilterChanged();
         void hoverHitChanged(const MxGeo::SmartPickHit& hit, int depthLayerIdx, int totalDepthLayers);
         void selectionChanged();
         void panelPickHitTriggered(const MxGeo::SmartPickHit& hit);
@@ -219,6 +233,7 @@ namespace MxRender
             ZoomDrag,
             BoxSelect,
             GizmoDrag,
+            GizmoAttach,
             FeatureArrowDrag,
             SketchPointDrag,
             SketchCircleRimDrag,
@@ -250,13 +265,27 @@ namespace MxRender
 
         QPoint m_pressPos;
         QPoint m_lastMousePos;
+        Qt::MouseButton m_pressedButton = Qt::NoButton;
         bool m_dragMoved = false;
+        // 先等系统双击间隔结束，再向按下时的面板确认或采用当时命中的模型点。
+        QTimer m_middleClickTimer;
+        std::function<QWidget*()> m_confirmTarget;
+        QPointer<QWidget> m_pressedPanel;
+        ViewportNavigationPreset m_pressedPreset = ViewportNavigationPreset::MxSimStyle;
+        uint64_t m_pressedRevision = 0;
+        QVector3D m_pendingPivot;
+        bool m_middleGesture=false;
+        bool m_middleUsedChord=false;
+        Qt::MouseButton m_chordButton=Qt::NoButton;
+        void resetMiddleGesture();
 
         QPoint m_lastPickPos{-9999, -9999};
         QPoint m_lastZoomCursorPos{-9999, -9999};
         QVector3D m_zoomAnchorWorldPt{0.0f, 0.0f, 0.0f};
         bool m_hasZoomAnchorWorldPt = false;
         std::vector<MxGeo::SmartPickHit> m_depthLayersCache;
+        AssemblyDragPreview m_assemblyDragPreview;
+        MxGeo::AssemblyPositionSnapshot m_dragStartPositions;
         int m_depthLayerCursor = 0;
         QTimer m_wheelHoverDebounceTimer;
         bool m_wheelZoomCooling = false;

@@ -116,6 +116,18 @@ namespace MxUi
             if (nBodies > 0)   tags << QStringLiteral("运动体 %1").arg(nBodies);
             if (nJoints > 0)   tags << QStringLiteral("约束副 %1").arg(nJoints);
             if (nFlex > 0)     tags << QStringLiteral("柔性体 %1").arg(nFlex);
+            const int cables=md.value("flexibleCables").toArray().size();
+            const auto ropes=md.value("pulleyCables").toArray();
+            const int tensions=ropes.size()+md.value("tensionCables").toArray().size();
+            int winches=0;
+            for (const auto& item:ropes) {
+                const auto line=item.toObject();
+                if (line.value("winchPayoutEnabled").toBool(true) && !line.value("winchPayout").toArray().isEmpty())
+                    ++winches;
+            }
+            if (cables>0) tags << QStringLiteral("柔性线缆 %1").arg(cables);
+            if (tensions>0) tags << QStringLiteral("拉索 %1").arg(tensions);
+            if (winches>0) tags << QStringLiteral("卷筒收放 %1").arg(winches);
             if (nContacts > 0) tags << QStringLiteral("接触 %1").arg(nContacts);
             if (nElectro > 0)  tags << QStringLiteral("机电液 %1").arg(nElectro);
             else if (nSprForce > 0) tags << QStringLiteral("力元 %1").arg(nSprForce);
@@ -133,6 +145,7 @@ namespace MxUi
             int bestRank = 999;
             QString formatLabel;
             QString readmeRaw;
+            bool hasCaseNote=false;
             QStringList assets;
 
             for (const QFileInfo& fi : files)
@@ -140,11 +153,13 @@ namespace MxUi
                 const QString fnLow = fi.fileName().toLower();
                 if (fnLow.endsWith(QStringLiteral(".md")) || fnLow.endsWith(QStringLiteral(".txt")))
                 {
-                    if (readmeRaw.isEmpty())
+                    if (readmeRaw.isEmpty() || fi.fileName()==QStringLiteral("案例说明.md"))
                     {
                         QFile rf(fi.absoluteFilePath());
-                        if (rf.open(QIODevice::ReadOnly))
+                        if (rf.open(QIODevice::ReadOnly)) {
                             readmeRaw = QString::fromUtf8(rf.readAll());
+                            hasCaseNote=fi.fileName()==QStringLiteral("案例说明.md");
+                        }
                     }
                     continue;
                 }
@@ -191,7 +206,8 @@ namespace MxUi
             const QString cleanDesc = cleanMarkdownToPlain(readmeRaw, &mdHeading);
             const QString folderDisplay = stripLeadingIndexPrefix(folderDir.dirName());
 
-            outEntry.title = folderDisplay.isEmpty() ? mdHeading : folderDisplay;
+            // 已有工程仍可沿原路径打开。案例说明的标题可以随模型更新。
+            outEntry.title = (folderDisplay.isEmpty() || (hasCaseNote && !mdHeading.isEmpty())) ? mdHeading : folderDisplay;
             if (outEntry.title.isEmpty())
                 outEntry.title = QFileInfo(primaryPath).completeBaseName();
             outEntry.category = categoryLabel.isEmpty() ? QStringLiteral("通用工程案例") : categoryLabel;
@@ -305,14 +321,75 @@ namespace MxUi
             QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
     }
 
-    QDialog* createCaseLibraryDialog(MxMainWindow* hostWindow)
+    QString motionExerciseDir()
+    {
+        const QDir here(QCoreApplication::applicationDirPath());
+        for(const auto& rel:QStringList{"../docs/examples/measurement","docs/examples/measurement","../../docs/examples/measurement"}) {
+            const QDir dir(here.absoluteFilePath(rel));
+            if(dir.exists("练习目录.json")) return dir.canonicalPath();
+        }
+        return {};
+    }
+
+    QVector<CaseLibraryEntry> motionExercises()
+    {
+        const auto folder=motionExerciseDir();
+        if(folder.isEmpty()) return {};
+        const QDir dir(folder);
+        QFile index(dir.filePath("练习目录.json"));
+        if(!index.open(QIODevice::ReadOnly) || index.size()>512*1024) return {};
+        QVector<CaseLibraryEntry> entries;
+        for(const auto& record:QJsonDocument::fromJson(index.readAll()).array()) {
+            const auto item=record.toObject();
+            const auto file=item.value("model").toString();
+            if(file!=QFileInfo(file).fileName() || file.contains(':') ||
+               (!file.endsWith(".motion.json") && !file.endsWith(".zip"))) continue;
+            CaseLibraryEntry entry;
+            entry.primaryFilePath=dir.filePath(file);
+            entry.caseFolderPath=folder;
+            entry.category=item.value("group").toString();
+            entry.title=item.value("title").toString();
+            entry.exerciseSteps=item.value("steps").toString();
+            entry.exerciseExpected=item.value("expected").toString();
+            entry.exercisePage=item.value("page").toString();
+            const auto direction=item.value("viewDirection").toArray();
+            if (direction.size()==3 && direction[0].isDouble() && direction[1].isDouble() && direction[2].isDouble()) {
+                const QVector3D v(float(direction[0].toDouble()),float(direction[1].toDouble()),float(direction[2].toDouble()));
+                if (qIsFinite(v.lengthSquared()) && v.lengthSquared()>1.e-12f) {
+                    const auto normalized=v.normalized();
+                    if (normalized.x()*normalized.x()+normalized.y()*normalized.y()>1.e-12f)
+                        entry.exerciseViewDirection=normalized;
+                }
+            }
+            entry.formatLabel=file.endsWith(".zip")?"装配与运动工程":"运动数据";
+            entry.featureSummary=item.value("feature").toString();
+            entry.descriptionText="操作步骤\n"+item.value("steps").toString()+
+                "\n\n核对结果\n"+item.value("expected").toString()+"\n\n操作手册  "+item.value("manual").toString();
+            QStringList missing;
+            for(const auto& v:item.value("files").toArray()) {
+                const auto reference=v.toString();
+                if(reference.isEmpty() || reference!=QFileInfo(reference).fileName() || reference.contains(':')) continue;
+                entry.assetFileNames<<reference;
+                if(!QFileInfo(dir.filePath(reference)).isFile()) missing<<reference;
+            }
+            if(!missing.isEmpty()) entry.descriptionText+="\n\n缺少参考文件  "+missing.join("、")+"。请完整解压试用包。";
+            if(!QFileInfo::exists(entry.primaryFilePath)) {
+                entry.featureSummary="缺少工程文件";
+                entry.descriptionText="未找到 "+file+"。请完整解压试用包后重试。";
+            }
+            entries.append(entry);
+        }
+        return entries;
+    }
+
+    QDialog* createCaseLibraryDialog(MxMainWindow* hostWindow,bool exercises)
     {
         auto* dlg = new MechMainWindow::mFramelessDialog(hostWindow);
-        dlg->setObjectName(QStringLiteral("mxCaseLibraryDialog"));
-        dlg->setWindowTitle(QStringLiteral("内置工程案例库"));
+        dlg->setObjectName(exercises?"mxMotionExercises":"mxCaseLibraryDialog");
+        dlg->setWindowTitle(exercises?"试用练习":"内置工程案例库");
         if (hostWindow)
             dlg->setWindowIcon(hostWindow->windowIcon());
-        dlg->resize(920, 560);
+        dlg->resize(exercises?978:920, exercises?602:560);
 
         const int g = UiMetrics::baseG();
         const int h = UiMetrics::controlHeight();
@@ -417,7 +494,14 @@ namespace MxUi
         table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
         table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
         table->setColumnWidth(0, 210);
-        table->setColumnWidth(1, 148);
+        table->setColumnWidth(1, exercises?92:148);
+        if(exercises) {
+            table->setColumnWidth(0,180);
+            table->setHorizontalHeaderLabels({"练习","专项","核对内容"});
+            edSearch->setPlaceholderText("搜索练习、文件名或测量量");
+            btnOpenRoot->setText("打开练习目录");
+            btnOpenRoot->setToolTip("查找随包工程、参考曲线和结构模型");
+        }
         table->setStyleSheet(QStringLiteral(
             "QTableWidget { border:1px solid %1; border-radius:0px; background:%2; color:%3; gridline-color:%1; font-size:%4px; }"
             "QHeaderView::section { background:%5; color:%3; border:none; border-right:1px solid %1; border-bottom:1px solid %1; padding:0 6px; font-size:%4px; }")
@@ -436,6 +520,7 @@ namespace MxUi
 
         auto* lblDetailTitle = new QLabel(QStringLiteral("选择左侧案例查看说明"), detailPane);
         lblDetailTitle->setObjectName(QStringLiteral("mxCaseDetailTitleLbl"));
+        lblDetailTitle->setTextFormat(Qt::PlainText);
         lblDetailTitle->setWordWrap(true);
         lblDetailTitle->setStyleSheet(QStringLiteral("font-size:%1px; font-weight:600; color:%2; border:none;")
             .arg(bodyFont + 2)
@@ -510,6 +595,15 @@ namespace MxUi
 
         bottomLay->addWidget(lblCountSummary, 0);
         bottomLay->addStretch(1);
+        if(exercises) {
+            btnLoadCase->setText("打开练习");
+            btnLoadCase->setToolTip("在当前工作台打开所选练习，确认后切换模型");
+            btnClose->setToolTip("关闭试用练习窗口");
+            auto* manual=makeDialogBtn("操作手册","mxExerciseHelp",92,"打开随包操作手册",content);
+            QObject::connect(manual,&QPushButton::clicked,dlg,[hostWindow] {if(hostWindow) hostWindow->openHelpManualPdf();});
+            bottomLay->addWidget(manual,0);
+            btnLocateCase->hide();
+        }
         bottomLay->addWidget(btnLoadCase, 0);
         bottomLay->addWidget(btnClose, 0);
         rootLay->addLayout(bottomLay);
@@ -538,7 +632,8 @@ namespace MxUi
                     !e.category.contains(kw, Qt::CaseInsensitive) &&
                     !e.featureSummary.contains(kw, Qt::CaseInsensitive) &&
                     !e.descriptionText.contains(kw, Qt::CaseInsensitive) &&
-                    !e.primaryFilePath.contains(kw, Qt::CaseInsensitive))
+                    !e.assetFileNames.join(" ").contains(kw, Qt::CaseInsensitive) &&
+                    !(exercises?QFileInfo(e.primaryFilePath).fileName():e.primaryFilePath).contains(kw, Qt::CaseInsensitive))
                 {
                     continue;
                 }
@@ -562,6 +657,8 @@ namespace MxUi
                 .arg(table->rowCount())
                 .arg(st->allEntries.size()));
 
+            if(exercises) lblCountSummary->setText(QString("%1 / %2 项练习    打开将切换模型，请先保存当前工作。")
+                .arg(table->rowCount()).arg(st->allEntries.size()));
             const bool hasRows = table->rowCount() > 0;
             btnLoadCase->setEnabled(hasRows);
             btnLocateCase->setEnabled(hasRows);
@@ -571,16 +668,18 @@ namespace MxUi
             }
             else
             {
-                lblDetailTitle->setText(QStringLiteral("未匹配到符合筛选条件的案例"));
+                lblDetailTitle->setText(exercises?"未找到匹配的练习":"未匹配到符合筛选条件的案例");
                 lblDetailMeta->clear();
                 txtDetailDesc->setPlainText(QStringLiteral("可清空上方检索词，或点击右上角打开案例库文件夹放入新的工程案例。"));
+                if(exercises) txtDetailDesc->setPlainText(st->allEntries.isEmpty()?
+                    "请核对 docs/examples/measurement 中的练习目录和工程是否完整。":"请清除筛选条件后重试。");
                 edCaseDir->clear();
             }
         };
 
         auto rescanDiskCatalog = [=] {
             const QString prevCat = cmbCat->currentText();
-            st->allEntries = scanCaseLibraryEntries();
+            st->allEntries = exercises?motionExercises():scanCaseLibraryEntries();
 
             QStringList cats;
             for (const auto& e : st->allEntries)
@@ -614,14 +713,26 @@ namespace MxUi
                      e.formatLabel,
                      QFileInfo(e.primaryFilePath).fileName(),
                      e.assetFileNames.join(QStringLiteral("、"))));
+            if(exercises) {
+                lblDetailMeta->setText("工程  "+QFileInfo(e.primaryFilePath).fileName()+
+                    (e.assetFileNames.isEmpty()?QString():"\n参考文件  "+e.assetFileNames.join("、")));
+                btnLoadCase->setEnabled(QFileInfo::exists(e.primaryFilePath));
+            }
             txtDetailDesc->setPlainText(e.descriptionText);
-            edCaseDir->setText(QDir::toNativeSeparators(e.caseFolderPath));
+            if(exercises) {
+                edCaseDir->setText(QDir::toNativeSeparators("docs/examples/measurement"));
+                edCaseDir->setToolTip(QDir::toNativeSeparators(e.caseFolderPath));
+            } else edCaseDir->setText(QDir::toNativeSeparators(e.caseFolderPath));
         });
 
         QObject::connect(cmbCat, qOverload<int>(&QComboBox::currentIndexChanged), dlg, [=](int) { applyFilterToTable(); });
         QObject::connect(edSearch, &QLineEdit::textChanged, dlg, [=](const QString&) { applyFilterToTable(); });
         QObject::connect(btnRefresh, &QPushButton::clicked, dlg, rescanDiskCatalog);
-        QObject::connect(btnOpenRoot, &QPushButton::clicked, dlg, [=] { openCaseLibraryFolderInExplorer(hostWindow); });
+        QObject::connect(btnOpenRoot,&QPushButton::clicked,dlg,[=] {
+            if(!exercises) openCaseLibraryFolderInExplorer(hostWindow);
+            else if(!motionExerciseDir().isEmpty() && !qApp->property("mxmotion_silent_ui").toBool())
+                QDesktopServices::openUrl(QUrl::fromLocalFile(motionExerciseDir()));
+        });
 
         QObject::connect(btnLocateCase, &QPushButton::clicked, dlg, [=] {
             const int r = table->currentRow();
@@ -645,6 +756,12 @@ namespace MxUi
             if (idx < 0 || idx >= st->allEntries.size())
                 return;
             const CaseLibraryEntry chosen = st->allEntries[idx];
+            if(exercises && !qApp->property("mxmotion_silent_ui").toBool()) {
+                const auto answer=MechMainWindow::mFramelessMessageBox::question(dlg,"打开练习",
+                    "打开练习会切换当前模型。请先保存需要保留的工程和结果。继续打开「"+chosen.title+"」吗？",
+                    QMessageBox::Ok|QMessageBox::Cancel,QMessageBox::Cancel);
+                if(answer!=QMessageBox::Yes && answer!=QMessageBox::Ok) return;
+            }
             if (hostWindow->openProjectOrCadFile(chosen.primaryFilePath))
             {
                 hostWindow->appendLog(QStringLiteral("案例库：已加载内置案例 %1 — %2")

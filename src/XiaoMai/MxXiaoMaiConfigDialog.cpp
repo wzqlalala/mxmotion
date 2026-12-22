@@ -1,7 +1,9 @@
 #include "XiaoMai/MxXiaoMaiConfigDialog.h"
 
 #include "ThemeManager.h"
+#include "XiaoMaiPanelUi.h"
 #include "UiMetrics.h"
+#include <QScrollArea>
 #include "UiPalette.h"
 #include "mFramelessMessageBox.h"
 #include "mUiMenu.h"
@@ -23,6 +25,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -34,6 +37,79 @@ using namespace MxFunctions;
 
 namespace MxXiaoMai
 {
+    namespace {
+    // 长标识可在悬停时分行查看。模型服务返回的字符只能作为文本显示。
+    QString identifierTip(const QString& value)
+    {
+        if (value.isEmpty()) return {};
+        QStringList lines;
+        for (int begin = 0; begin < value.size();) {
+            int end = qMin(begin + 48, value.size());
+            if (end < value.size() && value.at(end).isLowSurrogate()) --end;
+            lines.append(value.mid(begin, end - begin).toHtmlEscaped());
+            begin = end;
+        }
+        return QStringLiteral("<qt>") + lines.join(QStringLiteral("<br>")) + QStringLiteral("</qt>");
+    }
+
+    // 让列表按视口宽度排版，避免长标识把行撑到下拉框外，露出开头和版本后缀。
+    class ModelIdDelegate final : public QStyledItemDelegate
+    {
+    public:
+        using QStyledItemDelegate::QStyledItemDelegate;
+        QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override
+        {
+            return {1, MxFunctions::UiMetrics::controlHeight()};
+        }
+    };
+
+    void watchIdentifier(QLineEdit* edit, QComboBox* box = nullptr)
+    {
+        QObject::connect(edit, &QLineEdit::textChanged, edit, [edit, box](const QString& text) {
+            const auto tip = identifierTip(text);
+            edit->setToolTip(tip);
+            if (box) box->setToolTip(tip);
+        });
+        QObject::connect(edit, &QLineEdit::editingFinished, edit, [edit] {
+            if (!edit->hasFocus()) edit->home(false);
+        });
+        if (box) {
+            box->setItemDelegate(new ModelIdDelegate(box));
+            QObject::connect(box, qOverload<int>(&QComboBox::activated), edit, [edit] { edit->home(false); });
+        }
+    }
+
+    void loadModelList(QComboBox* box, const QStringList& models)
+    {
+        box->clear();
+        box->addItems(models);
+        for (int i = 0; i < models.size(); ++i)
+            box->setItemData(i, identifierTip(models.at(i)), Qt::ToolTipRole);
+        box->lineEdit()->home(false);
+    }
+
+    // 刷新候选项时保留手输的标识，即使服务没有返回它。异步响应不打断正在编辑的选区。
+    void refreshModels(QComboBox* box, const QStringList& models)
+    {
+        auto* edit = box->lineEdit();
+        const auto text = edit->text();
+        const bool editing = edit->hasFocus();
+        const int cursor = edit->cursorPosition();
+        const int start = edit->selectionStart();
+        const int length = edit->selectedText().size();
+        loadModelList(box, models);
+        if (!text.isEmpty() || editing) {
+            const int match = models.indexOf(text);
+            box->setCurrentIndex(match);
+            if (match < 0) box->setEditText(text);
+        }
+        if (editing && length)
+            edit->setSelection(cursor == start ? start + length : start, cursor == start ? -length : length);
+        else
+            edit->setCursorPosition(editing ? cursor : 0);
+    }
+    }
+
     MxXiaoMaiConfigDialog::MxXiaoMaiConfigDialog(const QVector<ToolCatalogEntry>& toolCatalog,
                                                  QWidget* parent,
                                                  const QString& mcpStatusText)
@@ -41,15 +117,17 @@ namespace MxXiaoMai
         , m_aliveFlag(std::make_shared<std::atomic<bool>>(true))
         , m_registry(LlmConfigStore::loadRegistry())
     {
-        setWindowTitle(QStringLiteral("小迈工程智能体 · 多模型配置档管理与全栈工具集"));
+        setWindowTitle(QStringLiteral("小迈助手设置"));
         setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
-        resize(940, 672);
-        setMinimumSize(820, 580);
+        const int g = UiMetrics::rowGap();
+        const int inset = UiMetrics::windowInset();
+        resize(840, 650);
+        setMinimumSize(680, 400);
         setProperty(MechMainWindow::ThemeManager::kSelfStyledProp, true);
 
         auto* root = new QVBoxLayout(this);
-        root->setContentsMargins(14, 12, 14, 12);
-        root->setSpacing(10);
+        root->setContentsMargins(inset, inset, inset, inset);
+        root->setSpacing(g);
 
         // 双页签主体（无顶部宣传说明横幅）
         auto* tabs = new QTabWidget(this);
@@ -57,44 +135,44 @@ namespace MxXiaoMai
         // Tab 1: 左主从配置档列表 + 右参数详情
         auto* tabApi = new QWidget(tabs);
         auto* splitLay = new QHBoxLayout(tabApi);
-        splitLay->setContentsMargins(10, 10, 10, 10);
-        splitLay->setSpacing(12);
+        splitLay->setContentsMargins(inset, inset, inset, inset);
+        splitLay->setSpacing(2 * UiMetrics::columnGap());
 
         // --- 左侧配置档列表栏 ---
         auto* leftPane = new QFrame(tabApi);
         leftPane->setObjectName(QStringLiteral("mxXmProfileMasterPane"));
-        leftPane->setFixedWidth(246);
+        leftPane->setFixedWidth(qMax(180, 11 * UiMetrics::bodyFontSize()));
         auto* leftLay = new QVBoxLayout(leftPane);
-        leftLay->setContentsMargins(8, 8, 8, 8);
-        leftLay->setSpacing(6);
+        leftLay->setContentsMargins(0, 0, 0, 0);
+        leftLay->setSpacing(g);
 
         auto* leftHdr = new QHBoxLayout();
-        auto* leftTitle = new QLabel(QStringLiteral("已保存配置档"), leftPane);
+        auto* leftTitle = new QLabel(QStringLiteral("配置列表"), leftPane);
         leftTitle->setStyleSheet(QStringLiteral("font-weight:600;"));
         m_profileCountLbl = new QLabel(QStringLiteral("0 项"), leftPane);
         m_profileCountLbl->setObjectName(QStringLiteral("mxXmCfgMuted"));
         leftHdr->addWidget(leftTitle);
-        leftHdr->addStretch(1);
         leftHdr->addWidget(m_profileCountLbl);
+        leftHdr->addStretch(1);
         leftLay->addLayout(leftHdr);
 
         m_profileList = new QListWidget(leftPane);
         m_profileList->setObjectName(QStringLiteral("mxXmProfileList"));
         m_profileList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        m_profileList->setToolTip(QStringLiteral("单击查看或编辑该配置档，双击或点击下方 设为当前 立即切换为小迈当前激活模型"));
+        m_profileList->setTextElideMode(Qt::ElideRight);
+        m_profileList->setToolTip(QStringLiteral("单击编辑，双击设为当前配置，保存后生效"));
         leftLay->addWidget(m_profileList, 1);
 
         auto makeSmallActionBtn = [&](const QString& text, const QString& tip, const QString& objName = QStringLiteral("mxXmSecondaryBtn")) {
             auto* b = new QPushButton(text, leftPane);
             b->setObjectName(objName);
-            b->setFixedHeight(UiMetrics::controlHeight());
             b->setCursor(Qt::PointingHandCursor);
             b->setToolTip(tip);
             return b;
         };
 
         auto* leftBtnRow1 = new QHBoxLayout();
-        leftBtnRow1->setSpacing(4);
+        leftBtnRow1->setSpacing(g);
         m_btnAddProfile = makeSmallActionBtn(QStringLiteral("新建配置"), QStringLiteral("从预设服务商模板新建一套模型接口配置档"));
         m_btnDupProfile = makeSmallActionBtn(QStringLiteral("复制"),     QStringLiteral("复制当前选中的模型配置档"));
         leftBtnRow1->addWidget(m_btnAddProfile, 1);
@@ -102,8 +180,8 @@ namespace MxXiaoMai
         leftLay->addLayout(leftBtnRow1);
 
         auto* leftBtnRow2 = new QHBoxLayout();
-        leftBtnRow2->setSpacing(4);
-        m_btnActivateProfile = makeSmallActionBtn(QStringLiteral("设为当前"), QStringLiteral("将所选配置档设为小迈当前激活使用的模型"), QStringLiteral("mxXmPrimaryBtn"));
+        leftBtnRow2->setSpacing(g);
+        m_btnActivateProfile = makeSmallActionBtn(QStringLiteral("设为当前"), QStringLiteral("设为当前配置，保存后生效"), QStringLiteral("mxXmPrimaryBtn"));
         m_btnDelProfile      = makeSmallActionBtn(QStringLiteral("删除"),     QStringLiteral("删除当前选中的自定义配置档"));
         leftBtnRow2->addWidget(m_btnActivateProfile, 1);
         leftBtnRow2->addWidget(m_btnDelProfile, 1);
@@ -112,176 +190,186 @@ namespace MxXiaoMai
         splitLay->addWidget(leftPane, 0);
 
         // --- 右侧参数详情编辑区 ---
-        auto* rightHost = new QWidget(tabApi);
+        auto* fields = new QScrollArea(tabApi);
+        fields->setWidgetResizable(true);
+        fields->setFrameShape(QFrame::NoFrame);
+        auto* rightHost = new QWidget(fields);
         auto* apiV = new QVBoxLayout(rightHost);
         apiV->setContentsMargins(0, 0, 0, 0);
-        apiV->setSpacing(8);
+        apiV->setSpacing(g);
 
         auto* topPresetRow = new QHBoxLayout();
-        topPresetRow->setSpacing(6);
+        topPresetRow->setSpacing(g);
         m_presetCombo = new QComboBox(rightHost);
-        m_presetCombo->setFixedHeight(UiMetrics::controlHeight());
         m_presetCombo->setToolTip(QStringLiteral("选择常见服务商预设模板"));
         for (const auto& pr : LlmConfigStore::providerPresets())
             m_presetCombo->addItem(pr.title, pr.presetKind);
-        auto* btnApplyPreset = new QPushButton(QStringLiteral("套用预设默认值"), rightHost);
+        auto* btnApplyPreset = new QPushButton(QStringLiteral("应用预设"), rightHost);
         btnApplyPreset->setObjectName(QStringLiteral("mxXmSecondaryBtn"));
-        btnApplyPreset->setFixedHeight(UiMetrics::controlHeight());
         btnApplyPreset->setCursor(Qt::PointingHandCursor);
         btnApplyPreset->setToolTip(QStringLiteral("按所选服务商类型自动填入标准接口地址与推荐模型名称"));
-        auto* btnResetPrompt = new QPushButton(QStringLiteral("重置标准提示词"), rightHost);
+        auto* btnResetPrompt = new QPushButton(QStringLiteral("恢复默认"), rightHost);
         btnResetPrompt->setObjectName(QStringLiteral("mxXmSecondaryBtn"));
-        btnResetPrompt->setFixedHeight(UiMetrics::controlHeight());
         btnResetPrompt->setCursor(Qt::PointingHandCursor);
-        btnResetPrompt->setToolTip(QStringLiteral("将系统提示词恢复为内置工程仿真标准提示词"));
+        btnResetPrompt->setToolTip(QStringLiteral("恢复默认系统提示词"));
 
-        topPresetRow->addWidget(new QLabel(QStringLiteral("快速模板:"), rightHost));
         topPresetRow->addWidget(m_presetCombo, 1);
         topPresetRow->addWidget(btnApplyPreset);
-        topPresetRow->addWidget(btnResetPrompt);
-        apiV->addLayout(topPresetRow);
 
         auto* form = new QFormLayout();
-        form->setHorizontalSpacing(10);
-        form->setVerticalSpacing(7);
-        form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        form->setHorizontalSpacing(UiMetrics::columnGap());
+        form->setVerticalSpacing(g);
+        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 
         auto* nameRow = new QHBoxLayout();
-        nameRow->setSpacing(8);
+        nameRow->setSpacing(g);
         m_profileNameEdit = new QLineEdit(rightHost);
         m_profileNameEdit->setObjectName(QStringLiteral("mxXmProfileNameEdit"));
-        m_profileNameEdit->setFixedHeight(UiMetrics::controlHeight());
-        m_profileNameEdit->setPlaceholderText(QStringLiteral("如：研发内网 Qwen-32B / DeepSeek 主力 / 本地离线内核"));
-        m_chkOfflineEngine = new QCheckBox(QStringLiteral("纯本地离线确定性内核引擎，不发起外网请求"), rightHost);
+        m_profileNameEdit->setPlaceholderText(QStringLiteral("自定义配置名称"));
+        watchIdentifier(m_profileNameEdit);
+        m_chkOfflineEngine = new QCheckBox(QStringLiteral("仅用本地工具"), rightHost);
+        m_chkOfflineEngine->setToolTip(QStringLiteral("仅使用本地工具，不连接模型服务。连接参数会保留。"));
         nameRow->addWidget(m_profileNameEdit, 1);
         nameRow->addWidget(m_chkOfflineEngine);
-        form->addRow(QStringLiteral("配置档名:"), nameRow);
+        form->addRow(QStringLiteral("配置名称"), nameRow);
+        form->addRow(QStringLiteral("服务预设"), topPresetRow);
 
         m_providerEdit = new QLineEdit(rightHost);
-        m_providerEdit->setFixedHeight(UiMetrics::controlHeight());
-        form->addRow(QStringLiteral("服务名称:"), m_providerEdit);
+        form->addRow(QStringLiteral("服务名称"), m_providerEdit);
 
         m_baseUrlEdit = new QLineEdit(rightHost);
-        m_baseUrlEdit->setFixedHeight(UiMetrics::controlHeight());
-        m_baseUrlEdit->setPlaceholderText(QStringLiteral("https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1"));
-        form->addRow(QStringLiteral("接口地址:"), m_baseUrlEdit);
+        m_baseUrlEdit->setPlaceholderText(QStringLiteral("https://…/v1"));
+        m_baseUrlEdit->setToolTip(QStringLiteral("模型服务的基础地址"));
+        form->addRow(QStringLiteral("接口地址"), m_baseUrlEdit);
 
         auto* keyRow = new QHBoxLayout();
-        keyRow->setSpacing(8);
+        keyRow->setSpacing(g);
         m_apiKeyEdit = new QLineEdit(rightHost);
-        m_apiKeyEdit->setFixedHeight(UiMetrics::controlHeight());
         m_apiKeyEdit->setEchoMode(QLineEdit::Password);
-        m_apiKeyEdit->setPlaceholderText(QStringLiteral("sk-... · 本地 Ollama 或内网局域网地址可留空"));
-        auto* chkShowKey = new QCheckBox(QStringLiteral("显示"), rightHost);
-        connect(chkShowKey, &QCheckBox::toggled, this, [this](bool on) {
+        m_apiKeyEdit->setPlaceholderText(QStringLiteral("本地或内网服务可留空"));
+        m_showKey = new QCheckBox(QStringLiteral("显示密钥"), rightHost);
+        connect(m_showKey, &QCheckBox::toggled, this, [this](bool on) {
             m_apiKeyEdit->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
         });
         keyRow->addWidget(m_apiKeyEdit, 1);
-        keyRow->addWidget(chkShowKey);
-        form->addRow(QStringLiteral("访问密钥:"), keyRow);
+        keyRow->addWidget(m_showKey);
+        form->addRow(QStringLiteral("访问密钥"), keyRow);
 
         auto* modelRow = new QHBoxLayout();
-        modelRow->setSpacing(8);
+        modelRow->setSpacing(g);
         m_modelCombo = new QComboBox(rightHost);
         m_modelCombo->setEditable(true);
+        m_modelCombo->lineEdit()->setPlaceholderText(QStringLiteral("手动输入或从列表中选择"));
         m_modelCombo->setInsertPolicy(QComboBox::NoInsert);
-        m_modelCombo->setFixedHeight(UiMetrics::controlHeight());
-        m_fetchModelsBtn = new QPushButton(QStringLiteral("拉取模型列表"), rightHost);
+        watchIdentifier(m_modelCombo->lineEdit(), m_modelCombo);
+        m_fetchModelsBtn = new QPushButton(QStringLiteral("获取模型列表"), rightHost);
         m_fetchModelsBtn->setObjectName(QStringLiteral("mxXmSecondaryBtn"));
-        m_fetchModelsBtn->setFixedHeight(UiMetrics::controlHeight());
         m_fetchModelsBtn->setMinimumWidth(104);
         m_fetchModelsBtn->setCursor(Qt::PointingHandCursor);
         m_fetchModelsBtn->setToolTip(QStringLiteral("查询当前接口地址下的可用模型列表"));
         connect(m_fetchModelsBtn, &QPushButton::clicked, this, &MxXiaoMaiConfigDialog::runFetchModels);
         modelRow->addWidget(m_modelCombo, 1);
         modelRow->addWidget(m_fetchModelsBtn);
-        form->addRow(QStringLiteral("模型标识:"), modelRow);
+        form->addRow(QStringLiteral("模型标识"), modelRow);
 
         m_modeCombo = new QComboBox(rightHost);
-        m_modeCombo->setFixedHeight(UiMetrics::controlHeight());
-        m_modeCombo->addItem(QStringLiteral("自动协商 · 同时兼容 Chat Completions 与 Responses"), QStringLiteral("auto"));
-        m_modeCombo->addItem(QStringLiteral("Chat Completions · /v1/chat/completions"), QStringLiteral("chat_completions"));
-        m_modeCombo->addItem(QStringLiteral("Responses API · /v1/responses"), QStringLiteral("responses"));
-        form->addRow(QStringLiteral("传输协议:"), m_modeCombo);
+        m_modeCombo->setToolTip(QStringLiteral("自动选择 Chat Completions 或 Responses，也可指定协议"));
+        m_modeCombo->addItem(QStringLiteral("自动选择"), QStringLiteral("auto"));
+        m_modeCombo->addItem(QStringLiteral("Chat Completions"), QStringLiteral("chat_completions"));
+        m_modeCombo->addItem(QStringLiteral("Responses"), QStringLiteral("responses"));
+        form->addRow(QStringLiteral("接口协议"), m_modeCombo);
 
         auto* sampRow = new QHBoxLayout();
-        sampRow->setSpacing(10);
+        sampRow->setSpacing(g);
         m_tempSpin = new QDoubleSpinBox(rightHost);
         m_tempSpin->setRange(0.0, 2.0);
         m_tempSpin->setSingleStep(0.1);
         m_tempSpin->setDecimals(2);
-        m_tempSpin->setFixedHeight(UiMetrics::controlHeight());
 
         m_maxTokensSpin = new QSpinBox(rightHost);
         m_maxTokensSpin->setRange(256, 32768);
         m_maxTokensSpin->setSingleStep(512);
-        m_maxTokensSpin->setFixedHeight(UiMetrics::controlHeight());
 
-        sampRow->addWidget(new QLabel(QStringLiteral("采样温度:"), rightHost));
+        m_tempSpin->setToolTip(QStringLiteral("控制采样的随机程度"));
         sampRow->addWidget(m_tempSpin);
         sampRow->addSpacing(12);
-        sampRow->addWidget(new QLabel(QStringLiteral("最大输出 Tokens:"), rightHost));
+        sampRow->addWidget(new QLabel(QStringLiteral("最大输出 (Token)"), rightHost));
         sampRow->addWidget(m_maxTokensSpin);
-        sampRow->addStretch(1);
-        form->addRow(QStringLiteral("推理参数:"), sampRow);
+        form->addRow(QStringLiteral("采样温度"), sampRow);
 
         auto* optBox = new QVBoxLayout();
-        optBox->setSpacing(3);
-        m_chkDynamicPrune   = new QCheckBox(QStringLiteral("启用标准流程阶段与意图域动态工具裁剪，每轮仅暴露 6 至 10 个核心工具"), rightHost);
-        m_chkAnonymize      = new QCheckBox(QStringLiteral("向外部云端模型发送时自动脱敏零件名称与本机文件路径"), rightHost);
-        m_chkMcpAutoApprove = new QCheckBox(QStringLiteral("允许本机 MCP 客户端携带 X-MxSim-AutoApprove 时免弹窗自动执行写工具"), rightHost);
+        optBox->setSpacing(g);
+        m_chkDynamicPrune   = new QCheckBox(QStringLiteral("按任务筛选工具"), rightHost);
+        m_chkAnonymize      = new QCheckBox(QStringLiteral("向外部模型隐藏零件名和路径"), rightHost);
+        m_chkMcpAutoApprove = new QCheckBox(QStringLiteral("允许本机 MCP 免确认写入"), rightHost);
+        m_chkDynamicPrune->setToolTip(QStringLiteral("根据当前阶段和问题筛选本轮可用工具"));
+        m_chkAnonymize->setToolTip(QStringLiteral("向外部模型发送前替换零件名称和本机文件路径"));
+        m_chkMcpAutoApprove->setToolTip(QStringLiteral("允许本机 MCP 客户端携带 X-MxSim-AutoApprove 时跳过写入确认"));
         optBox->addWidget(m_chkDynamicPrune);
         optBox->addWidget(m_chkAnonymize);
         optBox->addWidget(m_chkMcpAutoApprove);
         if (!mcpStatusText.trimmed().isEmpty())
         {
-            auto* mcpLbl = new QLabel(QStringLiteral("本地 MCP 桥接: %1").arg(mcpStatusText), rightHost);
+            auto* mcpLbl = new QLabel(QStringLiteral("本机 MCP  %1").arg(mcpStatusText), rightHost);
             mcpLbl->setObjectName(QStringLiteral("mxXmCfgMuted"));
+            mcpLbl->setTextFormat(Qt::PlainText);
+            mcpLbl->setWordWrap(true);
+            mcpLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             mcpLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
             optBox->addWidget(mcpLbl);
         }
-        form->addRow(QStringLiteral("安全与协作:"), optBox);
+        form->addRow(QStringLiteral("工具与安全"), optBox);
         apiV->addLayout(form);
 
-        auto* promptLbl = new QLabel(QStringLiteral("工程系统提示词:"), rightHost);
-        apiV->addWidget(promptLbl);
+        auto* promptLbl = new QLabel(QStringLiteral("系统提示词"), rightHost);
+        auto* promptBar = new QHBoxLayout();
+        promptBar->addWidget(promptLbl, 1);
+        promptBar->addWidget(btnResetPrompt);
+        apiV->addLayout(promptBar);
 
         m_systemPromptEdit = new QPlainTextEdit(rightHost);
-        m_systemPromptEdit->setMinimumHeight(82);
+        m_systemPromptEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+        m_systemPromptEdit->setMinimumHeight(UiMetrics::controlHeight() * 3);
+        promptLbl->setBuddy(m_systemPromptEdit);
         apiV->addWidget(m_systemPromptEdit, 1);
 
         auto* testRow = new QHBoxLayout();
-        testRow->setSpacing(10);
-        m_testBtn = new QPushButton(QStringLiteral("测试接口连通性"), rightHost);
+        testRow->setSpacing(g);
+        m_testBtn = new QPushButton(QStringLiteral("测试连接"), rightHost);
         m_testBtn->setObjectName(QStringLiteral("mxXmSecondaryBtn"));
-        m_testBtn->setFixedHeight(UiMetrics::controlHeight());
         m_testBtn->setMinimumWidth(116);
         m_testBtn->setCursor(Qt::PointingHandCursor);
         m_testBtn->setToolTip(QStringLiteral("向当前配置的接口发送轻量握手请求以校验连通性与密钥"));
         m_statusLabel = new QLabel(QString(), rightHost);
         m_statusLabel->setObjectName(QStringLiteral("mxXmCfgMuted"));
         m_statusLabel->setWordWrap(true);
+        m_statusLabel->setTextFormat(Qt::PlainText);
+        m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         connect(m_testBtn, &QPushButton::clicked, this, &MxXiaoMaiConfigDialog::runConnectivityTest);
         testRow->addWidget(m_testBtn);
         testRow->addWidget(m_statusLabel, 1);
-        apiV->addLayout(testRow);
+        form->addRow(QString(), testRow);
 
-        splitLay->addWidget(rightHost, 1);
-        tabs->addTab(tabApi, QStringLiteral("多模型配置档管理"));
+        fields->setWidget(rightHost);
+        fields->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
+        splitLay->addWidget(fields, 1);
+        tabs->addTab(tabApi, QStringLiteral("模型配置"));
 
         // Tab 2: 全栈内核工具注册表
         auto* tabTools = new QWidget(tabs);
         auto* tv = new QVBoxLayout(tabTools);
         tv->setContentsMargins(12, 12, 12, 12);
-        tv->setSpacing(8);
+        tv->setSpacing(g);
 
         auto* tbl = new QTableWidget(toolCatalog.size(), 3, tabTools);
-        tbl->setHorizontalHeaderLabels({QStringLiteral("所属领域"), QStringLiteral("工具函数标识"), QStringLiteral("确定性内核能力说明")});
+        tbl->setHorizontalHeaderLabels({QStringLiteral("所属领域"), QStringLiteral("工具名称"), QStringLiteral("说明")});
         tbl->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         tbl->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         tbl->horizontalHeader()->setStretchLastSection(true);
         tbl->verticalHeader()->setVisible(false);
-        tbl->verticalHeader()->setDefaultSectionSize(UiMetrics::controlHeight() + 2);
+        tbl->verticalHeader()->setDefaultSectionSize(UiMetrics::controlHeight());
+        tbl->setWordWrap(false);
         tbl->setEditTriggers(QAbstractItemView::NoEditTriggers);
         tbl->setSelectionBehavior(QAbstractItemView::SelectRows);
         tbl->setAlternatingRowColors(true);
@@ -290,24 +378,24 @@ namespace MxXiaoMai
             tbl->setItem(i, 0, new QTableWidgetItem(toolCatalog[i].domain));
             tbl->setItem(i, 1, new QTableWidgetItem(toolCatalog[i].name));
             tbl->setItem(i, 2, new QTableWidgetItem(toolCatalog[i].summary));
+            tbl->item(i, 2)->setToolTip(toolCatalog[i].summary);
         }
         tv->addWidget(tbl, 1);
-        tabs->addTab(tabTools, QStringLiteral("全栈内核工具清单 · %1").arg(toolCatalog.size()));
+        tabs->addTab(tabTools, QStringLiteral("工具列表 (%1)").arg(toolCatalog.size()));
 
         root->addWidget(tabs, 1);
 
         // 底部确认栏
         auto* botRow = new QHBoxLayout();
-        botRow->setSpacing(8);
+        botRow->setSpacing(g);
         auto* btnSave   = new QPushButton(QStringLiteral("保存全部配置"), this);
         btnSave->setObjectName(QStringLiteral("mxXmPrimaryBtn"));
-        btnSave->setFixedHeight(UiMetrics::controlHeight() + 2);
+        btnSave->setProperty("primary", true);
         btnSave->setMinimumWidth(110);
         btnSave->setCursor(Qt::PointingHandCursor);
         btnSave->setToolTip(QStringLiteral("保存全部配置档修改并立即应用"));
         auto* btnCancel = new QPushButton(QStringLiteral("取消"), this);
         btnCancel->setObjectName(QStringLiteral("mxXmSecondaryBtn"));
-        btnCancel->setFixedHeight(UiMetrics::controlHeight() + 2);
         btnCancel->setMinimumWidth(76);
         btnCancel->setCursor(Qt::PointingHandCursor);
         btnCancel->setToolTip(QStringLiteral("放弃未保存的配置修改并关闭窗口"));
@@ -345,7 +433,7 @@ namespace MxXiaoMai
             commitEditorToSelectedProfile();
             m_registry.activeProfileId = it->data(Qt::UserRole).toString();
             refreshProfileListWidget(m_registry.activeProfileId);
-            m_statusLabel->setText(QStringLiteral("已将 %1 设为当前激活配置档，点击右下角保存生效")
+            m_statusLabel->setText(QStringLiteral("已选择 %1，保存后生效")
                 .arg(m_profileNameEdit->text().trimmed()));
         });
 
@@ -371,10 +459,13 @@ namespace MxXiaoMai
             m_providerEdit->setText(tpl.config.providerName);
             m_baseUrlEdit->setText(tpl.config.baseUrl);
             m_modelCombo->setCurrentText(tpl.config.model);
+            m_modelCombo->lineEdit()->home(false);
             if (const int mi = m_modeCombo->findData(tpl.config.apiMode); mi >= 0)
                 m_modeCombo->setCurrentIndex(mi);
-            if (m_profileNameEdit->text().trimmed().isEmpty())
+            if (m_profileNameEdit->text().trimmed().isEmpty()) {
                 m_profileNameEdit->setText(tpl.displayName);
+                m_profileNameEdit->home(false);
+            }
             updateOfflineFieldStates();
             commitEditorToSelectedProfile();
             refreshProfileListWidget(m_editingProfileId);
@@ -382,7 +473,7 @@ namespace MxXiaoMai
         });
         connect(btnResetPrompt, &QPushButton::clicked, this, [this] {
             m_systemPromptEdit->setPlainText(LlmConfigStore::defaultFullStackSystemPrompt());
-            m_statusLabel->setText(QStringLiteral("已恢复全栈几何+草图+网格+多体机电液标准系统提示词"));
+            m_statusLabel->setText(QStringLiteral("已恢复默认提示词"));
         });
 
         connect(btnSave,   &QPushButton::clicked, this, &MxXiaoMaiConfigDialog::saveAndAccept);
@@ -390,7 +481,8 @@ namespace MxXiaoMai
 
         refreshProfileListWidget(m_registry.activeProfileId);
         loadProfileIntoEditor(m_registry.activeProfileId);
-        applyPaletteStyle();
+        XiaoMaiUi::applyConfig(this);
+        m_modelCombo->view()->setTextElideMode(Qt::ElideMiddle);
     }
 
     MxXiaoMaiConfigDialog::~MxXiaoMaiConfigDialog()
@@ -413,7 +505,7 @@ namespace MxXiaoMai
             const auto& p = m_registry.profiles[i];
             const bool isAct = (p.profileId == m_registry.activeProfileId);
             const QString sub = p.config.forceOfflineEngine
-                ? QStringLiteral("本地确定性内核 · 离线")
+                ? QStringLiteral("本地工具")
                 : QStringLiteral("%1 · %2").arg(
                       p.config.providerName.isEmpty() ? QStringLiteral("自定义") : p.config.providerName,
                       p.config.model.isEmpty() ? QStringLiteral("未设模型") : p.config.model);
@@ -423,6 +515,7 @@ namespace MxXiaoMai
                      sub);
             auto* it = new QListWidgetItem(label, m_profileList);
             it->setData(Qt::UserRole, p.profileId);
+            it->setToolTip(label);
             if (isAct)
             {
                 QFont f = it->font();
@@ -464,9 +557,12 @@ namespace MxXiaoMai
             return;
 
         m_loadingEditor = true;
+        m_showKey->setChecked(false);
+        m_statusLabel->clear();
         m_editingProfileId = prof->profileId;
 
         m_profileNameEdit->setText(prof->displayName);
+        m_profileNameEdit->home(false);
         if (const int pi = m_presetCombo->findData(prof->presetKind); pi >= 0)
             m_presetCombo->setCurrentIndex(pi);
         m_chkOfflineEngine->setChecked(prof->config.forceOfflineEngine);
@@ -474,12 +570,8 @@ namespace MxXiaoMai
         m_baseUrlEdit->setText(prof->config.baseUrl);
         m_apiKeyEdit->setText(prof->config.apiKey);
 
-        m_modelCombo->clear();
-        if (!prof->config.model.trimmed().isEmpty())
-        {
-            m_modelCombo->addItem(prof->config.model.trimmed());
-            m_modelCombo->setCurrentText(prof->config.model.trimmed());
-        }
+        const auto id = prof->config.model.trimmed();
+        loadModelList(m_modelCombo, id.isEmpty() ? QStringList{} : QStringList{id});
         if (const int mi = m_modeCombo->findData(prof->config.apiMode); mi >= 0)
             m_modeCombo->setCurrentIndex(mi);
         m_tempSpin->setValue(prof->config.temperature);
@@ -494,7 +586,7 @@ namespace MxXiaoMai
         {
             const bool alreadyAct = (prof->profileId == m_registry.activeProfileId);
             m_btnActivateProfile->setEnabled(!alreadyAct);
-            m_btnActivateProfile->setText(alreadyAct ? QStringLiteral("当前已启用") : QStringLiteral("设为当前"));
+            m_btnActivateProfile->setText(alreadyAct ? QStringLiteral("当前配置") : QStringLiteral("设为当前"));
         }
         if (m_btnDelProfile)
             m_btnDelProfile->setEnabled(m_registry.profiles.size() > 1);
@@ -507,11 +599,14 @@ namespace MxXiaoMai
         const bool offline = m_chkOfflineEngine && m_chkOfflineEngine->isChecked();
         for (QWidget* w : std::initializer_list<QWidget*>{
                  m_providerEdit, m_baseUrlEdit, m_apiKeyEdit, m_modelCombo,
-                 m_fetchModelsBtn, m_modeCombo, m_tempSpin, m_maxTokensSpin, m_testBtn})
+                 m_showKey, m_modeCombo, m_tempSpin, m_maxTokensSpin})
         {
             if (w)
                 w->setEnabled(!offline);
         }
+        if (offline) m_showKey->setChecked(false);
+        m_fetchModelsBtn->setEnabled(!offline && !m_fetching);
+        m_testBtn->setEnabled(!offline && !m_testing);
     }
 
     void MxXiaoMaiConfigDialog::createProfileFromPresetKind(const QString& presetKind)
@@ -552,7 +647,7 @@ namespace MxXiaoMai
         m_registry.activeProfileId = m_editingProfileId;
         refreshProfileListWidget(m_editingProfileId);
         loadProfileIntoEditor(m_editingProfileId);
-        m_statusLabel->setText(QStringLiteral("已切换当前激活配置档为 %1").arg(m_profileNameEdit->text().trimmed()));
+        m_statusLabel->setText(QStringLiteral("已选择 %1，保存后生效").arg(m_profileNameEdit->text().trimmed()));
     }
 
     void MxXiaoMaiConfigDialog::deleteSelectedProfile()
@@ -579,49 +674,6 @@ namespace MxXiaoMai
         m_editingProfileId.clear();
         refreshProfileListWidget(nextId);
         loadProfileIntoEditor(nextId);
-    }
-
-    void MxXiaoMaiConfigDialog::applyPaletteStyle()
-    {
-        const QString qss = QStringLiteral(
-            "QDialog { background-color:%1; color:%2; font-family:'%13'; font-size:%14px; }"
-            "QToolTip { background-color:%3; color:%2; border:1px solid %4; border-radius:3px; padding:4px 8px; font-family:'%13'; font-size:%14px; }"
-            "QFrame#mxXmCfgHeader, QFrame#mxXmProfileMasterPane { background-color:%3; border:1px solid %4; border-radius:6px; }"
-            "QLabel#mxXmCfgTitle { color:%2; font-size:14px; font-weight:600; }"
-            "QLabel#mxXmCfgBadge { background-color:%5; color:%6; border:1px solid %7; border-radius:4px; padding:1px 7px; font-size:%14px; font-weight:600; }"
-            "QLabel#mxXmCfgMuted { color:%9; font-size:%14px; }"
-            "QTabWidget::pane { background-color:%3; border:1px solid %4; border-radius:6px; }"
-            "QTabBar::tab { background-color:%1; color:%9; border:1px solid %4; border-bottom:none; padding:5px 14px; margin-right:3px; border-top-left-radius:4px; border-top-right-radius:4px; }"
-            "QTabBar::tab:selected { background-color:%3; color:%6; font-weight:600; }"
-            "QListWidget#mxXmProfileList { background-color:%1; color:%2; border:1px solid %4; border-radius:4px; padding:3px; }"
-            "QListWidget#mxXmProfileList::item { padding:6px 6px; border-bottom:1px solid %4; border-radius:3px; }"
-            "QListWidget#mxXmProfileList::item:selected { background-color:%5; color:%6; border:1px solid %7; }"
-            "QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {"
-            "  background-color:%3; color:%2; border:1px solid %4; border-radius:4px; padding:2px 6px; font-size:12px;"
-            "}"
-            "QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus { border-color:%7; }"
-            "QTableWidget { background-color:%3; alternate-background-color:%1; color:%2; border:1px solid %4; gridline-color:%4; font-size:12px; }"
-            "QHeaderView::section { background-color:%10; color:%2; border:none; border-right:1px solid %4; border-bottom:1px solid %4; padding:4px 8px; font-weight:600; }"
-            "QPushButton#mxXmSecondaryBtn { background-color:%3; color:%2; border:1px solid %4; border-radius:4px; padding:0 8px; font-size:12px; }"
-            "QPushButton#mxXmSecondaryBtn:hover { background-color:%11; border-color:%7; color:%6; }"
-            "QPushButton#mxXmPrimaryBtn { background-color:%7; color:#FFFFFF; border:1px solid %7; border-radius:4px; padding:0 12px; font-weight:600; font-size:12px; }"
-            "QPushButton#mxXmPrimaryBtn:hover { background-color:%12; }"
-            "QPushButton:disabled { opacity:0.55; color:%8; }")
-            .arg(UiPalette::panelHex(),
-                 UiPalette::textHex(),
-                 UiPalette::surfaceHex(),
-                 UiPalette::borderHex(),
-                 UiPalette::selectedHex(),
-                 UiPalette::selectedTextHex(),
-                 UiPalette::primaryHex(),
-                 UiPalette::mutedHex(),
-                 UiPalette::labelHex(),
-                 UiPalette::headerHex(),
-                 UiPalette::hoverHex(),
-                 UiPalette::actionHex(),
-                 UiMetrics::uiFontFamily())
-            .arg(UiMetrics::bodyFontSize());
-        setStyleSheet(qss);
     }
 
     LlmProviderConfig MxXiaoMaiConfigDialog::currentConfig() const
@@ -665,7 +717,8 @@ namespace MxXiaoMai
 
         auto alive = m_aliveFlag;
         QPointer<MxXiaoMaiConfigDialog> self(this);
-        std::thread([cfg, alive, self] {
+        const QString sourceProfile = m_editingProfileId;
+        std::thread([cfg, alive, self, sourceProfile] {
             QStringList models;
             QString ep, err;
             int lat = 0;
@@ -675,20 +728,17 @@ namespace MxXiaoMai
             QMetaObject::invokeMethod(self.data(), [=] {
                 if (!self) return;
                 self->m_fetching = false;
-                self->m_fetchModelsBtn->setEnabled(true);
-                self->m_fetchModelsBtn->setText(QStringLiteral("拉取模型列表"));
+                self->updateOfflineFieldStates();
+                self->m_fetchModelsBtn->setText(QStringLiteral("获取模型列表"));
+                if (self->m_editingProfileId != sourceProfile || self->m_chkOfflineEngine->isChecked()
+                    || self->m_baseUrlEdit->text().trimmed() != cfg.baseUrl)
+                    return;
                 if (!ok)
                 {
                     self->m_statusLabel->setText(QStringLiteral("获取模型列表失败 · %1：%2").arg(ep, err));
                     return;
                 }
-                const QString prev = self->m_modelCombo->currentText().trimmed();
-                self->m_modelCombo->clear();
-                self->m_modelCombo->addItems(models);
-                if (!prev.isEmpty() && models.contains(prev))
-                    self->m_modelCombo->setCurrentText(prev);
-                else if (!models.isEmpty())
-                    self->m_modelCombo->setCurrentIndex(0);
+                refreshModels(self->m_modelCombo, models);
                 self->commitEditorToSelectedProfile();
                 self->refreshProfileListWidget(self->m_editingProfileId);
                 self->m_statusLabel->setText(QStringLiteral("已拉取 %1 个可用模型 · %2 ms").arg(models.size()).arg(lat));
@@ -703,7 +753,7 @@ namespace MxXiaoMai
         const LlmProviderConfig cfg = currentConfig();
         if (cfg.forceOfflineEngine)
         {
-            m_statusLabel->setText(QStringLiteral("当前为本地离线确定性内核引擎，免网络直连就绪"));
+            m_statusLabel->setText(QStringLiteral("仅用本地工具，无需测试连接"));
             return;
         }
         if (!cfg.isConfigured())
@@ -719,7 +769,8 @@ namespace MxXiaoMai
 
         auto alive = m_aliveFlag;
         QPointer<MxXiaoMaiConfigDialog> self(this);
-        std::thread([cfg, alive, self] {
+        const QString sourceProfile = m_editingProfileId;
+        std::thread([cfg, alive, self, sourceProfile] {
             QString reply, ep, err;
             int lat = 0;
             const bool ok = LlmClient::testConnection(cfg, &reply, &ep, &lat, &err);
@@ -728,8 +779,11 @@ namespace MxXiaoMai
             QMetaObject::invokeMethod(self.data(), [=] {
                 if (!self) return;
                 self->m_testing = false;
-                self->m_testBtn->setEnabled(true);
-                self->m_testBtn->setText(QStringLiteral("测试接口连通性"));
+                self->updateOfflineFieldStates();
+                self->m_testBtn->setText(QStringLiteral("测试连接"));
+                if (self->m_editingProfileId != sourceProfile || self->m_chkOfflineEngine->isChecked()
+                    || self->m_baseUrlEdit->text().trimmed() != cfg.baseUrl)
+                    return;
                 if (ok)
                     self->m_statusLabel->setText(QStringLiteral("连接成功 · %1 ms · %2 · 返回: %3").arg(lat).arg(ep, reply.left(80)));
                 else

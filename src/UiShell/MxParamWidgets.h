@@ -20,6 +20,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QStyleOptionFrame>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QVector3D>
@@ -30,6 +31,9 @@
 
 namespace MxUi
 {
+    // 保留编辑器的实际输入和单位边距，只在失焦绘制时压缩数值。
+    bool paintFittedNumbers(QLineEdit* edit, const QStyleOptionFrame& frame, const QStringList& numbers);
+
     // =========================================================================
     // 1. 全局视口拾取目标互斥路由器（对标 mPickWidgetController 互斥激活协议）
     // =========================================================================
@@ -254,6 +258,7 @@ namespace MxUi
 
         QVector3D coordinate() const;
         void setCoordinate(const QVector3D& pt, bool emitSignal = false);
+        void setPreciseCoordinate(double x, double y, double z);
 
         const MxGeo::SmartPickHit& lastPickedHit() const { return m_lastHit; }
         void activatePick();
@@ -279,6 +284,7 @@ namespace MxUi
     private:
         void updatePickButtonStyle(bool active);
         void emitCurrentCoord();
+        void refreshCoordinateTip();
 
         MxFunctions::mGroupBox* m_groupBox = nullptr;
         QWidget* m_pickFrame = nullptr;
@@ -286,6 +292,8 @@ namespace MxUi
         QToolButton* m_clearBtn = nullptr;
         QToolButton* m_applyBtn = nullptr;
         QLineEdit* m_coordEdit = nullptr;
+        QHBoxLayout* m_coordRow = nullptr;
+        QString m_preciseCoordText;
         QVector3D m_cachedCoord{0.0f, 0.0f, 0.0f};
         bool m_snapCenter = true;
         bool m_hasPickedBadge = false;
@@ -464,6 +472,12 @@ namespace MxUi
         static double evaluateAtTime(const QString& expr, double tSec, bool* outOk = nullptr);
         void openHighResPreviewDialog();
 
+        // 模型变量由当前工作台提供，隔离不同窗口的工程与变量表。
+        using ModelValidator = std::function<bool(const QString&, const QString&, QString*)>;
+        using ModelEditor = std::function<void(const QString&, bool)>;
+        void setModelFunctions(ModelValidator validator, ModelEditor editor);
+        void applyEditedExpression(const QString& value);
+
     signals:
         void expressionChanged(const QString& expr);
         void expressionAccepted(const QString& expr);
@@ -480,6 +494,9 @@ namespace MxUi
         QComboBox* m_cmbFunction = nullptr;
         QPushButton* m_btnInsert = nullptr;
         QPushButton* m_btnPreview = nullptr;
+        QPushButton* m_btnModel = nullptr;
+        ModelValidator m_modelValidator;
+        ModelEditor m_modelEditor;
         QString m_unitText;
         bool m_allowStateVars = false;
         bool m_syntaxValid = true;

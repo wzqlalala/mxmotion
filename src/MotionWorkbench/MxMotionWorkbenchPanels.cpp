@@ -1,5 +1,17 @@
+#include "NativeMeasurementSignals.h"
+#include "MxMotionFlexReview.h"
+#include "MxMotionCableView.h"
+#include "MotionFrameLocator.h"
+#include "MotionCableBendPanel.h"
+#include <DockAreaWidget.h>
+#include <DockWidget.h>
+#include "MotionTraceLegend.h"
+#include "NativeJointFriction.h"
+#include <QStandardItemModel>
+#include "MxMotionCadPicking.h"
 #include "MotionWorkbench/MxMotionPanelHelpers.h"
 #include "UiShell/MxAsyncTaskRunner.h"
+#include "MotionCore/MxMeasurementSurface.h"
 
 #include "MotionJsonTemplateExporter.h"
 #include "MotionMediaExporter.h"
@@ -61,6 +73,8 @@ namespace MxMotionUi
         if (collection == QLatin1String("springs"))           { openSpringEditorPanel(id); return; }
         if (collection == QLatin1String("softStops") ||
             collection == QLatin1String("tensionCables"))     { openStopOrCableEditorPanel(collection, id); return; }
+        if (collection == QLatin1String("flexibleCables"))    { openFlexibleCableEditorPanel(id); return; }
+        if (collection == QLatin1String("pulleyCables"))      { openPulleyCableEditorPanel(id); return; }
         if (collection == QLatin1String("vectorForces") ||
             collection == QLatin1String("scalarForces") ||
             collection == QLatin1String("scalarTorques") ||
@@ -98,7 +112,7 @@ namespace MxMotionUi
         MotionOcc::completeNativeTypedRecord(row, QStringLiteral("sensors"), m_motionDoc);
         syncViewportSymbolsAndPostFrame();
 
-        auto* panel = new MxUi::MxActionPanelFrame(QStringLiteral("创建/编辑运动传感器"), false);
+        auto* panel = new MxUi::MxActionPanelFrame(QStringLiteral("测量与传感器"), false);
         panel->setObjectName(QStringLiteral("mMotionSensorPanel"));
         panel->setCommitBarVisible(false);
 
@@ -111,18 +125,24 @@ namespace MxMotionUi
 
         // ==================== 1. 基础信息 ====================
         auto* foldBasic = new MechMainWindow::FoldSection(QStringLiteral("基础信息"), panel->bodyWidget());
+        auto* bindingLabel = new QLabel(foldBasic);
+        bindingLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        foldBasic->addRow(QStringLiteral("函数变量:"),bindingLabel);
         auto* cmbType = new QComboBox(foldBasic);
+        cmbType->setObjectName("mxMeasurementType");
         cmbType->addItem(QStringLiteral("体位移"),   QStringLiteral("BodyDisplacement"));
         cmbType->addItem(QStringLiteral("体速度"),   QStringLiteral("BodyVelocity"));
         cmbType->addItem(QStringLiteral("体加速度"), QStringLiteral("BodyAcceleration"));
-        cmbType->addItem(QStringLiteral("关节反力"), QStringLiteral("JointReaction"));
+        cmbType->addItem(QStringLiteral("运动副"), QStringLiteral("JointReaction"));
         cmbType->addItem(QStringLiteral("驱动输出"), QStringLiteral("DriveActuation"));
-        cmbType->addItem(QStringLiteral("距离"),     QStringLiteral("Distance"));
+        cmbType->addItem(QStringLiteral("点、距离与间隙"), QStringLiteral("Distance"));
         cmbType->addItem(QStringLiteral("角度"),     QStringLiteral("Angle"));
+        cmbType->addItem("元件输出","Output");
+        cmbType->addItem("自定义函数","Expression");
         const QString initSt = row.value(QStringLiteral("sensorType")).toString(QStringLiteral("BodyDisplacement"));
         if (const int stIdx = cmbType->findData(initSt); stIdx >= 0)
             cmbType->setCurrentIndex(stIdx);
-        foldBasic->addRow(new PanelLabel(QStringLiteral("传感器类型:")), cmbType);
+        foldBasic->addRow(new PanelLabel(QStringLiteral("测量类型:")), cmbType);
         panel->addSection(foldBasic);
 
         // ==================== 2. 通用参数 ====================
@@ -134,6 +154,10 @@ namespace MxMotionUi
         cmbCoord->setCurrentIndex((rawCoord == QLatin1String("BodyFixed") || rawCoord == QLatin1String("BodyLocal")) ? 1 : 0);
         foldCommon->addRow(new PanelLabel(QStringLiteral("坐标系:")), cmbCoord);
 
+        auto* axesBody = new MxMotionBodyPickerWidget(
+            this, BodyPickerRole::ReferenceAux, QStringLiteral("大地"),
+            row.value("referenceBodyId").toInt(-1),false,foldCommon);
+        foldCommon->addRow(axesBody->withRowLabel(QStringLiteral("坐标参考体:")));
         auto* cmbComp = new QComboBox(foldCommon);
         cmbComp->addItem(QStringLiteral("X分量"), QStringLiteral("X"));
         cmbComp->addItem(QStringLiteral("Y分量"), QStringLiteral("Y"));
@@ -204,7 +228,7 @@ namespace MxMotionUi
         };
         populateBodyVarForType(initSt, row.value(QStringLiteral("variable")).toString());
 
-        foldBodyTarget->addRow(new PanelLabel(QStringLiteral("目标体:")), cmbTargetBody);
+        foldBodyTarget->addRow(cmbTargetBody->withRowLabel(QStringLiteral("目标体:")));
         foldBodyTarget->addRow(refPointPicker);
         foldBodyTarget->addRow(new PanelLabel(QStringLiteral("变量:")), cmbBodyVar);
         panel->addSection(foldBodyTarget);
@@ -227,11 +251,32 @@ namespace MxMotionUi
         cmbJointVar->addItem(QStringLiteral("全局系基本体反力矩"), QStringLiteral("ReactionTorque"));
         cmbJointVar->addItem(QStringLiteral("副参考系动作体反力"), QStringLiteral("JointReactionForce"));
         cmbJointVar->addItem(QStringLiteral("副参考系动作体反力矩"), QStringLiteral("JointReactionTorque"));
+        cmbJointVar->addItem("单自由度坐标","JointCoordinate");
+        cmbJointVar->addItem("单自由度速度","JointRate");
+        cmbJointVar->setObjectName("mxJointMeasurementVariable");
+        cmbJointVar->addItem("动作体轴向摩擦力 · J+Z","FrictionForceZ");
+        cmbJointVar->addItem("动作体摩擦力矩 · J+Z","FrictionTorqueZ");
+        cmbJointVar->addItem("径向载荷 · J XY","RadialLoad");
+        cmbJointVar->addItem("球铰摆角","SwingAngle");
+        auto* jointHint=new QLabel(foldJointTarget);
+        jointHint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        jointHint->setWordWrap(true);
         if (const int jvIdx = cmbJointVar->findData(row.value(QStringLiteral("variable")).toString()); jvIdx >= 0)
             cmbJointVar->setCurrentIndex(jvIdx);
 
         foldJointTarget->addRow(new PanelLabel(QStringLiteral("目标关节:")), cmbTargetJoint);
         foldJointTarget->addRow(new PanelLabel(QStringLiteral("变量:")), cmbJointVar);
+        auto* shiftMoment = new QCheckBox("指定取矩点",foldJointTarget);
+        shiftMoment->setChecked(row.value("useMomentPoint").toBool());
+        const auto mp=row.value("momentPoint").toObject();
+        auto* momentBody = new MxMotionBodyPickerWidget(this,BodyPickerRole::ReferenceAux,"大地",
+            mp.value("bodyId").toInt(-1),false,foldJointTarget);
+        auto* momentPick = new MxUi::MxPointPickerWidget("取矩点","模型拾取",foldJointTarget);
+        momentPick->setCoordinate(bodyLocalToWorldPoint(comboInt(momentBody,-1),readVec3Json(mp.value("localPos"))));
+        foldJointTarget->addRow(jointHint);
+        foldJointTarget->addRow(shiftMoment);
+        foldJointTarget->addRow(momentBody->withRowLabel(QStringLiteral("取矩点所属体:")));
+        foldJointTarget->addRow(momentPick);
         panel->addSection(foldJointTarget);
 
         // --- 驱动输出传感器 -> 目标驱动 ---
@@ -271,13 +316,60 @@ namespace MxMotionUi
         foldDriveTarget->addRow(new PanelLabel(QStringLiteral("变量:")), cmbDriveVar);
         panel->addSection(foldDriveTarget);
 
+        auto* foldOutput=new MechMainWindow::FoldSection("输出测量",panel->bodyWidget());
+        auto* outputSource=new QComboBox(foldOutput);
+        auto* outputVariable=new QComboBox(foldOutput);
+        outputSource->setObjectName("mxMeasurementSource");
+        outputVariable->setObjectName("mxMeasurementVariable");
+        outputSource->addItem("请选择已启用的元件",QString());
+        const auto outputList=MotionOcc::nativeSignalVariables(m_motionDoc);
+        for(const auto& f:outputList) {
+            const auto key=f.kind+":"+QString::number(f.id);
+            if(outputSource->findData(key)<0) outputSource->addItem(f.group+" · "+f.name+"  #"+QString::number(f.id),key);
+        }
+        auto populateOutput=[=](const QString& current) {
+            QSignalBlocker block(outputVariable);
+            outputVariable->clear();
+            const auto key=outputSource->currentData().toString();
+            for(const auto& f:outputList) if(key==f.kind+":"+QString::number(f.id)) {
+                outputVariable->addItem(f.title+(f.unit.isEmpty()?QString():" ("+f.unit+")"),f.variable);
+                outputVariable->setItemData(outputVariable->count()-1,f.vectorValue,Qt::UserRole+1);
+                outputVariable->setItemData(outputVariable->count()-1,f.token,Qt::ToolTipRole);
+            }
+            const auto i=outputVariable->findData(current);
+            if(i>=0) outputVariable->setCurrentIndex(i);
+            outputVariable->setEnabled(outputVariable->count()>0);
+        };
+        outputSource->setCurrentIndex(std::max(0,outputSource->findData(row.value("sourceType").toString()+":"+QString::number(row.value("sourceId").toInt(-1)))));
+        populateOutput(row.value("variable").toString());
+        foldOutput->addRow("目标元件:",outputSource);
+        foldOutput->addRow("输出变量:",outputVariable);
+        outputVariable->setToolTip("可用于数值监测和动作条件。反馈到力函数时，请插入上一步值并指定初值。");
+        panel->addSection(foldOutput);
+        auto* foldFormula=new MechMainWindow::FoldSection("自定义测量",panel->bodyWidget());
+        auto* resultUnit=new QComboBox(foldFormula);
+        resultUnit->setObjectName("mxMeasurementUnit");
+        resultUnit->setEditable(true);
+        resultUnit->addItems({"mm","s","mm/s","mm/s²","°","°/s","N","N·mm","N·m","MPa","L/min","V","A","W","J","1"});
+        resultUnit->setCurrentText(row.value("outputUnit").toString("mm"));
+        auto* formulaText=new QLineEdit(row.value("expression").toString(),foldFormula);
+        formulaText->setMaxLength(2*1024*1024);
+        formulaText->setObjectName("mxMeasurementExpression");
+        formulaText->setPlaceholderText("选择变量或输入带单位的表达式");
+        auto* formulaButton=new QPushButton("编辑函数…",foldFormula);
+        formulaButton->setObjectName("mxMeasurementEditFormula");
+        foldFormula->addRow("输出单位:",resultUnit);
+        foldFormula->addRow("测量公式:",formulaText);
+        foldFormula->addRow(formulaButton);
+        panel->addSection(foldFormula);
+
         // --- 距离传感器 -> 测量点 ---
         auto* foldDistPoints = new MechMainWindow::FoldSection(QStringLiteral("测量点"), panel->bodyWidget());
         auto* cmbPointABody = new MxMotionBodyPickerWidget(
             this, BodyPickerRole::ActionPrimary, QStringLiteral("大地"), initDistBodyA, false, foldDistPoints);
         auto* cmbPointBBody = new MxMotionBodyPickerWidget(
             this, BodyPickerRole::BaseSecondary, QStringLiteral("大地"), initDistBodyB, false, foldDistPoints);
-        MxMotionBodyPickerWidget::pairActionAndBase(cmbPointABody, cmbPointBBody);
+        // 同一个运动体上的两个测点也是合法的，不能沿用副的异体互斥限制。
 
         auto* pointAPicker = new MxUi::MxPointPickerWidget(QStringLiteral("点A坐标"), QStringLiteral("模型拾取"), foldDistPoints);
         auto* pointBPicker = new MxUi::MxPointPickerWidget(QStringLiteral("点B坐标"), QStringLiteral("模型拾取"), foldDistPoints);
@@ -285,9 +377,19 @@ namespace MxMotionUi
         pointBPicker->setCoordinate(bodyLocalToWorldPoint(comboInt(cmbPointBBody, -1), initDistLocalB));
 
         auto* cmbDistVar = new QComboBox(foldDistPoints);
-        cmbDistVar->addItem(QStringLiteral("距离"),       QStringLiteral("Distance"));
-        cmbDistVar->addItem(QStringLiteral("相对速度"),   QStringLiteral("RelVelocity"));
-        cmbDistVar->addItem(QStringLiteral("相对加速度"), QStringLiteral("RelAcceleration"));
+        cmbDistVar->setObjectName("mxDistanceQuantity");
+        cmbDistVar->addItem("两点距离","Distance");
+        cmbDistVar->addItem("相对位置 B − A","DeltaPosition");
+        cmbDistVar->addItem("相对速度 B − A","DeltaVelocity");
+        cmbDistVar->addItem("相对加速度 B − A","DeltaAcceleration");
+        cmbDistVar->addItem("点到有限边最近距","PointEdgeDistance");
+        cmbDistVar->addItem("点到有限面最近距","SurfaceDistance");
+        cmbDistVar->addItem("边到边最近距","EdgeEdgeDistance");
+        cmbDistVar->addItem("边到面最近距","EdgeFaceDistance");
+        cmbDistVar->addItem("面到面最近距","FaceFaceDistance");
+        cmbDistVar->addItem("点到平面有向距离","SignedPlaneDistance");
+        cmbDistVar->addItem(QStringLiteral("距离变化率"),   QStringLiteral("RelVelocity"));
+        cmbDistVar->addItem(QStringLiteral("距离二阶导数"), QStringLiteral("RelAcceleration"));
         {
             QString rawDistVar = row.value(QStringLiteral("variable")).toString(QStringLiteral("Distance"));
             if (rawDistVar == QLatin1String("RelativeVelocity"))     rawDistVar = QStringLiteral("RelVelocity");
@@ -296,22 +398,98 @@ namespace MxMotionUi
                 cmbDistVar->setCurrentIndex(distIdx);
         }
 
-        foldDistPoints->addRow(new PanelLabel(QStringLiteral("点A所属体:")), cmbPointABody);
-        foldDistPoints->addRow(pointAPicker);
-        foldDistPoints->addRow(new PanelLabel(QStringLiteral("点B所属体:")), cmbPointBBody);
-        foldDistPoints->addRow(pointBPicker);
+        // 边和面使用与运动副相同的单选控件。换变量时分别保留各侧点、边、面的草稿。
+        struct Feature {
+            MxUi::MxTopoPickRowWidget* picker=nullptr;
+            bool edge=false;
+            int body=-1;
+            QJsonObject ref;
+            QJsonArray triangles;
+        };
+        using FeaturePtr=std::shared_ptr<Feature>;
+        auto featureRow=[&](bool sideA,bool edge) {
+            const auto side=sideA?QStringLiteral("A"):QStringLiteral("B");
+            const auto title=edge?QStringLiteral("边"):QStringLiteral("面");
+            const auto filter=edge?MxRender::PickFilterMode::EdgeOnly:MxRender::PickFilterMode::FaceOnly;
+            auto* picker=new MxUi::MxTopoPickRowWidget(filter,false,false,false,foldDistPoints);
+            picker->setObjectName((edge?"mxMeasureEdge":"mxMeasureFace")+side);
+            picker->bindSceneSelection(m_host.selectionState);
+            picker->setPromptText("请选择"+title);
+            if(auto* button=picker->findChild<QPushButton*>())button->setToolTip("在视口选择一个"+title);
+            foldDistPoints->addRow(side+" 侧"+title, picker);
+            auto feature=std::make_shared<Feature>();
+            feature->picker=picker;
+            feature->edge=edge;
+            return feature;
+        };
         foldDistPoints->addRow(new PanelLabel(QStringLiteral("变量:")), cmbDistVar);
+        foldDistPoints->addRow(cmbPointABody->withRowLabel(QStringLiteral("点 A 所属体")));
+        foldDistPoints->addRow(pointAPicker);
+        const auto edgeA=featureRow(true,true),faceA=featureRow(true,false);
+        foldDistPoints->addRow(cmbPointBBody->withRowLabel(QStringLiteral("点 B 所属体")));
+        foldDistPoints->addRow(pointBPicker);
+        const auto edgeB=featureRow(false,true),faceB=featureRow(false,false);
+        auto featureFor=[=](const QString& variable,bool sideA)->FeaturePtr {
+            if(sideA) {
+                if(variable=="FaceFaceDistance")return faceA;
+                if(variable=="EdgeFaceDistance" || variable=="EdgeEdgeDistance")return edgeA;
+            } else {
+                if(variable=="SurfaceDistance" || variable=="FaceFaceDistance" || variable=="EdgeFaceDistance")return faceB;
+                if(variable=="PointEdgeDistance" || variable=="EdgeEdgeDistance")return edgeB;
+            }
+            return {};
+        };
+        for(bool sideA:{true,false}) {
+            const auto f=featureFor(cmbDistVar->currentData().toString(),sideA);
+            if(!f)continue;
+            f->body=sideA?initDistBodyA:initDistBodyB;
+            f->ref=row.value(sideA?"featureRefA":"surfaceRef").toObject();
+            if(f->ref.isEmpty()) {
+                // 兼容只带离散几何、不带原始拓扑引用的测量。
+                f->triangles=row.value(sideA?"featureTrianglesA":"surfaceTriangles").toArray();
+                continue;
+            }
+            if(!m_host.assemblyDoc)continue;
+            MxGeo::SmartPickHit hit;
+            hit.instanceNodeId=f->ref.value("nodeId").toInt();
+            hit.subShapeIndex=f->ref.value(f->edge?"edgeId":"faceId").toInt();
+            hit.topoKind=f->edge?MxGeo::TopoKind::Edge:MxGeo::TopoKind::Face;
+            if(const auto* node=m_host.assemblyDoc->node(hit.instanceNodeId)) {
+                hit.protoId=node->protoId;
+                if(MxMotionCore::measurementFeatureReference(*m_host.assemblyDoc,hit,f->edge)==f->ref)
+                    f->picker->setHits({hit},m_host.assemblyDoc,false);
+            }
+        }
+        auto* normal=new MxUi::MxDirectionPickerWidget("平面法向",false,QString(),QString(),foldDistPoints);
+        normal->setDirection(readVec3Json(row.value("planeNormal"),QVector3D(0,0,1)));
+        auto* faceHint=new QLabel(foldDistPoints);
+        faceHint->setWordWrap(true);
+        auto* chord=makeCalcEdit(row.value("surfaceDeflectionMm").toDouble(.02),"mm",true,foldDistPoints);
+        chord->setMinimum(1.e-6);
+        foldDistPoints->addRow(normal);
+        foldDistPoints->addRow(faceHint);
+        foldDistPoints->addRow(QStringLiteral("离散弦高:"),chord);
         panel->addSection(foldDistPoints);
 
         // --- 角度传感器 -> 参考轴 + 测量体 ---
         auto* foldAngleRef = new MechMainWindow::FoldSection(QStringLiteral("参考轴"), panel->bodyWidget());
+        auto* angleMode=new QComboBox(foldAngleRef);
+        angleMode->setObjectName("mxMeasurementAngleMode");
+        angleMode->addItem("绕轴转角","Angle");
+        angleMode->addItem("两轴摆角","SwingAngle");
+        angleMode->setCurrentIndex(row.value("variable")=="SwingAngle"?1:0);
+        foldAngleRef->addRow(new PanelLabel("测量方式:"),angleMode);
         auto* cmbAxisBody = new MxMotionBodyPickerWidget(
             this, BodyPickerRole::ReferenceAux, QStringLiteral("大地"),
             row.value(QStringLiteral("axisBodyId")).toInt(-1), false, foldAngleRef);
         auto* dirAngle = new MxUi::MxDirectionPickerWidget(QStringLiteral("轴方向"), false, QString(), QString(), foldAngleRef);
         dirAngle->setDirection(readVec3Json(row.value(QStringLiteral("axisDirection")), QVector3D(0, 0, 1)));
-        foldAngleRef->addRow(new PanelLabel(QStringLiteral("轴参考体:")), cmbAxisBody);
+        foldAngleRef->addRow(cmbAxisBody->withRowLabel(QStringLiteral("轴参考体:")));
         foldAngleRef->addRow(dirAngle);
+        auto* dirB=new MxUi::MxDirectionPickerWidget("体 B 轴向",false,QString(),QString(),foldAngleRef);
+        dirB->setDirection(readVec3Json(row.value("axisDirectionB"),dirAngle->direction()));
+        foldAngleRef->addRow(dirB);
+        dirB->setToolTip("第一轴随体 A，第二轴随体 B。两轴同向时为 0°，相反时为 180°。");
         panel->addSection(foldAngleRef);
 
         auto* foldAngleBodies = new MechMainWindow::FoldSection(QStringLiteral("测量体"), panel->bodyWidget());
@@ -322,8 +500,8 @@ namespace MxMotionUi
             this, BodyPickerRole::BaseSecondary, QStringLiteral("大地"),
             row.value(QStringLiteral("bodyBId")).toInt(-1), false, foldAngleBodies);
         MxMotionBodyPickerWidget::pairActionAndBase(cmbAngleBodyA, cmbAngleBodyB);
-        foldAngleBodies->addRow(new PanelLabel(QStringLiteral("体A:")), cmbAngleBodyA);
-        foldAngleBodies->addRow(new PanelLabel(QStringLiteral("体B:")), cmbAngleBodyB);
+        foldAngleBodies->addRow(cmbAngleBodyA->withRowLabel(QStringLiteral("体A:")));
+        foldAngleBodies->addRow(cmbAngleBodyB->withRowLabel(QStringLiteral("体B:")));
         panel->addSection(foldAngleBodies);
 
         auto updateAlarm = attachDynamicAlarmSection(panel);
@@ -368,16 +546,23 @@ namespace MxMotionUi
             }
             else if (isDist)
             {
-                hlA = comboInt(cmbPointABody, -1);
-                hlB = comboInt(cmbPointBBody, -1);
-                pts.push_back({pointAPicker->coordinate(), QColor(255, 128, 0), 4.6f});
-                pts.push_back({pointBPicker->coordinate(), QColor(255, 0, 255), 4.6f});
+                const auto var=cmbDistVar->currentData().toString();
+                const auto a=featureFor(var,true),b=featureFor(var,false);
+                hlA = a?a->body:comboInt(cmbPointABody, -1);
+                hlB = b?b->body:comboInt(cmbPointBBody, -1);
+                if(!a)pts.push_back({pointAPicker->coordinate(), QColor(255, 128, 0), 4.6f});
+                if(!b)pts.push_back({pointBPicker->coordinate(), QColor(255, 0, 255), 4.6f});
             }
             else if (isAngle)
             {
                 hlA = comboInt(cmbAngleBodyA, -1);
                 hlB = comboInt(cmbAngleBodyB, -1);
-                const QVector3D axOrigin = bodyComOf(comboInt(cmbAxisBody, -1));
+                const bool swing=angleMode->currentData()=="SwingAngle";
+                const QVector3D axOrigin = bodyComOf(swing?hlA:comboInt(cmbAxisBody, -1));
+                if(swing) {
+                    const auto origin=bodyComOf(hlB);
+                    dirs.push_back({origin,origin+dirB->direction().normalized()*36.f,QColor(0,102,204),true});
+                }
                 QVector3D axDir = dirAngle->direction();
                 if (axDir.lengthSquared() < 1.0e-8f) axDir = QVector3D(0, 0, 1);
                 dirs.push_back({axOrigin, axOrigin + axDir.normalized() * 36.0f, QColor(0, 128, 0), true});
@@ -398,43 +583,137 @@ namespace MxMotionUi
             if (isBody && typeSwitched)
                 populateBodyVarForType(st, QString());
 
-            const bool isScalar = (isDrive || isDist || isAngle);
-            cmbComp->setEnabled(!isScalar);
-            cmbCoord->setEnabled(!isDrive && !isDist && !isAngle);
+            const auto dVar=cmbDistVar->currentData().toString();
+            const auto jVar=cmbJointVar->currentData().toString();
+            if (isJoint) {
+                const auto joint=m_motionDoc.entity("joints",comboInt(cmbTargetJoint,-1));
+                auto type=joint.value("jointType").toString();
+                auto* items=qobject_cast<QStandardItemModel*>(cmbJointVar->model());
+                for (int i=4;items && i<cmbJointVar->count();++i) {
+                    auto key=cmbJointVar->itemData(i).toString();
+                    QString why;
+                    if (key=="JointRate" || key=="JointCoordinate") {
+                        if (type!="Revolute" && type!="Translational") why="需要单自由度的旋转副或移动副。";
+                    } else if(key=="SwingAngle") {
+                        if(type!="Spherical") why="需要选择球副。";
+                    } else why=MotionOcc::jointFrictionIssue(joint,key);
+                    items->item(i)->setEnabled(why.isEmpty());
+                    items->item(i)->setToolTip(why);
+                }
+                const auto issue=cmbJointVar->currentData(Qt::ToolTipRole).toString();
+                const bool load=jVar=="FrictionForceZ" || jVar=="FrictionTorqueZ" || jVar=="RadialLoad";
+                const QString help=jVar=="SwingAngle"?"以球副的初始轴向为共同零位，测量两侧轴线夹角。":
+                    load?"J 为基本体的副参考系。摩擦取动作体沿 J 的 +Z 轴分量，径向载荷取 J 的 XY 平面合力模值。":
+                    jVar.startsWith("JointCoord") || jVar=="JointRate"?"沿单自由度运动副的正方向测量。":
+                    "全局系反力作用于基本体，副参考系反力作用于动作体。";
+                cmbJointVar->setToolTip(issue.isEmpty()?help:issue);
+                jointHint->setText(issue);
+                foldJointTarget->setRowVisible(jointHint,!issue.isEmpty());
+            }
+            const auto driveVar=cmbDriveVar->currentData().toString();
+            foldFormula->setVisible(st=="Expression");
+            foldOutput->setVisible(st=="Output");
+            const bool vector=(st=="Output" && outputVariable->currentData(Qt::UserRole+1).toBool())
+                || isBody || (isDist && dVar.startsWith("Delta"))
+                || (isJoint && (jVar.endsWith("Force") || jVar.endsWith("Torque")))
+                || (isDrive && (driveVar.endsWith("Force") || driveVar.endsWith("Torque")));
+            foldCommon->setVisible(vector);
+            cmbComp->setEnabled(vector);
+            cmbCoord->setEnabled(vector && !(isJoint && jVar.startsWith("JointReaction")));
+            foldCommon->setRowVisible(axesBody,cmbCoord->isEnabled() && cmbCoord->currentIndex()==1);
+            const bool moment=isJoint && jVar.endsWith("Torque");
+            foldJointTarget->setRowVisible(shiftMoment,moment);
+            foldJointTarget->setRowVisible(momentBody,moment && shiftMoment->isChecked());
+            foldJointTarget->setRowVisible(momentPick,moment && shiftMoment->isChecked());
+            const bool plane=isDist && dVar=="SignedPlaneDistance";
+            const auto a=isDist?featureFor(dVar,true):FeaturePtr{};
+            const auto b=isDist?featureFor(dVar,false):FeaturePtr{};
+            const bool surface=bool(b);
+            auto showPicker=[&](QWidget* widget,bool visible) {
+                if(!visible)MxUi::MxPickTargetHub::instance().clearReceiverIfOwnedBySubtree(widget);
+                foldDistPoints->setRowVisible(widget,visible);
+            };
+            showPicker(cmbPointABody,isDist && !a);
+            showPicker(pointAPicker,isDist && !a);
+            showPicker(cmbPointBBody,isDist && !b);
+            showPicker(pointBPicker,isDist && !b);
+            for(const auto& f:{edgeA,faceA,edgeB,faceB})showPicker(f->picker,a==f || b==f);
+            showPicker(normal,plane);
+            foldDistPoints->setRowVisible(faceHint,surface);
+            foldDistPoints->setRowVisible(chord,surface);
+            normal->setToolTip("点 B 位于参考平面，法向随 B 所属体转动。A 在法向一侧时距离为正。");
+            if(surface) {
+                auto description=[&](const FeaturePtr& f){
+                    if(!f)return QStringLiteral("测点");
+                    if(!f->triangles.isEmpty())return QStringLiteral("已载入离散几何");
+                    const auto title=f->edge?"边":"面";
+                    if(f->ref.isEmpty())return QString("请选择%1").arg(title);
+                    if(f->picker->hits().empty())return QString("引用失效，请重选%1").arg(title);
+                    const auto body=f->body<0?QStringLiteral("大地"):
+                        m_motionDoc.entity("bodies",f->body)["name"].toString(QString("运动体 %1").arg(f->body));
+                    return QString("%1 · %2").arg(body,title);
+                };
+                faceHint->setText(QString("A   %1\nB   %2").arg(description(a),description(b)));
+                faceHint->setToolTip("按离散几何计算最近距，包含有限边界。");
+            }
+            foldDistPoints->refreshLayout();
+            foldJointTarget->refreshLayout();
+            foldCommon->refreshLayout();
 
             foldBodyTarget->setVisible(isBody);
             foldJointTarget->setVisible(isJoint);
             foldDriveTarget->setVisible(isDrive);
             foldDistPoints->setVisible(isDist);
+            const bool swing=angleMode->currentData()=="SwingAngle";
+            foldAngleRef->setRowVisible(cmbAxisBody,!swing);
+            foldAngleRef->setRowVisible(dirB,swing);
+            foldAngleRef->refreshLayout();
             foldAngleRef->setVisible(isAngle);
             foldAngleBodies->setVisible(isAngle);
 
             if (typeSwitched)
             {
                 if (isBody)      refPointPicker->activatePick();
+                else if (isDist && a) a->picker->activatePick();
                 else if (isDist) pointAPicker->activatePick();
                 else             MxUi::MxPickTargetHub::instance().clearReceiverIfOwnedBySubtree(panel);
             }
         };
 
+        auto showBinding = [=](const QJsonObject& object) {
+            const auto unit=MotionOcc::nativeSensorQuantityUnit(object,m_motionDoc);
+            const auto suffix=cmbComp->isEnabled() && cmbComp->currentData()=="All" ? "_X / Y / Z / Mag":"";
+            bindingLabel->setText(QString("S%1%2  ·  %3").arg(sensorId).arg(suffix).arg(unit));
+        };
         auto commitSensorLive = [=] {
+            syncSensorTypeSections(false);
             QJsonObject updated = m_motionDoc.entity(QStringLiteral("sensors"), sensorId);
             if (updated.isEmpty()) updated = row;
 
             const QString st = cmbType->currentData().toString();
             const QString coordSys = cmbCoord->currentData().toString();
             updated[QStringLiteral("sensorType")]    = st;
-            updated[QStringLiteral("coordSystem")]   = coordSys;
+            updated[QStringLiteral("coordSystem")]   = cmbCoord->isEnabled()?coordSys:QStringLiteral("GlobalFixed");
+            updated["referenceBodyId"]=(cmbCoord->isEnabled() && cmbCoord->currentIndex()==1)?comboInt(axesBody,-1):-1;
             updated[QStringLiteral("componentMode")] = cmbComp->currentData().toString();
             updated.remove(QStringLiteral("referenceFrame"));
             updated.remove(QStringLiteral("component"));
-
-            if (st.startsWith(QLatin1String("Body")))
+            if(st!="Expression") {updated.remove("expression");updated.remove("outputUnit");}
+            if(st!="Output") {updated.remove("sourceType");updated.remove("sourceId");}
+            if(!cmbComp->isEnabled()) updated["componentMode"]="Magnitude";
+            if(st=="Output") {
+                const auto parts=outputSource->currentData().toString().split(':');
+                updated["sourceType"]=parts.value(0);
+                updated["sourceId"]=parts.size()==2?parts.value(1).toInt():-1;
+                updated["variable"]=outputVariable->currentData().toString();
+            } else if(st=="Expression") {
+                updated["variable"]="Expression";
+                updated["outputUnit"]=resultUnit->currentText().trimmed();
+                updated["expression"]=formulaText->text().trimmed();
+            } else if (st.startsWith(QLatin1String("Body")))
             {
                 const int tBody = comboInt(cmbTargetBody, -1);
                 updated[QStringLiteral("targetBodyId")]    = tBody;
-                if (coordSys == QLatin1String("BodyFixed") && tBody >= 0)
-                    updated[QStringLiteral("referenceBodyId")] = tBody;
                 updated[QStringLiteral("referencePoint")]  = makeVec3Json(worldToBodyLocal(tBody, refPointPicker->coordinate()));
                 updated[QStringLiteral("variable")]        = cmbBodyVar->currentData().toString();
             }
@@ -442,6 +721,9 @@ namespace MxMotionUi
             {
                 updated[QStringLiteral("targetJointId")] = comboInt(cmbTargetJoint, -1);
                 updated[QStringLiteral("variable")]      = cmbJointVar->currentData().toString();
+                updated["useMomentPoint"]=shiftMoment->isChecked() && cmbJointVar->currentData().toString().endsWith("Torque");
+                const int body=comboInt(momentBody,-1);
+                updated["momentPoint"]=QJsonObject{{"bodyId",body},{"localPos",makeVec3Json(worldToBodyLocal(body,momentPick->coordinate()))}};
             }
             else if (st == QLatin1String("DriveActuation"))
             {
@@ -461,29 +743,61 @@ namespace MxMotionUi
             }
             else if (st == QLatin1String("Distance"))
             {
-                const int bA = comboInt(cmbPointABody, -1);
-                const int bB = comboInt(cmbPointBBody, -1);
+                const auto variable=cmbDistVar->currentData().toString();
+                const auto a=featureFor(variable,true),b=featureFor(variable,false);
+                const int bA = a?a->body:comboInt(cmbPointABody, -1);
+                const int bB = b?b->body:comboInt(cmbPointBBody, -1);
                 updated[QStringLiteral("pointA")] = QJsonObject{
                     {QStringLiteral("bodyId"), bA},
-                    {QStringLiteral("localPos"), makeVec3Json(worldToBodyLocal(bA, pointAPicker->coordinate()))}
+                    {QStringLiteral("localPos"), makeVec3Json(a?initDistLocalA:worldToBodyLocal(bA, pointAPicker->coordinate()))}
                 };
                 updated[QStringLiteral("pointB")] = QJsonObject{
                     {QStringLiteral("bodyId"), bB},
-                    {QStringLiteral("localPos"), makeVec3Json(worldToBodyLocal(bB, pointBPicker->coordinate()))}
+                    {QStringLiteral("localPos"), makeVec3Json(b?initDistLocalB:worldToBodyLocal(bB, pointBPicker->coordinate()))}
                 };
-                updated[QStringLiteral("variable")] = cmbDistVar->currentData().toString();
+                updated[QStringLiteral("variable")] = variable;
+                updated["planeNormal"]=makeVec3Json(normal->direction());
+                auto storeFeature=[&](const FeaturePtr& f,const QString& key,const QString& mesh) {
+                    updated.remove(key);
+                    updated.remove(mesh);
+                    if(!f)return;
+                    if(!f->ref.isEmpty())updated[key]=f->ref;
+                    else if(!f->triangles.isEmpty())updated[mesh]=f->triangles;
+                };
+                storeFeature(a,"featureRefA","featureTrianglesA");
+                storeFeature(b,"surfaceRef","surfaceTriangles");
+                if(b)updated["surfaceDeflectionMm"]=chord->value();
+                else updated.remove("surfaceDeflectionMm");
             }
             else if (st == QLatin1String("Angle"))
             {
-                updated[QStringLiteral("axisBodyId")]    = comboInt(cmbAxisBody, -1);
+                const bool swing=angleMode->currentData()=="SwingAngle";
+                updated[QStringLiteral("axisBodyId")] = swing?-1:comboInt(cmbAxisBody,-1);
+                if(swing) updated["axisDirectionB"]=makeVec3Json(dirB->direction());
+                else updated.remove("axisDirectionB");
                 QVector3D axDir = dirAngle->direction();
                 if (axDir.lengthSquared() < 1.0e-8f) axDir = QVector3D(0, 0, 1);
                 updated[QStringLiteral("axisDirection")] = makeVec3Json(axDir);
                 updated[QStringLiteral("bodyAId")]       = comboInt(cmbAngleBodyA, -1);
                 updated[QStringLiteral("bodyBId")]       = comboInt(cmbAngleBodyB, -1);
-                updated[QStringLiteral("variable")]      = QStringLiteral("Angle");
+                updated[QStringLiteral("variable")]      = angleMode->currentData().toString();
             }
 
+            auto refs=updated.value("cadReferences").toObject();
+            const auto variable=updated.value("variable").toString();
+            const bool geoA=bool(featureFor(variable,true)),geoB=bool(featureFor(variable,false));
+            if (st!="Distance" || geoA) refs.remove("pointA");
+            if (st!="Distance" || geoB) refs.remove("pointB");
+            if (st!="JointReaction" || !updated.value("useMomentPoint").toBool()) refs.remove("momentPoint");
+            if (!st.startsWith("Body")) refs.remove("referencePoint");
+            if (refs.isEmpty()) updated.remove("cadReferences"); else updated["cadReferences"]=refs;
+            if (st=="Distance" && !geoA) rememberPickedPoint(updated,"pointA",m_host.assemblyDoc,m_motionDoc,pointAPicker);
+            if (st=="Distance" && !geoB) rememberPickedPoint(updated,"pointB",m_host.assemblyDoc,m_motionDoc,pointBPicker,
+                variable=="SignedPlaneDistance"?normal->direction():QVector3D());
+            if (st=="JointReaction" && updated.value("useMomentPoint").toBool())
+                rememberPickedPoint(updated,"momentPoint",m_host.assemblyDoc,m_motionDoc,momentPick);
+            if (st.startsWith("Body")) rememberPickedPoint(updated,"referencePoint",m_host.assemblyDoc,m_motionDoc,refPointPicker);
+            showBinding(updated);
             upsertMotionEntityLive(QStringLiteral("sensors"), updated);
             QString issue = MotionOcc::nativeTypedRecordIssue(updated, QStringLiteral("sensors"), m_motionDoc);
             if (issue.isEmpty())
@@ -493,7 +807,24 @@ namespace MxMotionUi
         };
 
         syncSensorTypeSections(false);
+        showBinding(row);
         refreshSensor3DHighlights();
+        connect(outputSource,qOverload<int>(&QComboBox::currentIndexChanged),panel,[=]{populateOutput({});commitSensorLive();});
+        connect(outputVariable,qOverload<int>(&QComboBox::currentIndexChanged),panel,commitSensorLive);
+        connect(resultUnit,qOverload<int>(&QComboBox::activated),panel,commitSensorLive);
+        connect(resultUnit->lineEdit(),&QLineEdit::editingFinished,panel,commitSensorLive);
+        connect(formulaText,&QLineEdit::editingFinished,panel,commitSensorLive);
+        connect(formulaButton,&QPushButton::clicked,panel,[=]{
+            QString expr=formulaText->text().trimmed();
+            if(editAcceptedCondition(m_host.mainWindow,resultUnit->currentText().trimmed(),expr)) {
+                formulaText->setText(expr);
+                commitSensorLive();
+            }
+        });
+        connect(shiftMoment,&QCheckBox::toggled,panel,commitSensorLive);
+        connect(chord,&QLineEdit::editingFinished,panel,commitSensorLive);
+        connect(normal,&MxUi::MxDirectionPickerWidget::directionChanged,panel,commitSensorLive);
+        connect(momentPick,&MxUi::MxPointPickerWidget::coordinateChanged,panel,commitSensorLive);
         {
             QString initIssue = MotionOcc::nativeTypedRecordIssue(row, QStringLiteral("sensors"), m_motionDoc);
             if (initIssue.isEmpty())
@@ -506,29 +837,57 @@ namespace MxMotionUi
             commitSensorLive();
         });
         for (MxMotionBodyPickerWidget* bp : {cmbTargetBody, cmbPointABody, cmbPointBBody,
-                                             cmbAxisBody, cmbAngleBodyA, cmbAngleBodyB})
+                                             cmbAxisBody, cmbAngleBodyA, cmbAngleBodyB, axesBody, momentBody})
         {
             connect(bp, &MxMotionBodyPickerWidget::bodyIdChanged, panel, [=](int) { commitSensorLive(); });
         }
         for (QComboBox* cb : {cmbCoord, cmbComp, cmbBodyVar, cmbTargetJoint, cmbJointVar,
-                              cmbTargetDrive, cmbDriveVar, cmbDistVar})
+                              cmbTargetDrive, cmbDriveVar, angleMode})
         {
             connect(cb, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { commitSensorLive(); });
         }
         connect(refPointPicker, &MxUi::MxPointPickerWidget::coordinateChanged, panel, [=](const QVector3D&) { commitSensorLive(); });
         connect(pointAPicker,   &MxUi::MxPointPickerWidget::coordinateChanged, panel, [=](const QVector3D&) { commitSensorLive(); });
         connect(pointBPicker,   &MxUi::MxPointPickerWidget::coordinateChanged, panel, [=](const QVector3D&) { commitSensorLive(); });
+        connect(dirB, &MxUi::MxDirectionPickerWidget::directionChanged, panel, [=](const QVector3D&) { commitSensorLive(); });
         connect(dirAngle,       &MxUi::MxDirectionPickerWidget::directionChanged, panel, [=](const QVector3D&) { commitSensorLive(); });
 
-        auto bindPickerAutoBody = [this, panel, commitSensorLive](MxUi::MxPointPickerWidget* picker, MxMotionBodyPickerWidget* bodyCombo) {
+        connect(cmbDistVar,qOverload<int>(&QComboBox::currentIndexChanged),panel,[=] {
+            commitSensorLive();
+            if(cmbType->currentData()!="Distance")return;
+            const auto variable=cmbDistVar->currentData().toString();
+            const auto a=featureFor(variable,true),b=featureFor(variable,false);
+            if(a && a->picker->hits().empty())a->picker->activatePick();
+            else if(b && b->picker->hits().empty())b->picker->activatePick();
+            else if(!a)pointAPicker->activatePick();
+        });
+        for(const auto& f:{edgeA,faceA,edgeB,faceB}) {
+            connect(f->picker,&MxUi::MxTopoPickRowWidget::hitsChanged,panel,[=] {
+                // 清空时同步释放旧引用和旧离散数据，防止沿用上一次拾取的端点。
+                f->ref={};f->triangles={};f->body=-1;
+                if(m_host.assemblyDoc && f->picker->hits().size()==1) {
+                    const auto& hit=f->picker->hits().front();
+                    f->ref=MxMotionCore::measurementFeatureReference(*m_host.assemblyDoc,hit,f->edge);
+                    if(f->ref.isEmpty())f->picker->clearHits(false);
+                    else for(auto it=m_motionDoc.bodyPartBindings.cbegin();it!=m_motionDoc.bodyPartBindings.cend();++it)
+                        if(it.value().contains(int(hit.instanceNodeId))) {f->body=it.key();break;}
+                }
+                commitSensorLive();
+            });
+        }
+
+        auto bindPickerAutoBody = [=](MxUi::MxPointPickerWidget* picker, MxMotionBodyPickerWidget* bodyCombo) {
             connect(picker, &MxUi::MxPointPickerWidget::pointPicked, panel,
                     [=](const MxGeo::SmartPickHit& hit, const QVector3D&) {
                 if (m_host.assemblyDoc)
                 {
                     const auto seed = MxMotionCore::MxNextMotionBridge::resolvePickToMotionSeed(
                         *m_host.assemblyDoc, m_motionDoc, hit);
-                    if (seed.valid && seed.bodyId >= 0)
-                        bodyCombo->setBodyId(seed.bodyId, false);
+                    const auto var=cmbDistVar->currentData().toString();
+                    if(picker==pointBPicker && var=="SignedPlaneDistance" && hit.hasAnalyticInference &&
+                       hit.worldFeature.kind==MxGeo::AnalyticFeatureMeta::FeatureKind::Plane)
+                        normal->setDirection(hit.worldFeature.axis);
+                    if(seed.valid && seed.bodyId>=0) bodyCombo->setBodyId(seed.bodyId,false);
                 }
                 commitSensorLive();
             });
@@ -536,6 +895,7 @@ namespace MxMotionUi
         bindPickerAutoBody(refPointPicker, cmbTargetBody);
         bindPickerAutoBody(pointAPicker,   cmbPointABody);
         bindPickerAutoBody(pointBPicker,   cmbPointBBody);
+        bindPickerAutoBody(momentPick,     momentBody);
 
         panel->setTeardownCallback([this] {
             clearPanelTransientHighlights();
@@ -546,8 +906,10 @@ namespace MxMotionUi
 
         if (foldBodyTarget->isVisible())
             refPointPicker->activatePick();
-        else if (foldDistPoints->isVisible())
-            pointAPicker->activatePick();
+        else if (foldDistPoints->isVisible()) {
+            if(const auto a=featureFor(cmbDistVar->currentData().toString(),true)) a->picker->activatePick();
+            else pointAPicker->activatePick();
+        }
 
         panelHost->setMainWidget(panel);
         panelHost->activatePanelDock();
@@ -610,17 +972,15 @@ namespace MxMotionUi
         cmbFbSource->setCurrentIndex(initFbSrc == QLatin1String("Sensor") ? 1 : 0);
 
         auto* cmbSensor = new QComboBox(foldCtrl);
+        cmbSensor->setObjectName("mxControllerFeedbackSensor");
         cmbSensor->addItem(QStringLiteral("未选择"), -1);
         const int initSenId = row.value(QStringLiteral("feedbackSensorId")).toInt(-1);
         for (const auto& sv : m_motionDoc.collection(QStringLiteral("sensors")))
         {
             const QJsonObject so = sv.toObject();
             const int sid = so.value(QStringLiteral("id")).toInt(-1);
-            const QString st = so.value(QStringLiteral("sensorType")).toString();
-            const bool eligible = so.value(QStringLiteral("enabled")).toBool(true) &&
-                                  (st.startsWith(QLatin1String("Body")) ||
-                                   st == QLatin1String("Distance") ||
-                                   st == QLatin1String("Angle"));
+            const auto reason=MotionOcc::feedbackIssue(m_motionDoc,so);
+            const bool eligible=reason.isEmpty();
             if (!eligible && sid != initSenId)
                 continue;
             cmbSensor->addItem(iconRes("Motion/sensor_displacement.png"),
@@ -796,8 +1156,6 @@ namespace MxMotionUi
 
         // ==================== 1. 基础信息 ====================
         auto* foldBasic = new MechMainWindow::FoldSection(QStringLiteral("基础信息"), panel->bodyWidget());
-        auto* edtName = new QLineEdit(row.value(QStringLiteral("name")).toString(), foldBasic);
-        edtName->setPlaceholderText(QStringLiteral("控制输入名称"));
 
         auto* cmbFuncType = new QComboBox(foldBasic);
         cmbFuncType->addItem(QStringLiteral("常量"),       QStringLiteral("Constant"));
@@ -805,8 +1163,8 @@ namespace MxMotionUi
         cmbFuncType->addItem(QStringLiteral("二次多项式"), QStringLiteral("Quadratic"));
         cmbFuncType->addItem(QStringLiteral("三次多项式"), QStringLiteral("Cubic"));
         cmbFuncType->addItem(QStringLiteral("自定义曲线"), QStringLiteral("CustomCurve"));
-        if (hadLegacyExpr)
-            cmbFuncType->addItem(QStringLiteral("函数表达式"), QStringLiteral("Expression"));
+        cmbFuncType->setObjectName("mxControlInputType");
+        cmbFuncType->addItem("函数表达式","Expression");
 
         QString initType = row.value(QStringLiteral("inputType")).toString();
         if (initType.isEmpty())
@@ -822,13 +1180,15 @@ namespace MxMotionUi
         if (const int ftIdx = cmbFuncType->findData(initType); ftIdx >= 0)
             cmbFuncType->setCurrentIndex(ftIdx);
 
-        foldBasic->addRow(new PanelLabel(QStringLiteral("名称:")),     edtName);
         foldBasic->addRow(new PanelLabel(QStringLiteral("函数类型:")), cmbFuncType);
         panel->addSection(foldBasic);
 
         // ==================== 2. 参数设置（堆叠页） ====================
         auto* foldParams = new MechMainWindow::FoldSection(QStringLiteral("参数设置"), panel->bodyWidget());
         auto* stkParams = new QStackedWidget(foldParams);
+        // 曲线表和隐藏页有独立的最小宽度，窄停靠栏以当前页为准。
+        stkParams->setMinimumWidth(0);
+        stkParams->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
 
         const QJsonArray initCoeffs = row.value(QStringLiteral("polyCoeffs")).toArray();
         auto coeffAt = [&](int idx, double fallback = 0.0) -> double {
@@ -875,7 +1235,25 @@ namespace MxMotionUi
         auto* pageCurve = new QWidget(stkParams);
         auto* layCurve = new QVBoxLayout(pageCurve);
         layCurve->setContentsMargins(0, 2, 0, 2);
-        auto* tblCurve = new MxTwoColumnCurveWidget(QStringLiteral("时间 t / s"), QStringLiteral("幅值"), pageCurve);
+        auto* unitCurve=new QComboBox(pageCurve);
+        unitCurve->setObjectName("mxControlCurveUnit");
+        unitCurve->setEditable(true);
+        unitCurve->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        unitCurve->addItems({"","mm","m","mm/s","m/s","°","rad","°/s","rad/s","rpm","1"});
+        unitCurve->lineEdit()->setPlaceholderText("按反馈值");
+        unitCurve->setToolTip("留空按反馈端数值读取。若指定单位，求解时换算至反馈单位。");
+        unitCurve->setCurrentText(row.value("outputUnit").toString());
+        auto* curveLine=new QHBoxLayout;
+        curveLine->addWidget(new QLabel("目标单位",pageCurve));
+        curveLine->addWidget(unitCurve,1);
+        layCurve->addLayout(curveLine);
+        auto* tblCurve = new MxTwoColumnCurveWidget("时间 t / s","目标值",pageCurve);
+        tblCurve->tableWidget()->setObjectName("mxControlCurveTable");
+        auto updateCurveUnit=[=] {
+            const auto unit=unitCurve->currentText().trimmed();
+            tblCurve->setHeaders("时间 t / s",unit.isEmpty()?"目标值":"目标值 / "+unit);
+        };
+        updateCurveUnit();
         {
             QVector<double> xs, ys;
             const QJsonArray cpArr = row.value(QStringLiteral("curvePoints")).toArray();
@@ -898,18 +1276,51 @@ namespace MxMotionUi
         layCurve->addWidget(tblCurve);
         stkParams->addWidget(pageCurve);
 
-        MxUi::MxExprBuilderWidget* exprBuilder = nullptr;
-        if (hadLegacyExpr)
-        {
-            auto* pageExpr = new QWidget(stkParams);
-            auto* layExpr = new QVBoxLayout(pageExpr);
-            layExpr->setContentsMargins(0, 2, 0, 2);
-            exprBuilder = new MxUi::MxExprBuilderWidget(
-                row.value(QStringLiteral("expression")).toString(QStringLiteral("STEP(TIME, 0.0, 0.0, 0.2, 1.0)")),
-                pageExpr);
-            layExpr->addWidget(exprBuilder);
-            stkParams->addWidget(pageExpr);
+        auto* pageExpr=new QWidget(stkParams);
+        auto* layExpr=new QVBoxLayout(pageExpr);
+        layExpr->setContentsMargins(0,2,0,2);
+        layExpr->setSpacing(MxFunctions::UiMetrics::rowGap());
+        auto* units=new QComboBox(pageExpr);
+        units->setObjectName("mxControlInputUnit");
+        units->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        units->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        units->setMinimumContentsLength(1);
+        units->setEditable(true);
+        units->addItems({"mm","m","mm/s","m/s","°","rad","°/s","rad/s","rpm","1"});
+        QString unit=row.value("outputUnit").toString();
+        if(unit.isEmpty()) {
+            for(const auto& v:m_motionDoc.collection("controllers")) {
+                const auto controller=v.toObject();
+                if(controller.value("targetInputId").toInt(-1)!=inputId) continue;
+                if(controller.value("feedbackSource")=="Sensor") {
+                    unit=MotionOcc::nativeSensorQuantityUnit(m_motionDoc.entity("sensors",controller.value("feedbackSensorId").toInt(-1)),m_motionDoc);
+                } else {
+                    const auto drive=m_motionDoc.entity("drives",controller.value("targetDriveId").toInt(-1));
+                    unit=drive.value("motionType")=="Rotation"?"°":"mm";
+                    if(controller.value("feedbackType")=="Velocity") unit+="/s";
+                }
+                break;
+            }
         }
+        if(unit.isEmpty()) unit="mm";
+        units->setCurrentText(unit);
+        auto* unitRow=new QHBoxLayout;
+        unitRow->addWidget(new QLabel("目标单位",pageExpr));
+        unitRow->addWidget(units,1);
+        layExpr->addLayout(unitRow);
+        auto* exprBuilder=new MxUi::MxExprBuilderWidget(row.value("expression").toString("0"),pageExpr,unit);
+        exprBuilder->setObjectName("mxControlTargetFunction");
+        exprBuilder->setProperty("mxTimeOnly",true);
+        attachModelFunctionEditor(exprBuilder,false,true);
+        layExpr->addWidget(exprBuilder);
+        units->setToolTip("时间窗外保持端点值。求解时目标按反馈单位换算。");
+        auto* hint=new QLabel(pageExpr);
+        hint->hide();
+        hint->setWordWrap(true);
+        hint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        hint->setMinimumHeight(2*hint->fontMetrics().lineSpacing()+2);
+        layExpr->addWidget(hint);
+        stkParams->addWidget(pageExpr);
 
         foldParams->addRow(stkParams);
         panel->addSection(foldParams);
@@ -930,7 +1341,11 @@ namespace MxMotionUi
 
         auto syncInputPage = [=] {
             const int idx = std::clamp(cmbFuncType->currentIndex(), 0, stkParams->count() - 1);
+            for(int i=0;i<stkParams->count();++i)
+                stkParams->widget(i)->setSizePolicy(QSizePolicy::Ignored,
+                    i==idx?QSizePolicy::Preferred:QSizePolicy::Ignored);
             stkParams->setCurrentIndex(idx);
+            stkParams->updateGeometry();
             foldParams->refreshLayout();
         };
         syncInputPage();
@@ -986,23 +1401,15 @@ namespace MxMotionUi
             {
                 updated[QStringLiteral("inputType")] = QStringLiteral("CustomCurve");
                 QVector<double> xs, ys;
-                tblCurve->points(xs, ys);
+                if(!tblCurve->points(xs,ys)) return;
+                const auto curveUnit=unitCurve->currentText().trimmed();
+                if(!curveUnit.isEmpty()) updated["outputUnit"]=curveUnit;
+                else updated.remove("outputUnit");
                 QJsonArray pairs, xa, ya;
-                double prevX = -std::numeric_limits<double>::infinity();
-                for (int i = 0; i < std::min(xs.size(), ys.size()); ++i)
-                {
-                    if (xs[i] <= prevX)
-                        continue;
-                    prevX = xs[i];
-                    pairs.append(QJsonArray{xs[i], ys[i]});
+                for(int i=0;i<xs.size();++i) {
+                    pairs.append(QJsonArray{xs[i],ys[i]});
                     xa.append(xs[i]);
                     ya.append(ys[i]);
-                }
-                if (pairs.size() < 2)
-                {
-                    pairs = QJsonArray{QJsonArray{t0, 0.0}, QJsonArray{t1, 0.0}};
-                    xa = QJsonArray{t0, t1};
-                    ya = QJsonArray{0.0, 0.0};
                 }
                 updated[QStringLiteral("curvePoints")] = pairs;
                 updated[QStringLiteral("tableX")]      = xa;
@@ -1011,44 +1418,30 @@ namespace MxMotionUi
             }
             else if (fType == QLatin1String("Expression") && exprBuilder)
             {
-                const QString expr = exprBuilder->expression().trimmed();
-                updated[QStringLiteral("signalType")] = QStringLiteral("Expression");
-                updated[QStringLiteral("expression")] = expr;
-                updated[QStringLiteral("inputType")]  = QStringLiteral("CustomCurve");
-                QJsonArray pairs;
-                constexpr int kSamples = 100;
-                for (int i = 0; i <= kSamples; ++i)
-                {
-                    const double ts = t0 + (t1 - t0) * (static_cast<double>(i) / kSamples);
-                    bool ok = false;
-                    const double vs = MxUi::MxExprBuilderWidget::evaluateAtTime(expr, ts, &ok);
-                    pairs.append(QJsonArray{ts, (ok && std::isfinite(vs)) ? vs : 0.0});
-                }
-                updated[QStringLiteral("curvePoints")] = pairs;
+                updated["signalType"]="Expression";
+                updated["inputType"]="Expression";
+                updated["expression"]=exprBuilder->expression().trimmed();
+                updated["outputUnit"]=units->currentText().trimmed();
+                updated.remove("curvePoints");
+                updated.remove("polyCoeffs");
+                const auto issue=MotionOcc::controlFunctionIssue(m_motionDoc,updated);
+                hint->setText(issue);
+                hint->setVisible(!issue.isEmpty());
+                hint->setToolTip(hint->text());
+                hint->setMinimumHeight(std::max(2*hint->fontMetrics().lineSpacing()+2,
+                    hint->heightForWidth(std::max(140,hint->width()))));
+                foldParams->refreshLayout();
+            }
+            if(fType!="Expression" && fType!="CustomCurve") updated.remove("outputUnit");
+            if(fType!="CustomCurve") {
+                updated.remove("curvePoints");
+                updated.remove("tableX");
+                updated.remove("tableY");
             }
 
             upsertMotionEntityLive(QStringLiteral("controlInputs"), updated);
         };
 
-        connect(edtName, &QLineEdit::editingFinished, panel, [=] {
-            const QJsonObject cur = m_motionDoc.entity(QStringLiteral("controlInputs"), inputId);
-            const QString oldName = cur.value(QStringLiteral("name")).toString();
-            const QString trimmed = edtName->text().trimmed();
-            if (trimmed.isEmpty())
-            {
-                edtName->setText(oldName);
-                return;
-            }
-            if (trimmed == oldName)
-                return;
-            QString err;
-            if (!renameMotionEntity(QStringLiteral("controlInputs"), inputId, trimmed, &err))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(
-                    m_host.mainWindow, QStringLiteral("名称冲突"), err);
-                edtName->setText(oldName);
-            }
-        });
         connect(cmbFuncType, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) {
             syncInputPage();
             commitInputLive();
@@ -1060,8 +1453,15 @@ namespace MxMotionUi
                 connect(ed, &QLineEdit::editingFinished, panel, commitInputLive);
         }
         tblCurve->onPointsMutated = commitInputLive;
-        if (exprBuilder)
-            connect(exprBuilder, &MxUi::MxExprBuilderWidget::expressionChanged, panel, [=](const QString&) { commitInputLive(); });
+        connect(unitCurve,&QComboBox::currentTextChanged,panel,[=] {
+            updateCurveUnit();
+            commitInputLive();
+        });
+        connect(exprBuilder,&MxUi::MxExprBuilderWidget::expressionChanged,panel,[=](const QString&) {commitInputLive();});
+        connect(units,&QComboBox::currentTextChanged,panel,[=](const QString& value) {
+            exprBuilder->setUnitText(value.trimmed());
+            commitInputLive();
+        });
 
         panel->setTeardownCallback([this] {
             m_activeEditCollection.clear();
@@ -1118,7 +1518,7 @@ namespace MxMotionUi
         auto* leEndTime = makeCalcEdit(row.value(QStringLiteral("endTime")).toDouble(0.5), QStringLiteral("s"), true, foldTime);
         auto* leStep    = makeCalcEdit(row.value(QStringLiteral("stepSize")).toDouble(0.005), QStringLiteral("s"), true, foldTime);
         auto* lblFrames = new QLabel(foldTime);
-        lblFrames->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblFrames->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
         foldTime->addRow(new PanelLabel(QStringLiteral("结束时间:")), leEndTime);
         foldTime->addRow(new PanelLabel(QStringLiteral("输出步长:")), leStep);
         foldTime->addRow(lblFrames);
@@ -1290,10 +1690,17 @@ namespace MxMotionUi
                                      row.value(QStringLiteral("mnfUseStiffnessProjectionWeight")).toBool(false);
         cmbProjWeight->setCurrentIndex(initStiffWeight ? 1 : 0);
 
+        auto* spLinear=new QSpinBox(foldProjFlex);
+        spLinear->setObjectName("mxLinearizedSubsteps");
+        spLinear->setRange(0,64);spLinear->setSpecialValueText("自动");
+        spLinear->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        spLinear->setValue(row.value("linearizedSubsteps").toInt());
+        spLinear->setToolTip("线性化隐式欧拉每个输出间隔内的最少积分步数。0 表示自动。大转角、动作触发和收敛检查仍可加密。其他积分器不使用此项。");
         foldProjFlex->addRow(chkPosProj);
         foldProjFlex->addRow(new PanelLabel(QStringLiteral("投影迭代数:")),   spProjIters);
         foldProjFlex->addRow(new PanelLabel(QStringLiteral("柔体积分器:")),   cmbFlexInteg);
         foldProjFlex->addRow(new PanelLabel(QStringLiteral("最大内部步长:")), leMnfStep);
+        foldProjFlex->addRow(new PanelLabel(QStringLiteral("欧拉细分数:")), spLinear);
         foldProjFlex->addRow(new PanelLabel(QStringLiteral("接口投影权重:")), cmbProjWeight);
         panel->addSection(foldProjFlex);
 
@@ -1354,6 +1761,8 @@ namespace MxMotionUi
 
             foldStatic->setEnabled(aType != QLatin1String("Dynamic"));
             spProjIters->setEnabled(chkPosProj->isChecked());
+            spLinear->setEnabled(usesTimeInteg && (usePreset || ig=="EULER_IMPLICIT_LINEARIZED" ||
+                cmbFlexInteg->currentData().toString()=="EULER_IMPLICIT_LINEARIZED"));
             leMnfStep->setEnabled(cmbFlexInteg->currentData().toString() != QLatin1String("EULER_IMPLICIT_LINEARIZED"));
         };
         syncScenarioUi();
@@ -1410,6 +1819,8 @@ namespace MxMotionUi
                 updated.remove(QStringLiteral("mnfIntegratorType"));
             else
                 updated[QStringLiteral("mnfIntegratorType")] = flexIg;
+            if(spLinear->value()!=0 || updated.contains("linearizedSubsteps"))
+                updated["linearizedSubsteps"]=spLinear->value();
             updated[QStringLiteral("mnfMaxInternalStep")]              = std::max(1.0e-6, leMnfStep->value());
             updated[QStringLiteral("independentPositionProjection")]   = cmbProjWeight->currentData().toString();
             updated[QStringLiteral("mnfUseStiffnessProjectionWeight")] = (cmbProjWeight->currentIndex() == 1);
@@ -1442,7 +1853,7 @@ namespace MxMotionUi
         for (auto* ed : {leEndTime, leStep, leAlpha, leGamma, leBeta, leIntegTol, leSolverTol,
                          leStaticTol, leStaticConstrTol, leStaticDamping, leMnfStep})
             connect(ed, &QLineEdit::editingFinished, panel, [=] { saveScenarioLive(); });
-        for (QSpinBox* sp : {spIntegIters, spSolverIters, spStaticIters, spProjIters})
+        for (QSpinBox* sp : {spIntegIters, spSolverIters, spStaticIters, spProjIters, spLinear})
             connect(sp, qOverload<int>(&QSpinBox::valueChanged), panel, [=](int) { saveScenarioLive(); });
         for (QCheckBox* ck : {chkPreset, chkSolverVerbose, chkPosProj, chkHydSteady})
             connect(ck, &QCheckBox::toggled, panel, [=](bool) { syncScenarioUi(); saveScenarioLive(); });
@@ -1541,7 +1952,7 @@ namespace MxMotionUi
         topNavLay->addWidget(stepBar);
 
         auto* lblSummary = new QLabel(QStringLiteral("刚体 0 | 运动副 0 | 接触 0"), topNavWrap);
-        lblSummary->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblSummary->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
         topNavLay->addWidget(lblSummary);
         insertBeforeStretch(topNavWrap);
 
@@ -1628,7 +2039,7 @@ namespace MxMotionUi
 
         auto* lblFaceDetect = new QLabel(QStringLiteral("未拾取特征面"), sec2);
         lblFaceDetect->setWordWrap(true);
-        lblFaceDetect->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblFaceDetect->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
         sec2->addRow(lblFaceDetect);
 
         auto* cmbJointType = new QComboBox(sec2);
@@ -1701,7 +2112,7 @@ namespace MxMotionUi
         auto* sec3List = new MechMainWindow::FoldSection(QStringLiteral("候选接触对勾选"), page3);
         auto* lblContactStatus = new QLabel(QStringLiteral("尚未检索候选接触对"), sec3List);
         lblContactStatus->setWordWrap(true);
-        lblContactStatus->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblContactStatus->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
         sec3List->addRow(lblContactStatus);
 
         auto* tblCandidates = new QTableWidget(0, 3, sec3List);
@@ -2651,15 +3062,33 @@ namespace MxMotionUi
                 initRotMap[bs.bodyId] = q0;
             }
 
+            static constexpr int kGridDim = 12;
             struct TriWorld0 { QVector3D a, b, c, normal; };
             struct BodyMeshCache
             {
                 int bodyId = -1;
                 QVector3D pos0{0, 0, 0};
                 QQuaternion rot0;
+                QVector3D bmin0{ 1.0e9f,  1.0e9f,  1.0e9f};
+                QVector3D bmax0{-1.0e9f, -1.0e9f, -1.0e9f};
+                QVector3D invCell{1.0f, 1.0f, 1.0f};
+                bool hasValidBounds = false;
                 std::vector<QVector3D> samplePts;
                 std::vector<QVector3D> sampleNrms;
                 std::vector<TriWorld0> sampleTris;
+                std::vector<TriWorld0> fullTris;
+                std::vector<std::vector<uint32_t>> gridCells;
+                std::vector<std::vector<uint32_t>> yzRayCols;
+            };
+
+            auto expandBounds = [](BodyMeshCache& bc, const QVector3D& p) {
+                bc.bmin0.setX(std::min(bc.bmin0.x(), p.x()));
+                bc.bmin0.setY(std::min(bc.bmin0.y(), p.y()));
+                bc.bmin0.setZ(std::min(bc.bmin0.z(), p.z()));
+                bc.bmax0.setX(std::max(bc.bmax0.x(), p.x()));
+                bc.bmax0.setY(std::max(bc.bmax0.y(), p.y()));
+                bc.bmax0.setZ(std::max(bc.bmax0.z(), p.z()));
+                bc.hasValidBounds = true;
             };
 
             auto buildBodyCache = [&](int bid) -> BodyMeshCache {
@@ -2739,13 +3168,57 @@ namespace MxMotionUi
                     }
                     if (!allTris.empty())
                     {
-                        const std::size_t triCap = exactSurfaceProximity ? 220 : 96;
-                        const std::size_t triStep = std::max<std::size_t>(1, allTris.size() / triCap);
+                        for (const auto& tr : allTris)
+                        {
+                            expandBounds(bc, tr.a);
+                            expandBounds(bc, tr.b);
+                            expandBounds(bc, tr.c);
+                        }
+                        if (exactSurfaceProximity)
+                        {
+                            bc.fullTris = allTris;
+                            const float sx = std::max(1.0e-3f, bc.bmax0.x() - bc.bmin0.x());
+                            const float sy = std::max(1.0e-3f, bc.bmax0.y() - bc.bmin0.y());
+                            const float sz = std::max(1.0e-3f, bc.bmax0.z() - bc.bmin0.z());
+                            bc.invCell = QVector3D(float(kGridDim) / sx, float(kGridDim) / sy, float(kGridDim) / sz);
+                            bc.gridCells.assign(kGridDim * kGridDim * kGridDim, {});
+                            bc.yzRayCols.assign(kGridDim * kGridDim, {});
+                            auto clampCell = [](float v) -> int {
+                                return std::clamp(static_cast<int>(v), 0, kGridDim - 1);
+                            };
+                            for (uint32_t ti = 0; ti < static_cast<uint32_t>(bc.fullTris.size()); ++ti)
+                            {
+                                const auto& tr = bc.fullTris[ti];
+                                const float minX = std::min({tr.a.x(), tr.b.x(), tr.c.x()});
+                                const float maxX = std::max({tr.a.x(), tr.b.x(), tr.c.x()});
+                                const float minY = std::min({tr.a.y(), tr.b.y(), tr.c.y()});
+                                const float maxY = std::max({tr.a.y(), tr.b.y(), tr.c.y()});
+                                const float minZ = std::min({tr.a.z(), tr.b.z(), tr.c.z()});
+                                const float maxZ = std::max({tr.a.z(), tr.b.z(), tr.c.z()});
+                                const int ix0 = clampCell((minX - bc.bmin0.x()) * bc.invCell.x());
+                                const int ix1 = clampCell((maxX - bc.bmin0.x()) * bc.invCell.x());
+                                const int iy0 = clampCell((minY - bc.bmin0.y()) * bc.invCell.y());
+                                const int iy1 = clampCell((maxY - bc.bmin0.y()) * bc.invCell.y());
+                                const int iz0 = clampCell((minZ - bc.bmin0.z()) * bc.invCell.z());
+                                const int iz1 = clampCell((maxZ - bc.bmin0.z()) * bc.invCell.z());
+                                for (int iz = iz0; iz <= iz1; ++iz)
+                                {
+                                    for (int iy = iy0; iy <= iy1; ++iy)
+                                    {
+                                        bc.yzRayCols[iz * kGridDim + iy].push_back(ti);
+                                        for (int ix = ix0; ix <= ix1; ++ix)
+                                            bc.gridCells[(iz * kGridDim + iy) * kGridDim + ix].push_back(ti);
+                                    }
+                                }
+                            }
+                        }
+
+                        const std::size_t samplePtCap = exactSurfaceProximity ? 480 : 96;
+                        const std::size_t triStep = std::max<std::size_t>(1, allTris.size() / samplePtCap);
                         for (std::size_t ti = 0; ti < allTris.size(); ti += triStep)
                         {
                             const auto& tr = allTris[ti];
-                            if (exactSurfaceProximity)
-                                bc.sampleTris.push_back(tr);
+                            bc.sampleTris.push_back(tr);
                             bc.samplePts.push_back((tr.a + tr.b + tr.c) / 3.0f);
                             bc.sampleNrms.push_back(tr.normal);
                             bc.samplePts.push_back(tr.a);
@@ -2823,78 +3296,196 @@ namespace MxMotionUi
                 int frameBodyA = cachesA.front().bodyId;
                 int frameBodyB = cachesB.front().bodyId;
 
+                auto aabbOutsideDist = [](const QVector3D& p, const QVector3D& bmin, const QVector3D& bmax) -> double {
+                    const double dx = (p.x() < bmin.x()) ? (bmin.x() - p.x()) : ((p.x() > bmax.x()) ? (p.x() - bmax.x()) : 0.0);
+                    const double dy = (p.y() < bmin.y()) ? (bmin.y() - p.y()) : ((p.y() > bmax.y()) ? (p.y() - bmax.y()) : 0.0);
+                    const double dz = (p.z() < bmin.z()) ? (bmin.z() - p.z()) : ((p.z() > bmax.z()) ? (p.z() - bmax.z()) : 0.0);
+                    return std::sqrt(dx * dx + dy * dy + dz * dz);
+                };
+
+                // 闭合三角网格内点 +X 射线奇偶性判定（利用 YZ 空间分桶仅扫描单列三角面，微扰坐标规避边/顶点退化）
+                auto isPointInsideClosedMesh0 = [](const QVector3D& p0, const BodyMeshCache& dstBody) -> bool {
+                    if (dstBody.fullTris.empty() || dstBody.yzRayCols.empty())
+                        return false;
+                    const float px = p0.x();
+                    const float py = p0.y() + 1.371e-4f;
+                    const float pz = p0.z() + 2.713e-4f;
+                    const int iy = std::clamp(static_cast<int>((py - dstBody.bmin0.y()) * dstBody.invCell.y()), 0, kGridDim - 1);
+                    const int iz = std::clamp(static_cast<int>((pz - dstBody.bmin0.z()) * dstBody.invCell.z()), 0, kGridDim - 1);
+                    const auto& col = dstBody.yzRayCols[iz * kGridDim + iy];
+                    int hits = 0;
+                    for (uint32_t ti : col)
+                    {
+                        const auto& tr = dstBody.fullTris[ti];
+                        if (std::max({tr.a.x(), tr.b.x(), tr.c.x()}) <= px)
+                            continue;
+                        const float e1y = tr.b.y() - tr.a.y();
+                        const float e1z = tr.b.z() - tr.a.z();
+                        const float e2y = tr.c.y() - tr.a.y();
+                        const float e2z = tr.c.z() - tr.a.z();
+                        const float det = e1y * e2z - e1z * e2y;
+                        if (std::abs(det) < 1.0e-9f)
+                            continue;
+                        const float invDet = 1.0f / det;
+                        const float sy = py - tr.a.y();
+                        const float sz = pz - tr.a.z();
+                        const float u = (sy * e2z - sz * e2y) * invDet;
+                        if (u < 0.0f || u > 1.0f)
+                            continue;
+                        const float v = (e1y * sz - e1z * sy) * invDet;
+                        if (v < 0.0f || u + v > 1.0f)
+                            continue;
+                        const float hitX = tr.a.x() + u * (tr.b.x() - tr.a.x()) + v * (tr.c.x() - tr.a.x());
+                        if (hitX - px > 1.0e-4f)
+                            ++hits;
+                    }
+                    return (hits & 1) != 0;
+                };
+
+                auto mapWorldToRef0 = [&](const BodyMeshCache& bc, const QVector3D& pw) -> QVector3D {
+                    auto it = stateById.find(bc.bodyId);
+                    if (it == stateById.end()) return pw;
+                    const auto* bs = it->second;
+                    QQuaternion q(float(bs->rotation[0]), float(bs->rotation[1]), float(bs->rotation[2]), float(bs->rotation[3]));
+                    if (q.lengthSquared() < 1.0e-6f) q = QQuaternion();
+                    q.normalize();
+                    const QQuaternion dqInv = (q * bc.rot0.conjugated()).conjugated();
+                    const QVector3D curPos(float(bs->positionMm[0]), float(bs->positionMm[1]), float(bs->positionMm[2]));
+                    return bc.pos0 + dqInv.rotatedVector(pw - curPos);
+                };
+
+                std::vector<uint32_t> triSeenStamp;
+                uint32_t stampGen = 1;
+
+                auto testPointsAgainstBody = [&](const BodyMeshCache& srcBody,
+                                                 const BodyMeshCache& dstBody,
+                                                 bool swapOrderInReport) {
+                    const auto& dstTris = !dstBody.fullTris.empty() ? dstBody.fullTris : dstBody.sampleTris;
+                    if (exactSurfaceProximity && !dstTris.empty())
+                    {
+                        if (triSeenStamp.size() < dstBody.fullTris.size())
+                            triSeenStamp.assign(dstBody.fullTris.size(), 0);
+
+                        for (const QVector3D& pSrc0 : srcBody.samplePts)
+                        {
+                            const QVector3D pw = mapPt(srcBody, pSrc0);
+                            const QVector3D pInDst0 = mapWorldToRef0(dstBody, pw);
+                            double boxOutDist = 0.0;
+                            if (dstBody.hasValidBounds)
+                            {
+                                boxOutDist = aabbOutsideDist(pInDst0, dstBody.bmin0, dstBody.bmax0);
+                                if (boxOutDist > 0.0 && boxOutDist >= frameBestSigned)
+                                    continue;
+                            }
+
+                            double bestUnsigned = std::numeric_limits<double>::infinity();
+                            QVector3D bestCp0(0, 0, 0);
+                            for (const auto& tb : dstBody.sampleTris)
+                            {
+                                const QVector3D cp = closestPointOnTriangle3D(pInDst0, tb.a, tb.b, tb.c);
+                                const double dist = (pInDst0 - cp).length();
+                                if (dist < bestUnsigned)
+                                {
+                                    bestUnsigned = dist;
+                                    bestCp0 = cp;
+                                }
+                            }
+
+                            if (boxOutDist < 15.0 && bestUnsigned < 18.0 && !dstBody.gridCells.empty())
+                            {
+                                ++stampGen;
+                                if (stampGen == 0)
+                                {
+                                    std::fill(triSeenStamp.begin(), triSeenStamp.end(), 0);
+                                    stampGen = 1;
+                                }
+                                const float r = static_cast<float>(bestUnsigned) + 1.0e-3f;
+                                const int ix0 = std::clamp(static_cast<int>((pInDst0.x() - r - dstBody.bmin0.x()) * dstBody.invCell.x()), 0, kGridDim - 1);
+                                const int ix1 = std::clamp(static_cast<int>((pInDst0.x() + r - dstBody.bmin0.x()) * dstBody.invCell.x()), 0, kGridDim - 1);
+                                const int iy0 = std::clamp(static_cast<int>((pInDst0.y() - r - dstBody.bmin0.y()) * dstBody.invCell.y()), 0, kGridDim - 1);
+                                const int iy1 = std::clamp(static_cast<int>((pInDst0.y() + r - dstBody.bmin0.y()) * dstBody.invCell.y()), 0, kGridDim - 1);
+                                const int iz0 = std::clamp(static_cast<int>((pInDst0.z() - r - dstBody.bmin0.z()) * dstBody.invCell.z()), 0, kGridDim - 1);
+                                const int iz1 = std::clamp(static_cast<int>((pInDst0.z() + r - dstBody.bmin0.z()) * dstBody.invCell.z()), 0, kGridDim - 1);
+                                for (int iz = iz0; iz <= iz1; ++iz)
+                                {
+                                    for (int iy = iy0; iy <= iy1; ++iy)
+                                    {
+                                        for (int ix = ix0; ix <= ix1; ++ix)
+                                        {
+                                            for (uint32_t ti : dstBody.gridCells[(iz * kGridDim + iy) * kGridDim + ix])
+                                            {
+                                                if (triSeenStamp[ti] == stampGen)
+                                                    continue;
+                                                triSeenStamp[ti] = stampGen;
+                                                const auto& tb = dstBody.fullTris[ti];
+                                                const QVector3D cp = closestPointOnTriangle3D(pInDst0, tb.a, tb.b, tb.c);
+                                                const double dist = (pInDst0 - cp).length();
+                                                if (dist < bestUnsigned)
+                                                {
+                                                    bestUnsigned = dist;
+                                                    bestCp0 = cp;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!std::isfinite(bestUnsigned))
+                                continue;
+
+                            bool isInside = false;
+                            if (boxOutDist == 0.0 && bestUnsigned > 1.0e-4 && !dstBody.fullTris.empty())
+                                isInside = isPointInsideClosedMesh0(pInDst0, dstBody);
+
+                            const double signedD = isInside ? -bestUnsigned : bestUnsigned;
+                            if (signedD < 0.0)
+                            {
+                                const double pen = -signedD;
+                                frameProxyVol += pen * pen * pen;
+                            }
+                            if (signedD < frameBestSigned)
+                            {
+                                const QVector3D cpWorld = mapPt(dstBody, bestCp0);
+                                frameBestSigned = signedD;
+                                framePtA = swapOrderInReport ? cpWorld : pw;
+                                framePtB = swapOrderInReport ? pw : cpWorld;
+                                frameBodyA = swapOrderInReport ? dstBody.bodyId : srcBody.bodyId;
+                                frameBodyB = swapOrderInReport ? srcBody.bodyId : dstBody.bodyId;
+                            }
+                        }
+                    }
+                    else if (!swapOrderInReport)
+                    {
+                        for (const QVector3D& pSrc0 : srcBody.samplePts)
+                        {
+                            const QVector3D pa = mapPt(srcBody, pSrc0);
+                            for (const QVector3D& pb0 : dstBody.samplePts)
+                            {
+                                const QVector3D pb = mapPt(dstBody, pb0);
+                                const double d = (pa - pb).length();
+                                if (d < frameBestSigned)
+                                {
+                                    frameBestSigned = d;
+                                    framePtA = pa;
+                                    framePtB = pb;
+                                    frameBodyA = srcBody.bodyId;
+                                    frameBodyB = dstBody.bodyId;
+                                }
+                            }
+                        }
+                    }
+                };
+
                 for (const auto& ca : cachesA)
                 {
-                    std::vector<QVector3D> ptsA(ca.samplePts.size());
-                    for (std::size_t i = 0; i < ca.samplePts.size(); ++i)
-                        ptsA[i] = mapPt(ca, ca.samplePts[i]);
-
                     for (const auto& cb : cachesB)
                     {
                         if (ca.bodyId == cb.bodyId)
                             continue;
-
-                        if (exactSurfaceProximity && !cb.sampleTris.empty())
-                        {
-                            std::vector<TriWorld0> trisB(cb.sampleTris.size());
-                            for (std::size_t ti = 0; ti < cb.sampleTris.size(); ++ti)
-                            {
-                                trisB[ti].a = mapPt(cb, cb.sampleTris[ti].a);
-                                trisB[ti].b = mapPt(cb, cb.sampleTris[ti].b);
-                                trisB[ti].c = mapPt(cb, cb.sampleTris[ti].c);
-                                trisB[ti].normal = mapDir(cb, cb.sampleTris[ti].normal);
-                            }
-                            for (const QVector3D& pa : ptsA)
-                            {
-                                double ptBestSigned = std::numeric_limits<double>::infinity();
-                                QVector3D ptBestCp(0, 0, 0);
-                                for (const auto& tb : trisB)
-                                {
-                                    const QVector3D cp = closestPointOnTriangle3D(pa, tb.a, tb.b, tb.c);
-                                    const QVector3D diff = pa - cp;
-                                    const double dist = diff.length();
-                                    const float ndot = QVector3D::dotProduct(diff, tb.normal);
-                                    const double signedD = (ndot < -1.0e-3f && dist < 8.0) ? -dist : dist;
-                                    if (signedD < ptBestSigned)
-                                    {
-                                        ptBestSigned = signedD;
-                                        ptBestCp = cp;
-                                    }
-                                }
-                                if (ptBestSigned < 0.0)
-                                {
-                                    const double pen = -ptBestSigned;
-                                    frameProxyVol += pen * pen * pen;
-                                }
-                                if (ptBestSigned < frameBestSigned)
-                                {
-                                    frameBestSigned = ptBestSigned;
-                                    framePtA = pa;
-                                    framePtB = ptBestCp;
-                                    frameBodyA = ca.bodyId;
-                                    frameBodyB = cb.bodyId;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            for (const QVector3D& pa : ptsA)
-                            {
-                                for (const QVector3D& pb0 : cb.samplePts)
-                                {
-                                    const QVector3D pb = mapPt(cb, pb0);
-                                    const double d = (pa - pb).length();
-                                    if (d < frameBestSigned)
-                                    {
-                                        frameBestSigned = d;
-                                        framePtA = pa;
-                                        framePtB = pb;
-                                        frameBodyA = ca.bodyId;
-                                        frameBodyB = cb.bodyId;
-                                    }
-                                }
-                            }
-                        }
+                        testPointsAgainstBody(ca, cb, false);
+                        if (exactSurfaceProximity)
+                            testPointsAgainstBody(cb, ca, true);
                     }
                 }
 
@@ -3580,7 +4171,7 @@ namespace MxMotionUi
             }
 
             const double warnTh = spThreshold->value();
-            lblSum->setText(QStringLiteral("全局最小间隙: %1 mm | 最大干涉深度: %2 mm · 帧 #%3 @ %4 s")
+            lblSum->setText(QStringLiteral("全局最小间隙: %1 mm | 最大干涉深度: %2 mm · 第 %3 帧 · %4 s")
                 .arg(res.minDistanceMm, 0, 'f', 3)
                 .arg(res.maxPenetrationMm, 0, 'f', 3)
                 .arg(res.worstFrame + 1)
@@ -3806,9 +4397,9 @@ namespace MxMotionUi
         {
             payload.frameCount = static_cast<int>(m_lastResult.frames.size());
             payload.totalTimeSec = m_lastResult.frames.back().seconds;
-            payload.stepSizeSec = (payload.frameCount > 1)
-                ? (payload.totalTimeSec / static_cast<double>(payload.frameCount - 1))
-                : 0.005;
+            // 动作事件可能附加非等距帧，报告中的求解步长来自运行快照。
+            payload.stepSizeSec=m_lastPreparedInput.document.entity(QStringLiteral("scenarios"),m_lastResult.scenarioId)
+                                    .value(QStringLiteral("stepSize")).toDouble();
         }
         const auto diag = runFullDiagnostics(m_activeScenarioId);
         payload.topologySummary.push_back({QStringLiteral("运动体数量"), QStringLiteral("%1 · 活动 %2 / 固定 %3").arg(diag.totalBodies).arg(diag.movingBodies).arg(diag.fixedBodies)});
@@ -3823,7 +4414,7 @@ namespace MxMotionUi
 
         if (m_latestHotspotReport.valid)
         {
-            payload.flexHotspotSummary = QStringLiteral("全时程峰值: %1 %2 @ t = %3 s · 有限元节点 #%4")
+            payload.flexHotspotSummary = QStringLiteral("全时程峰值: %1 %2 @ t = %3 s · 有限元节点 %4")
                 .arg(m_latestHotspotReport.peakAbsSignedValue, 0, 'g', 5)
                 .arg(m_latestHotspotReport.unit)
                 .arg(m_latestHotspotReport.peakTimeSec, 0, 'f', 4)
@@ -3846,7 +4437,7 @@ namespace MxMotionUi
     // =========================================================================
     // 6. 1:1 还原原版 mMotionAnimationPanel 动画播放与 20 物理量柔性云图面板 & 模态检查器面板
     // =========================================================================
-    void MxMotionWorkbench::openAnimationAndContourPanel(bool defaultToVonMisesStress)
+    void MxMotionWorkbench::openAnimationAndContourPanel(bool defaultToVonMisesStress, bool inspectCables, bool dynamics)
     {
         auto* panelHost = MechCommon::panelHostRef();
         if (!panelHost)
@@ -3854,14 +4445,24 @@ namespace MxMotionUi
 
         panelHost->unEditInfoWindow();
         m_modalPreviewActive = false;
+        if (inspectCables) {
+            m_contourFlexScope=-4;
+            m_showFlexEnvelope=false;
+        }
         const bool hasRealFlex = (m_hasSolvedResult && !m_lastResult.flexBodies.empty());
         if (m_hasSolvedResult)
             m_postPlaybackViewActive = true;
         if (m_host.postRenderState)
             m_host.postRenderState->showMultibodySymbols = m_animShowSymbols;
-        if (defaultToVonMisesStress && hasRealFlex)
+        if (dynamics && hasRealFlex) {
+            const auto q=FlexReview::Q::CableBendUse;
+            m_contourQuantity=FlexReview::Envelope::available(m_lastResult,m_flexEvaluators,m_contourFlexScope,q)?
+                q:FlexReview::Envelope::preferred(m_lastResult,m_flexEvaluators,m_contourFlexScope,FlexReview::Q::CableCurvature);
+            setAnimationPlaying(false);
+        } else if (defaultToVonMisesStress && hasRealFlex)
         {
-            m_contourQuantity = MxMotionCore::FlexDynamicQuantity::VonMisesStress;
+            m_contourQuantity=FlexReview::Envelope::preferred(m_lastResult,m_flexEvaluators,m_contourFlexScope,
+                                                             FlexReview::Q::VonMisesStress);
             jumpToPeakFlexHotspotFrame();
         }
         syncViewportSymbolsAndPostFrame();
@@ -3871,9 +4472,6 @@ namespace MxMotionUi
         panel->setCommitBarVisible(false);
 
         const int totalFrames = m_hasSolvedResult ? static_cast<int>(m_lastResult.frames.size()) : 0;
-        const double totalEndTime = (m_hasSolvedResult && !m_lastResult.frames.empty())
-            ? m_lastResult.frames.back().seconds
-            : 0.0;
 
         auto formatPlaySpeedLabel = [](double spd) -> QString {
             return QStringLiteral("%1x").arg(QString::number(spd, 'g', 4));
@@ -3925,19 +4523,51 @@ namespace MxMotionUi
         frameSlider->setEnabled(totalFrames >= 2);
         frameSlider->setToolTip(QStringLiteral("拖动滑块实时定位至任意仿真时刻帧"));
         foldTimeline->addRow(frameSlider);
+        using Locator=MxMotionUiCommon::FrameLocator;
+        auto* locator=new Locator(foldTimeline,[this]()->Locator::Range{
+            if(!m_hasSolvedResult || m_lastResult.frames.empty())return {};
+            const auto& frames=m_lastResult.frames;
+            return {int(frames.size()),frames.front().seconds,frames.back().seconds};
+        },[this](double seconds,int frame){
+            if(!m_hasSolvedResult || m_lastResult.frames.empty())return;
+            setAnimationPlaying(false);
+            if(frame<0)seekAnimationTime(seconds);
+            else if(frame<int(m_lastResult.frames.size()))seekAnimationFrame(frame);
+        });
         panel->addSection(foldTimeline);
+        auto* cableStudy=new MechMainWindow::FoldSection("线缆检查",panel->bodyWidget(),QColor(),inspectCables);
+        panel->addSection(cableStudy);
 
         // ==================== 3. 播放设置（1:1 扁平行结构，严禁嵌套 QFormLayout，保护 <=250px 窄停靠面板） ====================
         auto* foldSettings = new MechMainWindow::FoldSection(QStringLiteral("播放设置"), panel->bodyWidget());
-        auto formatTimeText = [=](int /*fIdx*/) -> QString {
-            if (!m_hasSolvedResult || totalFrames <= 0)
+        auto formatTimeText = [this](int fIdx) -> QString {
+            if (!m_hasSolvedResult || m_lastResult.frames.empty())
                 return QStringLiteral("时间: 0.000 s / 0.000 s");
+            const auto& frames=m_lastResult.frames;
+            // 精度跟随相邻输出时刻。0.1 ms 等细步长必须能区分相邻帧。
+            int digits=3;
+            const int i=std::clamp(fIdx,0,static_cast<int>(frames.size())-1);
+            if(frames.size()>1) {
+                const auto end=std::max(i,1);
+                double dt=frames[end].seconds-frames[end-1].seconds;
+                if(i>0 && i+1<static_cast<int>(frames.size()))
+                    dt=std::min(dt,frames[i+1].seconds-frames[i].seconds);
+                if(dt>0. && std::isfinite(dt)) {
+                    double units=dt*1000.;
+                    while(digits<8 && (units<1.-1.e-7 ||
+                          (units<100. && std::abs(units-std::round(units))>1.e-7))) {
+                        ++digits;
+                        units*=10.;
+                    }
+                }
+            }
             return QStringLiteral("时间: %1 s / %2 s")
-                .arg(m_currentAnimTimeSec, 0, 'f', 3)
-                .arg(totalEndTime, 0, 'f', 3);
+                .arg(m_currentAnimTimeSec, 0, 'f', digits)
+                .arg(frames.back().seconds, 0, 'f', digits);
         };
         auto* timeLbl = new QLabel(formatTimeText(currentAnimationFrameIndex()), foldSettings);
-        foldSettings->addRow(timeLbl);
+        timeLbl->setObjectName(QStringLiteral("mxAnimTimeReadout"));
+        foldTimeline->addRow(timeLbl);
 
         auto* speedCombo = new QComboBox(foldSettings);
         speedCombo->setObjectName(QStringLiteral("motionPlaySpeedCombo"));
@@ -3992,67 +4622,43 @@ namespace MxMotionUi
         qtyCombo->setObjectName(QStringLiteral("originalMotionFlexContour"));
         MxMotionExt::makeComboCompactShrinkable(qtyCombo, 4);
         qtyCombo->setMinimumWidth(48);
-        auto appendQtyOption = [qtyCombo](MxMotionCore::FlexDynamicQuantity q) {
-            const QString u = MxMotionCore::flexQuantityUnit(q);
-            const QString nm = MxMotionCore::flexQuantityDisplayName(q);
-            const QString txt = (u == QLatin1String("-") || u.isEmpty())
-                ? nm
-                : QStringLiteral("%1 · %2").arg(nm, u);
-            const int idx = qtyCombo->count();
-            qtyCombo->addItem(txt, static_cast<int>(q));
-            qtyCombo->setItemData(idx, txt, Qt::ToolTipRole);
-        };
-        // 第 0 项 = 整体位移，第 1 项 = 弹性变形（默认），随后为局部相对变形与全部动应力/动应变分量
-        appendQtyOption(MxMotionCore::FlexDynamicQuantity::DisplacementTotal);
-        appendQtyOption(MxMotionCore::FlexDynamicQuantity::DisplacementElastic);
-        appendQtyOption(MxMotionCore::FlexDynamicQuantity::DisplacementLocal);
-        for (const auto& qm : MxMotionCore::allFlexQuantities())
-        {
-            if (qm.quantity != MxMotionCore::FlexDynamicQuantity::DisplacementTotal &&
-                qm.quantity != MxMotionCore::FlexDynamicQuantity::DisplacementElastic &&
-                qm.quantity != MxMotionCore::FlexDynamicQuantity::DisplacementLocal)
-            {
-                appendQtyOption(qm.quantity);
-            }
-        }
-        int initQtyIdx = qtyCombo->findData(static_cast<int>(m_contourQuantity));
-        if (initQtyIdx < 0)
-            initQtyIdx = 1;
-        qtyCombo->setCurrentIndex(initQtyIdx);
-        qtyCombo->setToolTip(QStringLiteral(
-            "选择柔性体三维动态云图物理量：支持整体位移与弹性变形 · mm、\n"
-            "Von Mises / Tresca / 主应力及 6 应力分量 · MPa、等效弹性应变及 6 工程应变分量。"));
-
+        auto* qtyGroup=new QComboBox(foldSettings);
+        qtyGroup->setObjectName("motionFlexContourGroup");
+        MxMotionExt::makeComboCompactShrinkable(qtyGroup,4);
+        qtyGroup->setToolTip("选择位移、应力、应力分量或应变。");
         auto* scopeCombo = new QComboBox(foldSettings);
         scopeCombo->setObjectName(QStringLiteral("originalMotionFlexScope"));
         MxMotionExt::makeComboCompactShrinkable(scopeCombo, 4);
         scopeCombo->setMinimumWidth(48);
-        scopeCombo->addItem(QStringLiteral("色标范围: 全部柔体统一量程"), -1);
-        scopeCombo->addItem(QStringLiteral("色标范围: 各柔体独立归一化"), -2);
-        for (std::size_t fi = 0; fi < m_lastResult.flexBodies.size(); ++fi)
-        {
-            const int bid = m_lastResult.flexBodies[fi].bodyId;
-            const QString bNm = m_motionDoc.entity(QStringLiteral("bodies"), bid)
-                .value(QStringLiteral("name")).toString(QStringLiteral("柔性体_%1").arg(fi + 1));
-            const QString itemTxt = QStringLiteral("色标范围: %1").arg(bNm);
-            const int sIdx = scopeCombo->count();
-            scopeCombo->addItem(itemTxt, static_cast<int>(fi));
-            scopeCombo->setItemData(sIdx, itemTxt, Qt::ToolTipRole);
+        scopeCombo->addItem("全部构件（统一色标）",-1);
+        const bool hasStructure=std::any_of(m_lastResult.flexBodies.begin(),m_lastResult.flexBodies.end(),
+                                             [](const auto& b){return b.bodyId>-10000;});
+        const bool hasCables=std::any_of(m_lastResult.flexBodies.begin(),m_lastResult.flexBodies.end(),
+                                         [](const auto& b){return b.bodyId<=-10000;});
+        if (m_lastResult.flexBodies.size()>1) scopeCombo->addItem("全部构件（独立色标）",-2);
+        if (hasStructure) scopeCombo->addItem("结构柔性体",-3);
+        if (hasCables) scopeCombo->addItem("线缆与拉索",-4);
+        for (std::size_t fi=0;fi<m_lastResult.flexBodies.size();++fi) {
+            const int body=m_lastResult.flexBodies[fi].bodyId;
+            const QString label=FlexReview::name(m_lastPreparedInput.document,body);
+            scopeCombo->addItem(label,int(fi));
+            scopeCombo->setItemData(scopeCombo->count()-1,label,Qt::ToolTipRole);
         }
         if (const int scIdx = scopeCombo->findData(m_contourFlexScope); scIdx >= 0)
             scopeCombo->setCurrentIndex(scIdx);
-        scopeCombo->setEnabled(m_lastResult.flexBodies.size() > 1);
-        scopeCombo->setToolTip(QStringLiteral(
-            "全部柔体统一量程：所有柔性体共用同一物理色标，直观对比各构件绝对量级。\n"
-            "各柔体独立归一化：各柔性体按自身范围独立映射 0~100% 满色阶。\n"
-            "指定单个柔性体：色标按所选柔性体的真实物理量程定标，其余构件半透明聚焦。"));
-
+        scopeCombo->setToolTip("统一色标可直接比较数值。独立色标将各构件按各自的范围着色。");
+        const auto showScale=[=]() {
+            return hasStructure && m_contourFlexScope!=-4 &&
+                (m_contourFlexScope<0 || (m_contourFlexScope<int(m_lastResult.flexBodies.size()) &&
+                m_lastResult.flexBodies[m_contourFlexScope].bodyId>-10000));
+        };
         auto* scaleSpin = new QDoubleSpinBox(foldSettings);
         scaleSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
         scaleSpin->setRange(1.0, 500.0);
         scaleSpin->setDecimals(1);
         scaleSpin->setSuffix(QStringLiteral(" ×"));
         scaleSpin->setValue(m_deformScale);
+        scaleSpin->setToolTip("放大结构柔性体的弹性变形。线缆始终按实际位置显示。");
 
         auto* cmapCombo = new QComboBox(foldSettings);
         MxMotionExt::makeComboCompactShrinkable(cmapCombo, 4);
@@ -4062,27 +4668,23 @@ namespace MxMotionUi
         cmapCombo->addItem(QStringLiteral("正负对称"), static_cast<int>(MxRender::ContourColormapKind::CoolWarm));
         cmapCombo->setCurrentIndex(static_cast<int>(m_colormapKind));
 
-        auto formatHotspotCard = [this]() -> QString {
-            if (!m_latestHotspotReport.valid)
-                return QStringLiteral("全程峰值: —");
-            const QString u = (m_latestHotspotReport.unit == QLatin1String("-")) ? QString() : m_latestHotspotReport.unit;
-            return QStringLiteral("全程峰值: %1 %2\n节点 #%3 · 帧 %4 · %5 s")
-                .arg(m_latestHotspotReport.peakAbsSignedValue, 0, 'g', 4)
-                .arg(u)
-                .arg(m_latestHotspotReport.resolvedNodeIndex + 1)
-                .arg(m_latestHotspotReport.peakFrameIndex + 1)
-                .arg(m_latestHotspotReport.peakTimeSec, 0, 'f', 3);
+        auto formatHotspotCard = [this,scopeCombo]() -> QString {
+            const auto& g=m_latestHotspotReport;
+            if (!g.valid) return QStringLiteral("所选构件没有可恢复的结果，请检查网格和时程。");
+            const auto text=scopeCombo->itemText(scopeCombo->findData(g.flexIndex));
+            const auto unit=g.unit==QLatin1String("-")?QString():g.unit;
+            return QString("峰值 %1 %2 · %3\n节点 %4 · 第 %5 帧 · %6 s\n%7/%8 个构件%9")
+                .arg(g.peakAbsSignedValue,0,'g',6).arg(unit,text)
+                .arg(g.nodeNumber).arg(g.peakFrameIndex+1).arg(g.peakTimeSec,0,'g',8)
+                .arg(g.includedBodies).arg(g.selectedBodies)
+                .arg(g.incompleteCoverage?" · 数据不全，仅统计有效帧":" · 全部记录帧");
         };
         auto* hotspotLbl = new QLabel(formatHotspotCard(), foldSettings);
         hotspotLbl->setObjectName(QStringLiteral("motionFlexPeakSummary"));
         hotspotLbl->setWordWrap(true);
         hotspotLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        hotspotLbl->setStyleSheet(QStringLiteral(
-            "QLabel { font-size: 12px; color: %1; background-color: %2; border: 1px solid %3; "
-            "border-radius: 4px; padding: 4px 6px; }")
-            .arg(MxFunctions::UiPalette::textHex(),
-                 MxFunctions::UiPalette::panelHex(),
-                 MxFunctions::UiPalette::borderHex()));
+        hotspotLbl->setTextFormat(Qt::PlainText);
+        hotspotLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
         auto* btnPeak = new QPushButton(QStringLiteral("定位极值帧"), foldSettings);
         btnPeak->setObjectName(QStringLiteral("motionJumpFlexPeakBtn"));
@@ -4090,19 +4692,79 @@ namespace MxMotionUi
         btnPeak->setToolTip(QStringLiteral("一键跳转时间轴与三维云图至当前物理量的全程峰值时刻"));
 
         foldSettings->addRow(chkAdaptiveScale);
-        foldSettings->addRow(qtyCombo);
-        foldSettings->addRow(scopeCombo);
+        foldSettings->addRow(new PanelLabel(QStringLiteral("显示范围:")),scopeCombo);
+        foldSettings->addRow(new PanelLabel(QStringLiteral("类别:")),qtyGroup);
+        foldSettings->addRow(new PanelLabel(QStringLiteral("物理量:")),qtyCombo);
         foldSettings->addRow(new PanelLabel(QStringLiteral("变形放大:")), scaleSpin);
         foldSettings->addRow(new PanelLabel(QStringLiteral("色标方案:")), cmapCombo);
         foldSettings->addRow(hotspotLbl);
         foldSettings->addRow(btnPeak);
+        auto* envelopeRow=new QWidget(foldSettings);
+        auto* envelopeLayout=new QHBoxLayout(envelopeRow);
+        envelopeLayout->setContentsMargins(0,0,0,0);
+        envelopeLayout->setSpacing(6);
+        auto* envelopeButton=new QPushButton("峰值包络",envelopeRow);
+        auto* exportEnvelope=new QPushButton("导出包络",envelopeRow);
+        envelopeButton->setCheckable(true);
+        envelopeButton->setObjectName("mxMotionFlexEnvelope");
+        exportEnvelope->setObjectName("mxMotionFlexEnvelopeCsv");
+        envelopeButton->setToolTip("在参考网格上显示各节点跨全部记录帧的绝对峰值，保留正负号。再次点击、跳帧或播放可返回瞬时云图。");
+        exportEnvelope->setToolTip("导出当前物理量的节点包络、对应时刻、帧号和数据覆盖情况。");
+        for (auto* button : {envelopeButton,exportEnvelope}) {
+            MxMotionExt::styleMotionSecondaryButton(button);
+            envelopeLayout->addWidget(button,1);
+        }
+        foldSettings->addRow(envelopeRow);
+        auto* cableBends = new MxMotionExt::CableBendPanel(foldSettings,
+            [this](const MotionOcc::BendSample& target,const MotionOcc::RigidResult* source,const QString& run) {
+                const auto* result=lastSolvedResult();
+                if (!result || source!=result || run!=result->runId || target.frame<0 ||
+                    size_t(target.frame)>=result->frames.size() || target.time!=result->frames[target.frame].seconds) return;
+                setAnimationPlaying(false);
+                seekAnimationFrame(target.frame);
+            });
+        using CableStudy=MxMotionExt::MotionCableStudyPanel;
+        auto* gapLimit=makeCalcEdit(0.,"mm",true,cableStudy);
+        cableBends->bindStudy(new CableStudy(cableStudy,gapLimit,
+            [this]() -> CableStudy::View {
+                const auto geometry=m_lastPreparedInput.geometry;
+                return {lastSolvedResult(),&m_lastPreparedInput.document,geometry?geometry->cableParts:nullptr,
+                        isHistoricalResult()?nullptr:&m_lastPreparedInput};
+            },[this](double t) {
+                setAnimationPlaying(false);
+                seekAnimationTime(t);
+            },[this,openedByCable=false](const MxMotionExt::CableHistory* lines) mutable {
+                if (!lines) {
+                    const bool restored=!m_plotWidget || m_plotWidget->displayCableHistory(nullptr);
+                    if (openedByCable && m_plotDock) m_plotDock->toggleView(false);
+                    openedByCable=false;
+                    return restored;
+                }
+                const bool wasClosed=!m_plotDock || m_plotDock->isClosed();
+                ensurePlotDockCreated();
+                if (!m_plotDock || !m_plotWidget || !m_plotWidget->displayCableHistory(lines)) return false;
+                openedByCable=openedByCable || wasClosed;
+                m_plotDock->toggleView(true);
+                if (auto* area=m_plotDock->dockAreaWidget()) area->setCurrentDockWidget(m_plotDock);
+                m_plotWidget->setPlaybackCursorTime(m_currentAnimTimeSec);
+                return true;
+            }));
 
         for (QWidget* fw : std::initializer_list<QWidget*>{
-                 chkAdaptiveScale, qtyCombo, scopeCombo, scaleSpin, cmapCombo, hotspotLbl, btnPeak})
+                 chkAdaptiveScale, qtyCombo, scopeCombo, scaleSpin, cmapCombo, hotspotLbl, btnPeak, envelopeRow})
         {
             foldSettings->setRowVisible(fw, hasRealFlex);
         }
-        foldSettings->refreshLayout();
+        const auto refreshQuantities=[=](int group=-1) {
+            FlexReview::populate(qtyGroup,qtyCombo,m_lastResult,m_flexEvaluators,m_contourFlexScope,m_contourQuantity,group);
+            if (qtyCombo->currentIndex()>=0) m_contourQuantity=static_cast<FlexReview::Q>(qtyCombo->currentData().toInt());
+            chkAdaptiveScale->setEnabled(m_contourQuantity!=FlexReview::Q::CableBendUse);
+            foldSettings->setRowVisible(qtyGroup,hasRealFlex && qtyGroup->count()>1);
+            foldSettings->setRowVisible(scopeCombo,hasRealFlex && m_lastResult.flexBodies.size()>1);
+            foldSettings->setRowVisible(scaleSpin,hasRealFlex && showScale());
+            foldSettings->refreshLayout();
+        };
+        refreshQuantities();
         panel->addSection(foldSettings);
 
         // ==================== 4. 图像与动画输出（1:1 原版单行双按钮） ====================
@@ -4165,15 +4827,23 @@ namespace MxMotionUi
             const QString mName = mo.value(QStringLiteral("name")).toString(QStringLiteral("标记点_%1").arg(mid + 1));
             auto* mChk = new QCheckBox(mName, foldMarkerTrace);
             mChk->setProperty("mxMarkerId", mid);
+            mChk->setToolTip(mName);
             mChk->setChecked(trackedMarkersPtr->contains(mid));
             foldMarkerTrace->addRow(mChk);
             markerChksPtr->push_back(mChk);
         }
 
+        auto tracePalette=std::make_shared<QMap<int,QColor>>(MotionTraceLegend::colors(*trackedMarkersPtr));
+        MotionTraceLegend::update(*markerChksPtr,*tracePalette);
         auto* btnClearTraces = new QPushButton(QStringLiteral("清除追踪"), foldMarkerTrace);
         btnClearTraces->setToolTip(QStringLiteral("清除三维视口中全部已绘制的标记点运动轨迹线"));
         MxMotionExt::styleMotionSecondaryButton(btnClearTraces);
         foldMarkerTrace->addRow(btnClearTraces);
+        auto* geometry=new QPushButton("测点轨迹…",foldMarkerTrace);
+        geometry->setToolTip("选择测点、参考系和时间区间，创建并导出轨迹。");
+        MxMotionExt::styleMotionSecondaryButton(geometry);
+        foldMarkerTrace->addRow(geometry);
+        connect(geometry,&QPushButton::clicked,panel,[this]{openMotionGeometryPanel();});
         panel->addSection(foldMarkerTrace);
 
         // ==================== 7. 视图与显示辅助（默认收起，收纳扩展视角跟随与符号/轨迹/色带开关） ====================
@@ -4234,7 +4904,6 @@ namespace MxMotionUi
                 }
 
                 const int curF = currentAnimationFrameIndex();
-                int colorIdx = 0;
                 for (const auto& mv : m_motionDoc.collection(QStringLiteral("markers")))
                 {
                     const QJsonObject mo = mv.toObject();
@@ -4246,20 +4915,26 @@ namespace MxMotionUi
                         ? mo.value(QStringLiteral("localPosition"))
                         : (mo.contains(QStringLiteral("origin")) ? mo.value(QStringLiteral("origin")) : mo.value(QStringLiteral("position")));
                     const QVector3D localOrigin = readVec3Json(posVal);
-                    const QVector3D world0 = bodyLocalToWorldPoint(bid, localOrigin);
+                    const QVector3D world0 = localOrigin;
                     const QVector3D bodyPos0 = initPosMap.count(bid)
                         ? initPosMap[bid]
                         : readVec3Json(m_motionDoc.entity(QStringLiteral("bodies"), bid).value(QStringLiteral("centerOfMass")));
                     const QQuaternion bodyRot0 = initRotMap.count(bid) ? initRotMap[bid] : QQuaternion();
 
                     MxRender::TrajectoryTrail3D trail;
-                    trail.color = QColor::fromHsv((28 + colorIdx * 67) % 360, 215, 235);
-                    ++colorIdx;
+                    trail.color = tracePalette->value(mid);
+                    const MotionOcc::ResultChannel* positions=nullptr;
+                    for(const auto& ch:m_lastResult.channels)
+                        if(ch.sourceType=="markers" && ch.sourceId==mid && ch.variable=="Position" &&
+                           ch.components==3 && ch.values.size()==3*m_lastResult.frames.size()) {positions=&ch;break;}
                     trail.points.reserve(m_lastResult.frames.size());
                     for (const auto& fr : m_lastResult.frames)
                     {
                         QVector3D ptW = world0;
-                        if (bid >= 0)
+                        if(positions) {
+                            const auto* v=&positions->values[3*trail.points.size()];
+                            ptW=QVector3D(float(v[0]),float(v[1]),float(v[2]));
+                        } else if (bid >= 0)
                         {
                             for (const auto& bs : fr.bodies)
                             {
@@ -4284,6 +4959,8 @@ namespace MxMotionUi
         };
 
         auto persistTrackedMarkers = [=] {
+            *tracePalette=MotionTraceLegend::colors(*trackedMarkersPtr);
+            MotionTraceLegend::update(*markerChksPtr,*tracePalette);
             if (m_activeScenarioId < 0)
                 return;
             QJsonObject sc = m_motionDoc.entity(QStringLiteral("scenarios"), m_activeScenarioId);
@@ -4299,29 +4976,51 @@ namespace MxMotionUi
         auto refreshHotspotSummary = [=] {
             if (!hasRealFlex || m_flexEvaluators.empty())
                 return;
-            const int scopeVal = comboInt(scopeCombo, -1);
-            const std::size_t evalIdx = (scopeVal >= 0 && static_cast<std::size_t>(scopeVal) < m_flexEvaluators.size() &&
-                                         static_cast<std::size_t>(scopeVal) < m_lastResult.flexBodies.size())
-                ? static_cast<std::size_t>(scopeVal)
-                : 0;
-            const auto g = m_flexEvaluators[evalIdx].evaluateVirtualGauge(
-                m_lastResult.flexBodies[evalIdx], m_lastResult.frames, m_contourQuantity, -1);
-            if (g.valid)
-            {
-                m_latestHotspotReport = g;
-                hotspotLbl->setText(formatHotspotCard());
-            }
+            updateFlexPeak();
+            hotspotLbl->setText(formatHotspotCard());
+            btnPeak->setEnabled(m_latestHotspotReport.valid);
+            envelopeRow->setEnabled(m_latestHotspotReport.valid);
+            envelopeButton->setChecked(m_showFlexEnvelope);
         };
         refreshHotspotSummary();
 
         auto syncSliderReadout = [=] {
             const int fIdx = currentAnimationFrameIndex();
+            // 弯曲和夹点位置对应实际保存帧，无时刻含义的包络帧不叠加标记。
+            QSet<int> cableIds;
+            const auto* result=lastSolvedResult();
+            if (result && !m_showFlexEnvelope) {
+                for (size_t i=0;i<result->flexBodies.size();++i) {
+                    const int body=result->flexBodies[i].bodyId;
+                    if (body<=-10000 && body>-20000 &&
+                        MxMotionCore::FlexFieldEnvelope::includes(m_contourFlexScope,int(i),body))
+                        cableIds.insert(-10000-body);
+                }
+            }
+            const auto marks=cableBends->displayBends(m_lastPreparedInput.document,result,m_contourFlexScope,
+                                                       cableIds,fIdx,m_currentAnimTimeSec);
+            std::vector<MxRender::TransientPointMarker3D> points;
+            const bool inspectSegment=MotionOcc::CableField::Contour::field(int(m_contourQuantity));
+            for (const auto& p:marks.violations) points.push_back({p,QColor(219,51,38),inspectSegment?4.5f:11.f});
+            for (const auto& p:marks.selected) points.push_back({p,QColor(250,175,31),inspectSegment?5.f:12.f});
+            setPanelTransientMarkers(points);
+            envelopeButton->setChecked(m_showFlexEnvelope);
+            envelopeButton->setText(m_showFlexEnvelope?"返回单帧":"峰值包络");
+            scaleSpin->setEnabled(!m_showFlexEnvelope);
             const bool playing = isAnimationPlaying();
             QSignalBlocker b(frameSlider);
+            const int count=m_hasSolvedResult?static_cast<int>(m_lastResult.frames.size()):0;
+            if(frameSlider->maximum()!=std::max(0,count-1) || locator->isEnabled()!=(count>0))locator->refresh();
+            frameSlider->setRange(0,std::max(0,count-1));
+            frameSlider->setEnabled(count>=2);
             frameSlider->setValue(fIdx);
-            timeLbl->setText(formatTimeText(fIdx));
-            btnPlay->setEnabled(totalFrames >= 2 && !playing);
-            btnPause->setEnabled(totalFrames >= 2 && playing);
+            timeLbl->setText(m_showFlexEnvelope?QString("节点峰值包络"):formatTimeText(fIdx));
+            timeLbl->setToolTip(m_showFlexEnvelope || !count ? QString() :
+                QString("第 %1 帧，共 %2 帧，时刻 %3 s").arg(fIdx+1).arg(count).arg(m_currentAnimTimeSec,0,'g',12));
+            btnPlay->setEnabled(count >= 2 && !playing);
+            btnPause->setEnabled(count >= 2 && playing);
+            btnStop->setEnabled(count>0);
+            btnExportVideo->setEnabled(count>=2);
             if (m_plotWidget)
             {
                 if (chkFollowCurveMark->isChecked())
@@ -4332,6 +5031,7 @@ namespace MxMotionUi
             if (!trackedMarkersPtr->isEmpty())
                 refreshViewportPostOverlays();
         };
+        cableBends->onDeselect(syncSliderReadout);
 
         if (m_plotWidget)
         {
@@ -4342,15 +5042,15 @@ namespace MxMotionUi
                     return;
                 setAnimationPlaying(false);
                 seekAnimationTime(tSec);
-                syncSliderReadout();
             }, Qt::UniqueConnection);
         }
 
         connect(&m_animTimer, &QTimer::timeout, panel, syncSliderReadout);
+        connect(this, &MxMotionWorkbench::playbackPositionChanged, panel, syncSliderReadout);
 
         connect(btnPlay, &QPushButton::clicked, panel, [=] {
-            if (totalFrames < 2) return;
-            if (!m_animLoop && currentAnimationFrameIndex() >= totalFrames - 1)
+            if (!m_hasSolvedResult || m_lastResult.frames.size()<2) return;
+            if (!m_animLoop && currentAnimationFrameIndex() >= static_cast<int>(m_lastResult.frames.size()) - 1)
                 seekAnimationFrame(0);
             setAnimationPlaying(true);
             syncSliderReadout();
@@ -4364,23 +5064,23 @@ namespace MxMotionUi
             seekAnimationFrame(0);
             syncSliderReadout();
         });
+        connect(envelopeButton,&QPushButton::clicked,panel,[=](bool enabled) {
+            setFlexEnvelopeVisible(enabled);
+            syncSliderReadout();
+        });
+        connect(exportEnvelope,&QPushButton::clicked,panel,[=] {
+            const auto path=QFileDialog::getSaveFileName(m_host.mainWindow,"导出节点包络","节点峰值包络.csv","CSV 文件 (*.csv)");
+            if (path.isEmpty()) return;
+            QString error;
+            if (!exportFlexEnvelope(path,error))
+                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow,"导出节点包络",error);
+        });
         connect(btnPeak, &QPushButton::clicked, panel, [=] {
             setAnimationPlaying(false);
-            if (jumpToPeakFlexHotspotFrame())
-                syncSliderReadout();
+            jumpToPeakFlexHotspotFrame();
         });
-        connect(frameSlider, &QSlider::valueChanged, panel, [=](int fIdx) {
+        connect(frameSlider, &QSlider::valueChanged, panel, [this](int fIdx) {
             seekAnimationFrame(fIdx);
-            timeLbl->setText(formatTimeText(fIdx));
-            if (m_plotWidget)
-            {
-                if (chkFollowCurveMark->isChecked())
-                    m_plotWidget->setPlaybackCursorTime(m_currentAnimTimeSec);
-                else
-                    m_plotWidget->clearPlaybackCursor();
-            }
-            if (!trackedMarkersPtr->isEmpty())
-                refreshViewportPostOverlays();
         });
 
         auto applySpeedText = [=](const QString& rawText) {
@@ -4461,19 +5161,31 @@ namespace MxMotionUi
             m_contourAdaptiveScale = on;
             refreshViewportPostOverlays();
         });
+        connect(qtyGroup,qOverload<int>(&QComboBox::currentIndexChanged),panel,[=] {
+            refreshQuantities(qtyGroup->currentData().toInt());
+            setContourQuantity(m_contourQuantity);
+            refreshHotspotSummary();
+            syncSliderReadout();
+            refreshViewportPostOverlays();
+        });
         connect(qtyCombo, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=] {
             setContourQuantity(static_cast<MxMotionCore::FlexDynamicQuantity>(qtyCombo->currentData().toInt()));
+            chkAdaptiveScale->setEnabled(m_contourQuantity!=FlexReview::Q::CableBendUse);
             refreshHotspotSummary();
+            syncSliderReadout();
             refreshViewportPostOverlays();
         });
         connect(scopeCombo, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) {
             const int scopeVal = comboInt(scopeCombo, -1);
+            m_showFlexEnvelope=false;
             m_contourFlexScope = scopeVal;
+            refreshQuantities();
             if (scopeVal >= 0 && static_cast<std::size_t>(scopeVal) < m_lastResult.flexBodies.size())
                 applyTemporaryFlexFocusGhosting(m_lastResult.flexBodies[static_cast<std::size_t>(scopeVal)].bodyId);
             else
                 restoreTemporaryFlexFocusGhosting();
             refreshHotspotSummary();
+            syncSliderReadout();
             refreshViewportPostOverlays();
         });
         connect(cmapCombo, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=] {
@@ -4550,8 +5262,10 @@ namespace MxMotionUi
         });
 
         // 1:1 对齐原版 uneditAnimationPanel：退出面板时停止定时器、恢复构件初始装配位姿、恢复前处理三维多体符号显示、收起云图图例并移除曲线跟随游标
-        panel->setTeardownCallback([this] {
+        panel->setTeardownCallback([this,cableBends] {
             setAnimationPlaying(false);
+            cableBends->clear();
+            setPanelTransientMarkers({});
             m_postPlaybackViewActive = false;
             if (m_host.postRenderState)
                 m_host.postRenderState->showMultibodySymbols = true;
@@ -4567,6 +5281,48 @@ namespace MxMotionUi
         refreshViewportPostOverlays();
         panelHost->setMainWidget(panel);
         panelHost->activatePanelDock();
+        cableBends->bindOptimization(makeCalcEdit(10.,"mm",true,cableStudy),
+            [this](const QJsonObject& before,const QJsonObject& after) {
+                if (isHistoricalResult() || !lastSolvedResult()) return false;
+                auto next=m_motionDoc;
+                if (!MotionOcc::CableArchStudy::replace(next,before,after)) return false;
+                setAnimationPlaying(false);
+                commitMotionDocument(std::move(next),QStringLiteral("优化线缆余量"));
+                return true;
+            },[this]{return m_plotWidget && m_plotWidget->isVisible();});
+        cableBends->bindContour(qtyCombo,qtyGroup,[this](int id) {
+            auto* vp=m_host.primaryViewport;
+            const auto* result=lastSolvedResult();
+            if (!vp || !result) return;
+            if (id==-1) {CableView::scene(vp);return;}
+                CableView::Extent projected(vp->camera());
+            MxGeo::BBox3D box;
+            bool any=false;
+            for (const auto& body:result->flexBodies) if (body.bodyId<=-10000 && body.bodyId>-20000 && (id==-2 || -10000-body.bodyId==id))
+                for (const auto& frame:body.nodePositions)
+                    for (size_t k=0;k+2<frame.size();k+=3) {
+                        const auto p=QVector3D(float(frame[k]),float(frame[k+1]),float(frame[k+2]));
+                        if (!qIsFinite(p.lengthSquared())) continue;
+                        projected.add(p);
+                        if (!any) {box.minPt=box.maxPt=p;any=true;}
+                        for (int j=0;j<3;++j) {
+                            box.minPt[j]=std::min(box.minPt[j],p[j]);
+                            box.maxPt[j]=std::max(box.maxPt[j],p[j]);
+                        }
+                    }
+            if (!any) return;
+            const float margin=.045f*(box.maxPt-box.minPt).length();
+            box.minPt-=QVector3D(margin,margin,margin);
+            box.maxPt+=QVector3D(margin,margin,margin);
+            vp->camera().fitBounds(box);
+                projected.apply(vp,1.24f);
+            vp->update();
+            MxRender::MxBgfxContext::instance().requestFrame();
+        });
+        syncSliderReadout();
+        if (dynamics) {
+            if (auto* mode=cableStudy->findChild<QComboBox*>("mxCableStudyMode")) mode->setCurrentIndex(4);
+        }
     }
 
     namespace
@@ -4831,7 +5587,9 @@ namespace MxMotionUi
             MotionOcc::RigidFlexResult modalRes;
             if (!inspectAutoFlexModes(autoFlexId, modalRes, &err))
             {
+                if(err.isEmpty())err=QStringLiteral("请先定义柔性体并检查体网格与接口节点。");
                 logMessage(QStringLiteral("[模态检查器] ") + err);
+                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow,QStringLiteral("模态检查器"),err);
                 return;
             }
             m_modalPreviewData = std::move(modalRes);
@@ -4963,9 +5721,9 @@ namespace MxMotionUi
         btnOpenDualDlg->setToolTip(QStringLiteral("打开 1080×720 独立双栏窗口同时检视模态频率表与三维动态振型"));
         MxMotionExt::styleMotionPrimaryButton(btnOpenDualDlg, false);
 
-        auto* btnExportCsv = new QPushButton(QStringLiteral("导出固有频率与模态摘要 CSV…"), attachSec);
+        auto* btnExportCsv = new QPushButton(QStringLiteral("导出频率与节点振型 CSV…"), attachSec);
         btnExportCsv->setObjectName(QStringLiteral("mxModalExportCsvBtn"));
-        btnExportCsv->setToolTip(QStringLiteral("将全部阶次固有频率、周期与有效模态质量摘要导出为 CSV 文件"));
+        btnExportCsv->setToolTip(QStringLiteral("导出各阶频率、参考节点坐标、原始振型和归一化振型分量"));
         MxMotionExt::styleMotionSecondaryButton(btnExportCsv, false);
 
         auto* btnExitMode = new QPushButton(QStringLiteral("退出模态预览"), attachSec);
@@ -5164,7 +5922,7 @@ namespace MxMotionUi
                 closeB->setToolTip(QStringLiteral("关闭独立模态振型检视窗口"));
             auto* dlgExportBtn = btnBox->addButton(QStringLiteral("导出频率与振型 CSV…"), QDialogButtonBox::ActionRole);
             auto* dlgFitBtn    = btnBox->addButton(QStringLiteral("适屏显示"), QDialogButtonBox::ActionRole);
-            dlgExportBtn->setToolTip(QStringLiteral("将全部阶次固有频率、周期与模态振型摘要导出为 CSV 文件"));
+            dlgExportBtn->setToolTip(QStringLiteral("导出各阶频率、参考节点坐标、原始振型和归一化振型分量"));
             dlgFitBtn->setToolTip(QStringLiteral("缩放独立检视视口使柔性体网格适屏居中显示"));
             MxMotionExt::styleMotionSecondaryButton(dlgExportBtn, true);
             MxMotionExt::styleMotionSecondaryButton(dlgFitBtn, true);
@@ -5241,7 +5999,7 @@ namespace MxMotionUi
             });
             connect(dlgExportBtn, &QPushButton::clicked, dialog, [st, dialog] {
                 const QString path = QFileDialog::getSaveFileName(
-                    dialog, QStringLiteral("导出真实模态 CSV"), QStringLiteral("flex_modes.csv"), QStringLiteral("CSV (*.csv)"));
+                    dialog, QStringLiteral("导出频率与节点振型 CSV"), QStringLiteral("flex_modes.csv"), QStringLiteral("CSV (*.csv)"));
                 if (path.isEmpty()) return;
                 QString err;
                 if (MotionOcc::exportFlexModesCsv(path, st->data, err))
@@ -5258,15 +6016,15 @@ namespace MxMotionUi
 
         connect(btnExportCsv, &QPushButton::clicked, panel, [this] {
             const QString outPath = QFileDialog::getSaveFileName(
-                m_host.mainWindow, QStringLiteral("导出柔性体固有频率表"),
-                QStringLiteral("flex_modal_frequencies.csv"),
+                m_host.mainWindow, QStringLiteral("导出柔性体频率与节点振型"),
+                QStringLiteral("频率与节点振型.csv"),
                 QStringLiteral("CSV 表格 (*.csv)"));
             if (outPath.isEmpty()) return;
             QString err;
             if (!MotionOcc::exportFlexModesCsv(outPath, m_modalPreviewData, err))
                 MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow, QStringLiteral("导出失败"), err);
             else
-                logMessage(QStringLiteral("[模态检查器] 已导出模态频率 CSV：%1").arg(outPath));
+                logMessage(QStringLiteral("[模态检查器] 已导出频率与节点振型 CSV：%1").arg(outPath));
         });
         connect(btnExitMode, &QPushButton::clicked, panel, [this] {
             setAnimationPlaying(false);

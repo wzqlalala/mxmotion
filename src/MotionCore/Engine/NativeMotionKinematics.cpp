@@ -248,6 +248,15 @@ NativeKinematicReport solveKinematicNativeMotion(NativeMotionSystem& system,
                                                  const SolverCallbacks& callbacks,
                                                  const std::function<void(double, int)>& onStepAccepted)
 {
+    return solveScheduledKinematicNativeMotion(system, scenario, durationSec, stepSizeSec,
+                                               callbacks, onStepAccepted, {});
+}
+
+NativeKinematicReport solveScheduledKinematicNativeMotion(
+    NativeMotionSystem& system, const QJsonObject& scenario, double durationSec, double stepSizeSec,
+    const SolverCallbacks& callbacks, const std::function<void(double, int)>& onStepAccepted,
+    const std::function<double(double, double)>& nextFrame)
+{
     if (!std::isfinite(durationSec) || durationSec <= 0.0)
         failKinematic(QStringLiteral("运动学分析总时间必须为正有限数。"));
     if (!std::isfinite(stepSizeSec) || stepSizeSec <= 0.0)
@@ -256,7 +265,9 @@ NativeKinematicReport solveKinematicNativeMotion(NativeMotionSystem& system,
     const int nx = system.GetNcoords_x();
     const int nv = system.GetNcoords_v();
     const int maxPosIters = std::clamp(scenario.value("positionAssemblyIterations").toInt(50), 15, 200);
-    const double posTol = std::clamp(scenario.value("staticConstraintTolerance").toDouble(1e-7), 1e-12, 1e-3);
+    const double userTolerance = std::clamp(scenario.value("staticConstraintTolerance").toDouble(1e-7), 1e-12, 1e-3);
+    const bool sequenced=scenario.value("sequenceEnabled").toBool();
+    const double posTol = sequenced?std::min(userTolerance,sequencePositionTolerance):userTolerance;
 
     const KinematicDofMap dofMap = KinematicDofMap::build(system);
     const int nMech = static_cast<int>(dofMap.mechCols.size());
@@ -288,13 +299,18 @@ NativeKinematicReport solveKinematicNativeMotion(NativeMotionSystem& system,
 
     double lastTime = 0.0;
 
-    for (int stepIdx = 0; stepIdx <= numSteps; ++stepIdx) {
+    // 事件可以在两输出帧之间插入求解点。只有到达原目标时才移动输出序号。
+    int outputIdx = 0;
+    for (int stepIdx = 0; outputIdx <= numSteps; ++stepIdx) {
         if (callbacks.stopRequested && callbacks.stopRequested())
             throw NativeStaticCancelled{};
 
-        const double t = (stepIdx == numSteps) ? durationSec : std::min(durationSec, stepIdx * stepSizeSec);
-        if (stepIdx > 0 && t <= lastTime)
-            continue;
+        const double target = (outputIdx == numSteps) ? durationSec : std::min(durationSec, outputIdx * stepSizeSec);
+        const double t = (stepIdx > 0 && nextFrame) ? nextFrame(lastTime, target) : target;
+        if (stepIdx > 0 && (!std::isfinite(t) || t <= lastTime || t > target))
+            failKinematic(QStringLiteral("运动学时间无法继续推进，请检查方案步长和条件采样上限。"));
+        if (t == target)
+            ++outputIdx;
 
         motion::MotionState curX = prevX;
         motion::MotionStateDelta curV = prevV;
@@ -350,7 +366,8 @@ NativeKinematicReport solveKinematicNativeMotion(NativeMotionSystem& system,
             const Eigen::VectorXd normalGrad = JMech.transpose() * cBi;
             const double jScale = std::max(1.0, JMech.lpNorm<Eigen::Infinity>());
             const double normalErr = normalGrad.size() > 0 ? (normalGrad.lpNorm<Eigen::Infinity>() / jScale) : 0.0;
-            if (stepPosErr <= posTol || (stepPosErr <= 1e-3 && normalErr <= 1e-10))
+            // 长力臂会把归一化梯度缩得很小。时序触发前仍须满足实际的驱动和关节残差。
+            if (stepPosErr <= posTol || (!sequenced && stepPosErr <= 1e-3 && normalErr <= 1e-10))
                 break;
 
             int rankNow = 0;
@@ -507,7 +524,7 @@ NativeKinematicReport solveKinematicNativeMotion(NativeMotionSystem& system,
         if (onStepAccepted)
             onStepAccepted(t, stepIdx);
         if (callbacks.progress)
-            callbacks.progress(std::clamp(static_cast<double>(stepIdx + 1) / static_cast<double>(numSteps + 1), 0.0, 1.0));
+            callbacks.progress(std::clamp(t / durationSec, 0.0, 1.0));
     }
 
     return report;

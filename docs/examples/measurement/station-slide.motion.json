@@ -1,0 +1,1180 @@
+{
+  "formatVersion": 1,
+  "description": "三夹具拉伸 · 指定夹持位置",
+  "geometryExchange": {
+    "stepFile": "station-slide.step",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "双槽沉孔底板",
+        "occurrence": "F_Base",
+        "color": [
+          70,
+          82,
+          94
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 105830.4117079,
+        "centroidMm": {
+          "x": 77.99989637158,
+          "y": 0.0,
+          "z": -29.01426947065
+        }
+      },
+      {
+        "partId": 2,
+        "name": "首端下夹座",
+        "occurrence": "F_Start_Lower",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 9706.976562869,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -12.37677025664
+        }
+      },
+      {
+        "partId": 3,
+        "name": "首端上压块",
+        "occurrence": "F_Start_Cap",
+        "color": [
+          53,
+          111,
+          161
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2816.249337804,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 4.200929137682
+        }
+      },
+      {
+        "partId": 4,
+        "name": "首端开缝夹套",
+        "occurrence": "F_Start_Collet",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 407.0055405792,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -0.05189118548593,
+          "z": 0.0
+        }
+      },
+      {
+        "partId": 5,
+        "name": "首端前压紧螺钉",
+        "occurrence": "F_Start_Clamp_Front",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 336.8913395087,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -10.0,
+          "z": 1.980617937343
+        }
+      },
+      {
+        "partId": 6,
+        "name": "首端前底装螺钉",
+        "occurrence": "F_Start_Foot_Front",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 311.75859828,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -10.0,
+          "z": -26.36583178765
+        }
+      },
+      {
+        "partId": 7,
+        "name": "首端后压紧螺钉",
+        "occurrence": "F_Start_Clamp_Rear",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 336.8913395087,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 10.0,
+          "z": 1.980617937343
+        }
+      },
+      {
+        "partId": 8,
+        "name": "首端后底装螺钉",
+        "occurrence": "F_Start_Foot_Rear",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 311.75859828,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 10.0,
+          "z": -26.36583178765
+        }
+      },
+      {
+        "partId": 9,
+        "name": "尾端下夹座",
+        "occurrence": "F_End_Lower",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 9706.976562869,
+        "centroidMm": {
+          "x": 160.0,
+          "y": 0.0,
+          "z": -12.37677025664
+        }
+      },
+      {
+        "partId": 10,
+        "name": "尾端上压块",
+        "occurrence": "F_End_Cap",
+        "color": [
+          53,
+          111,
+          161
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2816.249337804,
+        "centroidMm": {
+          "x": 160.0,
+          "y": 0.0,
+          "z": 4.200929137682
+        }
+      },
+      {
+        "partId": 11,
+        "name": "尾端开缝夹套",
+        "occurrence": "F_End_Collet",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 407.0055405792,
+        "centroidMm": {
+          "x": 160.0,
+          "y": -0.05189118548593,
+          "z": 0.0
+        }
+      },
+      {
+        "partId": 12,
+        "name": "尾端前压紧螺钉",
+        "occurrence": "F_End_Clamp_Front",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 336.8913395087,
+        "centroidMm": {
+          "x": 160.0,
+          "y": -10.0,
+          "z": 1.980617937343
+        }
+      },
+      {
+        "partId": 13,
+        "name": "尾端前底装螺钉",
+        "occurrence": "F_End_Foot_Front",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 311.75859828,
+        "centroidMm": {
+          "x": 160.0,
+          "y": -10.0,
+          "z": -26.36583178765
+        }
+      },
+      {
+        "partId": 14,
+        "name": "尾端后压紧螺钉",
+        "occurrence": "F_End_Clamp_Rear",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 336.8913395087,
+        "centroidMm": {
+          "x": 160.0,
+          "y": 10.0,
+          "z": 1.980617937343
+        }
+      },
+      {
+        "partId": 15,
+        "name": "尾端后底装螺钉",
+        "occurrence": "F_End_Foot_Rear",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 311.75859828,
+        "centroidMm": {
+          "x": 160.0,
+          "y": 10.0,
+          "z": -26.36583178765
+        }
+      },
+      {
+        "partId": 16,
+        "name": "左导杆支座",
+        "occurrence": "F_Left_Guide",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 3604.932372813,
+        "centroidMm": {
+          "x": 16.0,
+          "y": 0.0,
+          "z": -17.09806658898
+        }
+      },
+      {
+        "partId": 17,
+        "name": "左支座螺钉",
+        "occurrence": "F_Left_Bolt",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 362.0240807374,
+        "centroidMm": {
+          "x": 16.0,
+          "y": 0.0,
+          "z": -16.92053347486
+        }
+      },
+      {
+        "partId": 18,
+        "name": "右导杆支座",
+        "occurrence": "F_Right_Guide",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 3604.932372813,
+        "centroidMm": {
+          "x": 74.0,
+          "y": 0.0,
+          "z": -17.09806658898
+        }
+      },
+      {
+        "partId": 19,
+        "name": "右支座螺钉",
+        "occurrence": "F_Right_Bolt",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 362.0240807374,
+        "centroidMm": {
+          "x": 74.0,
+          "y": 0.0,
+          "z": -16.92053347486
+        }
+      },
+      {
+        "partId": 20,
+        "name": "前导杆",
+        "occurrence": "F_Front_Rail",
+        "color": [
+          200,
+          210,
+          218
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 1979.203371762,
+        "centroidMm": {
+          "x": 45.0,
+          "y": -9.0,
+          "z": -17.0
+        }
+      },
+      {
+        "partId": 21,
+        "name": "后导杆",
+        "occurrence": "F_Rear_Rail",
+        "color": [
+          200,
+          210,
+          218
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 1979.203371762,
+        "centroidMm": {
+          "x": 45.0,
+          "y": 9.0,
+          "z": -17.0
+        }
+      },
+      {
+        "partId": 22,
+        "name": "中夹一体滑座",
+        "occurrence": "M_Slide_Lower",
+        "color": [
+          53,
+          111,
+          161
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 10366.05637641,
+        "centroidMm": {
+          "x": 40.0,
+          "y": 0.0,
+          "z": -12.44237438725
+        }
+      },
+      {
+        "partId": 23,
+        "name": "中夹上压块",
+        "occurrence": "M_Slide_Cap",
+        "color": [
+          225,
+          133,
+          48
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2816.249337804,
+        "centroidMm": {
+          "x": 40.0,
+          "y": 0.0,
+          "z": 4.200929137682
+        }
+      },
+      {
+        "partId": 24,
+        "name": "中夹开缝夹套",
+        "occurrence": "M_Slide_Collet",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 407.0055405792,
+        "centroidMm": {
+          "x": 40.0,
+          "y": -0.05189118548593,
+          "z": 0.0
+        }
+      },
+      {
+        "partId": 25,
+        "name": "中夹前压紧螺钉",
+        "occurrence": "M_Slide_Clamp_Front",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 336.8913395087,
+        "centroidMm": {
+          "x": 40.0,
+          "y": -10.0,
+          "z": 1.980617937343
+        }
+      },
+      {
+        "partId": 26,
+        "name": "中夹后压紧螺钉",
+        "occurrence": "M_Slide_Clamp_Rear",
+        "color": [
+          54,
+          62,
+          72
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 336.8913395087,
+        "centroidMm": {
+          "x": 40.0,
+          "y": 10.0,
+          "z": 1.980617937343
+        }
+      },
+      {
+        "partId": 27,
+        "name": "前滑动轴套",
+        "occurrence": "M_Front_Bush",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 518.7096196713,
+        "centroidMm": {
+          "x": 40.0,
+          "y": -9.0,
+          "z": -17.02
+        }
+      },
+      {
+        "partId": 28,
+        "name": "后滑动轴套",
+        "occurrence": "M_Rear_Bush",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 518.7096196713,
+        "centroidMm": {
+          "x": 40.0,
+          "y": 9.0,
+          "z": -17.02
+        }
+      }
+    ],
+    "instanceOrder": "step",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "底板、导杆及两端固定夹座",
+        "enabled": true,
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 0.4368781395288,
+        "centerOfMass": {
+          "x": 74.18750835055,
+          "y": -0.0008218310039161,
+          "z": -23.04964585859
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          134.6374701034,
+          1744.777901328,
+          1787.239128501,
+          0.002086917001719,
+          8.43399762827,
+          0.0082757448491
+        ],
+        "geoEntityIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21
+        ]
+      },
+      {
+        "id": 1,
+        "name": "中间滑动夹座",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.05347025585981,
+        "centerOfMass": {
+          "x": 40.0,
+          "y": -0.003357380605602,
+          "z": -8.625409552038
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          9.022694215687,
+          6.150110220796,
+          5.872197832105,
+          0.0,
+          0.0,
+          0.001548433522784
+        ],
+        "geoEntityIds": [
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28
+        ]
+      }
+    ],
+    "joints": [
+      {
+        "id": 0,
+        "name": "导轨",
+        "enabled": true,
+        "jointType": "Translational",
+        "actionBodyId": 1,
+        "baseBodyId": 0,
+        "origin": {
+          "x": 40.0,
+          "y": 0,
+          "z": 0
+        },
+        "axis": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 0,
+        "name": "中夹位移",
+        "enabled": true,
+        "targetJointId": 0,
+        "targetType": "Joint",
+        "motionType": "Translation",
+        "controlMode": "Position",
+        "expression": "step(t,0[s],0[mm],0.02[s],0.25[mm])"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "中夹拉伸与保持",
+        "enabled": true,
+        "analysisType": "Dynamic",
+        "endTime": 0.03,
+        "stepSize": 2.5e-05,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "flexibleCables": [
+      {
+        "id": 1,
+        "name": "受拉试件",
+        "enabled": true,
+        "bodyIId": 0,
+        "bodyJId": 0,
+        "localI": {
+          "x": 0.0,
+          "y": 0,
+          "z": 0
+        },
+        "localJ": {
+          "x": 160.0,
+          "y": 0,
+          "z": 0
+        },
+        "endConditionI": "Clamped",
+        "endConditionJ": "Clamped",
+        "formulation": "CorotationalBeam",
+        "routeMode": "Waypoints",
+        "waypoints": [
+          {
+            "point": {
+              "x": 40.0,
+              "y": 0,
+              "z": 0
+            },
+            "bodyId": 1,
+            "clampMode": "Clamped",
+            "materialStation": 39.25
+          }
+        ],
+        "elementCount": 32,
+        "discretizationMode": "Uniform",
+        "stressFreeState": "Assembled",
+        "sectionMode": "Circular",
+        "outerDiameter": 4.0,
+        "innerDiameter": 0.0,
+        "density": 1500.0,
+        "youngModulus": 450.0,
+        "poissonRatio": 0.32,
+        "contactEnabled": false,
+        "stretchMode": "Length",
+        "referenceLength": 158.0,
+        "preloadForce": 0.0,
+        "restLengthScale": 1.0,
+        "rayleighAlpha": 0.0,
+        "rayleighBeta": 3e-05
+      }
+    ]
+  }
+}

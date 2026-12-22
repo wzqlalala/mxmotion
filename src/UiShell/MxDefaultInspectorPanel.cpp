@@ -37,6 +37,45 @@ namespace MxUi
 {
     namespace
     {
+        // 属性名至多四个汉字。优先给右侧的材料和拾取控件留足空间，
+        // 用户继续收窄停靠栏时，标签移到控件上方。
+        class InspectorSection final : public FoldSection
+        {
+        public:
+            using FoldSection::FoldSection;
+        protected:
+            void applyUiTokens() override
+            {
+                FoldSection::applyUiTokens();
+                fitFields();
+            }
+            void resizeEvent(QResizeEvent* event) override
+            {
+                fitFields();
+                FoldSection::resizeEvent(event);
+            }
+        private:
+            void fitFields()
+            {
+                auto* form = layout();
+                const auto margins = form->contentsMargins();
+                const int space = width() - margins.left() - margins.right() - form->horizontalSpacing();
+                QFont body = font();
+                body.setPixelSize(UiMetrics::bodyFontSize());
+                const QFontMetrics fm(body);
+                const int compact = fm.horizontalAdvance(QStringLiteral("外观颜色:")) + 2;
+                const int field = qMax(2 * (fm.horizontalAdvance(QStringLiteral("同径孔")) + 13) + 4,
+                    fm.horizontalAdvance(QStringLiteral("删除所选部件")) + 12);
+                const int column = qBound(compact, space - field, qMax(compact, UiMetrics::labelWidth()));
+                for (auto* label : findChildren<PanelLabel*>())
+                    if (label->minimumWidth() != column)
+                        label->setFixedWidth(column);
+                const auto wrap = space < compact + field ? QFormLayout::WrapAllRows : QFormLayout::DontWrapRows;
+                if (form->rowWrapPolicy() != wrap)
+                    form->setRowWrapPolicy(wrap);
+            }
+        };
+
         QIcon makeColorSwatchIcon(const QColor& col, int px = 14)
         {
             QPixmap pm(px, px);
@@ -130,12 +169,7 @@ namespace MxUi
         };
 
         // 1. 基础信息
-        m_appearanceSection = new FoldSection(QStringLiteral("基础信息"), content);
-        m_nodeNameEdit = new QLineEdit(m_appearanceSection);
-        m_nodeNameEdit->setFixedHeight(ctrlH);
-        m_nodeNameEdit->setMinimumWidth(50);
-        m_nodeNameEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-
+        m_appearanceSection = new InspectorSection(QStringLiteral("基础信息"), content);
         m_materialCombo = new QComboBox(m_appearanceSection);
         m_materialCombo->setObjectName(QStringLiteral("mxInspectorMaterialCombo"));
         m_materialCombo->setFixedHeight(ctrlH);
@@ -180,7 +214,6 @@ namespace MxUi
         transLay->addWidget(m_transparencySlider, 1);
         transLay->addWidget(m_transparencyValLbl);
 
-        m_appearanceSection->addRow(QStringLiteral("名称:"),     m_nodeNameEdit);
         m_appearanceSection->addRow(QStringLiteral("材料:"),     matRowWidget);
         m_appearanceSection->addRow(QStringLiteral("状态:"),     m_visibleCheck);
         m_appearanceSection->addRow(QStringLiteral("外观颜色:"), m_colorBtn);
@@ -205,7 +238,7 @@ namespace MxUi
         mainLay->addWidget(m_appearanceSection);
 
         // 2. 位置与几何参考
-        m_semanticSection = new FoldSection(QStringLiteral("位置与几何参考"), content);
+        m_semanticSection = new InspectorSection(QStringLiteral("位置与几何参考"), content);
         auto* pickBarHost = new QWidget(m_semanticSection);
         pickBarHost->setMinimumWidth(0);
         pickBarHost->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -218,21 +251,20 @@ namespace MxUi
         m_pickSummaryPillBtn->setFixedHeight(ctrlH);
         m_pickSummaryPillBtn->setMinimumWidth(36);
         m_pickSummaryPillBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_pickSummaryPillBtn->setToolTip(QStringLiteral("显示当前视口已选几何子拓扑摘要；点击可清空当前选择"));
+        m_pickSummaryPillBtn->setToolTip(QStringLiteral("在视口中选择点、边或面"));
 
         m_expandHolesBtn = new QPushButton(QStringLiteral("同径孔"), pickBarHost);
         m_expandHolesBtn->setObjectName(QStringLiteral("mxActionBtn"));
         m_expandHolesBtn->setFixedHeight(ctrlH);
-        m_expandHolesBtn->setFixedWidth(50);
         m_expandHolesBtn->setToolTip(QStringLiteral("自动选中同平面等直径孔组"));
 
         pickBarLay->addWidget(m_pickSummaryPillBtn, 1);
         pickBarLay->addWidget(m_expandHolesBtn);
 
-        m_originCoordEdit  = makeReadOnlyField(QStringLiteral("0.00, 0.00, 0.00"), m_semanticSection);
-        m_axisDirEdit      = makeReadOnlyField(QStringLiteral("0.000, 0.000, 1.000"), m_semanticSection);
-        m_gizmoEnableCheck = new QCheckBox(QStringLiteral("移动与旋转手柄"), m_semanticSection);
-        m_gizmoEnableCheck->setToolTip(QStringLiteral("显示三维移动与旋转变换手柄，快捷键 W"));
+        m_originCoordEdit  = makeReadOnlyField(QStringLiteral("—"), m_semanticSection);
+        m_axisDirEdit      = makeReadOnlyField(QStringLiteral("—"), m_semanticSection);
+        m_gizmoEnableCheck = new QCheckBox(QStringLiteral("显示手柄"), m_semanticSection);
+        m_gizmoEnableCheck->setToolTip(QStringLiteral("显示三维移动与旋转变换手柄"));
 
         m_semanticSection->addRow(QStringLiteral("模型拾取:"), pickBarHost);
         m_semanticSection->addRow(QStringLiteral("参考原点:"), m_originCoordEdit);
@@ -241,7 +273,7 @@ namespace MxUi
         mainLay->addWidget(m_semanticSection);
 
         // 3. 参数化几何尺寸
-        m_modelingSection = new FoldSection(QStringLiteral("几何尺寸"), content);
+        m_modelingSection = new InspectorSection(QStringLiteral("几何尺寸"), content);
         m_primP1Label = new PanelLabel(QStringLiteral("长度:"));
         m_primP2Label = new PanelLabel(QStringLiteral("宽度:"));
         m_primP3Label = new PanelLabel(QStringLiteral("高度:"));
@@ -264,7 +296,7 @@ namespace MxUi
         mainLay->addWidget(m_modelingSection);
 
         // 4. 网格参数概览
-        m_meshSection = new FoldSection(QStringLiteral("网格参数"), content, QColor(), false);
+        m_meshSection = new InspectorSection(QStringLiteral("网格参数"), content, QColor(), false);
         m_meshMaxSizeSpin  = makeParamSpin(m_meshSection, 6.5);
         m_meshMinSizeSpin  = makeParamSpin(m_meshSection, 1.8);
         m_meshEdgeStyleCombo = new QComboBox(m_meshSection);
@@ -339,7 +371,7 @@ namespace MxUi
         mainLay->addWidget(m_meshSection);
 
         // 5. 剖面与分解视图
-        m_sectionViewSection = new FoldSection(QStringLiteral("剖面与分解视图"), content, QColor(), false);
+        m_sectionViewSection = new InspectorSection(QStringLiteral("剖面与分解视图"), content, QColor(), false);
         m_sectionCheck = new QCheckBox(QStringLiteral("启用剖面视图"), m_sectionViewSection);
         m_sectionAxisCombo = new QComboBox(m_sectionViewSection);
         m_sectionAxisCombo->setFixedHeight(ctrlH);
@@ -366,12 +398,12 @@ namespace MxUi
         mainLay->addWidget(m_sectionViewSection);
 
         // 6. 草图状态与质量属性
-        m_sketchSection = new FoldSection(QStringLiteral("草图约束"), content, QColor(), false);
+        m_sketchSection = new InspectorSection(QStringLiteral("草图约束"), content, QColor(), false);
         m_sketchStatusLbl = makeElasticLabel(QStringLiteral("未进入草图"), m_sketchSection);
         m_sketchSection->addRow(QStringLiteral("约束状态:"), m_sketchStatusLbl);
         mainLay->addWidget(m_sketchSection);
 
-        m_massSection = new FoldSection(QStringLiteral("质量属性"), content, QColor(), false);
+        m_massSection = new InspectorSection(QStringLiteral("质量属性"), content, QColor(), false);
         m_massVolumeLbl   = makeElasticLabel(QStringLiteral("-"), m_massSection);
         m_massTotalLbl    = makeElasticLabel(QStringLiteral("-"), m_massSection);
         m_massCentroidLbl = makeElasticLabel(QStringLiteral("-"), m_massSection);
@@ -383,18 +415,24 @@ namespace MxUi
         mainLay->addWidget(m_massSection);
         mainLay->addStretch(1);
 
-        // 控件事件联动
-        connect(m_nodeNameEdit, &QLineEdit::editingFinished, this, [this] {
-            const uint32_t nid = m_session.selectedTreeNodeId();
-            MxGeo::AssemblyNode* n = m_session.document.mutableNode(nid);
-            const QString newName = m_nodeNameEdit->text().trimmed();
-            if (n && !newName.isEmpty() && n->name != newName)
-            {
-                n->name = newName;
-                m_session.notifyTreeChanged();
-            }
-        });
+        auto fitControls = [this, btnGenMesh, btnAutoMesh, btnClrMesh] {
+            QFont body = m_expandHolesBtn->font();
+            body.setPixelSize(UiMetrics::bodyFontSize());
+            m_expandHolesBtn->setFixedWidth(QFontMetrics(body).horizontalAdvance(m_expandHolesBtn->text()) + 13);
+            const int height = UiMetrics::controlHeight();
+            const QList<QWidget*> fields{m_materialCombo, m_colorBtn, m_deleteNodeBtn,
+                m_pickSummaryPillBtn, m_expandHolesBtn, m_axisDirEdit, m_originCoordEdit,
+                m_primP1Spin, m_primP2Spin, m_primP3Spin, m_applyPrimParamBtn, m_meshMaxSizeSpin,
+                m_meshMinSizeSpin, m_meshEdgeStyleCombo, m_sectionAxisCombo, btnGenMesh, btnAutoMesh, btnClrMesh};
+            for (auto* field : fields)
+                field->setFixedHeight(height);
+            m_manageMaterialBtn->setFixedSize(height, height);
+        };
+        fitControls();
+        if (m_hostWindow)
+            connect(m_hostWindow, &MxMainWindow::viewportMetricsChanged, m_expandHolesBtn, fitControls);
 
+        // 控件事件联动
         connect(m_materialCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
             if (idx < 0 || !m_materialCombo) return;
             const uint32_t nid = m_session.selectedTreeNodeId();
@@ -598,11 +636,6 @@ namespace MxUi
 
         if (n)
         {
-            if (m_nodeNameEdit && !m_nodeNameEdit->hasFocus())
-            {
-                QSignalBlocker bn(m_nodeNameEdit);
-                m_nodeNameEdit->setText(n->name);
-            }
             if (m_materialCombo)
             {
                 QSignalBlocker bm(m_materialCombo);
@@ -777,36 +810,56 @@ namespace MxUi
         if (!activeHit.isValid() && !m_session.selectionState.selectedHits.empty())
             activeHit = m_session.selectionState.selectedHits.back();
 
+        const auto showVector = [](QLineEdit* field,const QVector3D& value,int digits,const QString& label) {
+            const auto number = [digits](float x) {
+                QString text = QString::number(x,'f',digits);
+                while (text.contains('.') && text.endsWith('0')) text.chop(1);
+                if (text.endsWith('.')) text.chop(1);
+                return text=="-0" ? QString("0") : text;
+            };
+            const QString text = number(value.x())+", "+number(value.y())+", "+number(value.z());
+            field->setText(text);
+            field->setCursorPosition(0);
+            field->setToolTip(label+"  "+text);
+        };
+        m_axisDirEdit->setText(QStringLiteral("—"));
+        m_axisDirEdit->setToolTip(QStringLiteral("拾取具有确定轴线、法向或直线方向的几何元素"));
         if (!activeHit.isValid())
         {
             m_pickSummaryPillBtn->setText(QStringLiteral("请选择"));
+            m_pickSummaryPillBtn->setToolTip(QStringLiteral("在视口中选择点、边或面"));
             if (n && !n->isSubAssembly)
             {
-                const QMatrix4x4 wMtx = m_session.document.effectiveWorldMatrix(n->nodeId, 0.0f);
-                m_originCoordEdit->setText(QStringLiteral("%1, %2, %3")
-                    .arg(wMtx(0, 3), 0, 'f', 2).arg(wMtx(1, 3), 0, 'f', 2).arg(wMtx(2, 3), 0, 'f', 2));
+                const QMatrix4x4 wMtx = m_session.document.effectiveWorldMatrix(n->nodeId,0.0f);
+                showVector(m_originCoordEdit,wMtx.column(3).toVector3D(),2,"部件原点 / mm");
             }
             else
             {
-                m_originCoordEdit->setText(QStringLiteral("0.00, 0.00, 0.00"));
+                m_originCoordEdit->setText(QStringLiteral("—"));
+                m_originCoordEdit->setToolTip(QStringLiteral("选择部件或拾取几何元素"));
             }
-            m_axisDirEdit->setText(QStringLiteral("0.000, 0.000, 1.000"));
         }
         else
         {
             const MxGeo::AssemblyNode* hn = m_session.document.node(activeHit.instanceNodeId);
             const QString shortHit = QStringLiteral("%1 · %2")
                 .arg(hn ? hn->name : QStringLiteral("部件"), topoKindDisplay(activeHit.topoKind));
-            m_pickSummaryPillBtn->setText(m_session.selectionState.selectedHits.size() > 1
-                ? QStringLiteral("%1 · 共 %2 项").arg(shortHit).arg(m_session.selectionState.selectedHits.size())
-                : shortHit);
+            const auto count = m_session.selectionState.selectedHits.size();
+            m_pickSummaryPillBtn->setText(count > 1
+                ? QStringLiteral("%1 项").arg(count) : topoKindDisplay(activeHit.topoKind));
+            m_pickSummaryPillBtn->setToolTip((count > 1
+                ? QStringLiteral("%1 · 共 %2 项").arg(shortHit).arg(count) : shortHit)
+                + QStringLiteral("\n单击清除选择"));
 
             const QVector3D pt = activeHit.hasAnalyticInference ? activeHit.snappedWorldCenter : activeHit.worldHitPoint;
-            const QVector3D ax = activeHit.hasAnalyticInference ? activeHit.worldFeature.axis : QVector3D(0, 0, 1);
-            m_originCoordEdit->setText(QStringLiteral("%1, %2, %3")
-                .arg(pt.x(), 0, 'f', 2).arg(pt.y(), 0, 'f', 2).arg(pt.z(), 0, 'f', 2));
-            m_axisDirEdit->setText(QStringLiteral("%1, %2, %3")
-                .arg(ax.x(), 0, 'f', 3).arg(ax.y(), 0, 'f', 3).arg(ax.z(), 0, 'f', 3));
+            showVector(m_originCoordEdit,pt,2,activeHit.hasAnalyticInference ? "几何参考点 / mm" : "拾取点 / mm");
+            using Kind = MxGeo::AnalyticFeatureMeta::FeatureKind;
+            const auto& feature=activeHit.worldFeature;
+            if (activeHit.hasAnalyticInference && feature.kind!=Kind::Sphere && feature.kind!=Kind::Other &&
+                feature.axis.lengthSquared()>1.e-12f) {
+                const auto label = feature.kind==Kind::Plane ? "法向" : feature.kind==Kind::LineEdge ? "直线方向" : "轴向";
+                showVector(m_axisDirEdit,feature.axis.normalized(),3,label);
+            }
         }
     }
 } // namespace MxUi

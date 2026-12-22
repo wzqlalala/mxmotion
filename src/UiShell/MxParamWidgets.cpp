@@ -1,4 +1,5 @@
 #include "UiShell/MxParamWidgets.h"
+#include "MotionWorkbench/MotionFunctionTemplates.h"
 
 #include "PluginBridge/MxHostProviders.h"
 #include "UiMetrics.h"
@@ -9,6 +10,8 @@
 #include <QEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QLocale>
+#include <QStylePainter>
 #include <QRegularExpression>
 #include <QStringListModel>
 #include <QTextCursor>
@@ -457,21 +460,29 @@ namespace MxUi
         m_okBtn = new QPushButton(QStringLiteral("确定"), m_commitBar);
         m_okBtn->setObjectName(QStringLiteral("mxPanelOkBtn"));
         m_okBtn->setFixedHeight(UiMetrics::controlHeight());
+        m_okBtn->setMinimumWidth(44);
+        m_okBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_okBtn->setToolTip(QStringLiteral("确认应用当前参数并关闭面板，快捷键 Enter"));
         m_okBtn->setStyleSheet(QStringLiteral(
-            "QPushButton#mxPanelOkBtn { background-color:%1; color:#FFFFFF; border:1px solid %1; font-weight:600; padding:0 10px; }"
+            "QPushButton#mxPanelOkBtn { width:auto; min-width:44px; background-color:%1; color:#FFFFFF; border:1px solid %1; font-weight:600; padding:0 8px; }"
             "QPushButton#mxPanelOkBtn:hover { background-color:%2; border-color:%2; }")
             .arg(UiPalette::primaryHex(), UiPalette::focusHex()));
 
         m_applyBtn = new QPushButton(QStringLiteral("应用"), m_commitBar);
         m_applyBtn->setObjectName(QStringLiteral("mxPanelApplyBtn"));
         m_applyBtn->setFixedHeight(UiMetrics::controlHeight());
+        m_applyBtn->setMinimumWidth(44);
+        m_applyBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_applyBtn->setStyleSheet(QStringLiteral("QPushButton#mxPanelApplyBtn { width:auto; min-width:44px; padding:0 8px; }"));
         m_applyBtn->setToolTip(QStringLiteral("立即应用当前参数并保持面板开启以便继续创建或调整"));
         m_applyBtn->setVisible(showApplyButton);
 
         m_cancelBtn = new QPushButton(QStringLiteral("取消"), m_commitBar);
         m_cancelBtn->setObjectName(QStringLiteral("mxPanelCancelBtn"));
         m_cancelBtn->setFixedHeight(UiMetrics::controlHeight());
+        m_cancelBtn->setMinimumWidth(44);
+        m_cancelBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_cancelBtn->setStyleSheet(QStringLiteral("QPushButton#mxPanelCancelBtn { width:auto; min-width:44px; padding:0 8px; }"));
         m_cancelBtn->setToolTip(QStringLiteral("放弃未提交修改并关闭当前面板，快捷键 Esc"));
 
         m_commitLayout->addWidget(m_okBtn, 1);
@@ -909,6 +920,60 @@ namespace MxUi
     // =========================================================================
     // 4. MxPointPickerWidget（1:1 还原 mPointPickerWidget：请选择框 + 单行逗号分隔 x, y, z 坐标框）
     // =========================================================================
+    bool paintFittedNumbers(QLineEdit* edit, const QStyleOptionFrame& frame, const QStringList& numbers)
+    {
+        if (edit->hasFocus() || edit->isModified() || edit->hasSelectedText())
+            return false;
+        QRect area = edit->style()->subElementRect(QStyle::SE_LineEditContents, &frame, edit)
+            .marginsRemoved(edit->textMargins()).adjusted(2, 0, -2, 0);
+        const auto metrics = edit->fontMetrics();
+        if (metrics.horizontalAdvance(edit->text()) <= area.width())
+            return false;
+
+        // 对坐标使用相同的有效位数，优先保留三轴、符号和指数。
+        QString display = QStringLiteral("…");
+        for (int precision = 10; precision > 0; --precision) {
+            QStringList parts;
+            for (const auto& number : numbers) {
+                bool ok = false;
+                const double value = number.toDouble(&ok);
+                if (!ok)
+                    return false;
+                QString s = QString::number(value, 'g', precision);
+                const int e = s.indexOf(QLatin1Char('e'));
+                if (e >= 0)
+                    s = s.left(e + 1) + QString::number(s.mid(e + 1).toInt());
+                parts << s;
+            }
+            const QString candidate = parts.join(QStringLiteral(", "));
+            if (metrics.horizontalAdvance(candidate) <= area.width()) {
+                display = candidate;
+                break;
+            }
+        }
+        QStylePainter painter(edit);
+        painter.drawPrimitive(QStyle::PE_PanelLineEdit, frame);
+        painter.drawItemText(area, Qt::AlignLeft | Qt::AlignVCenter, frame.palette, edit->isEnabled(),
+                             display, QPalette::Text);
+        return true;
+    }
+
+    namespace {
+        class CoordinateEdit final : public QLineEdit
+        {
+        public:
+            using QLineEdit::QLineEdit;
+        protected:
+            void paintEvent(QPaintEvent* event) override
+            {
+                QStyleOptionFrame frame;
+                initStyleOption(&frame);
+                if (!paintFittedNumbers(this, frame, text().split(QLatin1Char(','))))
+                    QLineEdit::paintEvent(event);
+            }
+        };
+    }
+
     QString MxPointPickerWidget::vectorToString(const QVector3D& v)
     {
         auto fmtComp = [](float c) -> QString {
@@ -1031,13 +1096,17 @@ namespace MxUi
         grid->addWidget(m_applyBtn,  0, 2, Qt::AlignVCenter);
         grid->setColumnStretch(1, 1);
 
-        // 第二行：第 0 列留白，第 1..2 列单行逗号分隔 x, y, z 输入框（1:1 对齐原版 mPointPickerWidget）
-        m_coordEdit = new QLineEdit(vectorToString(m_cachedCoord), host);
+        // 窄面板中坐标横跨三列，宽面板与上方拾取框对齐。
+        m_coordEdit = new CoordinateEdit(vectorToString(m_cachedCoord), host);
         m_coordEdit->setPlaceholderText(QStringLiteral("x, y, z"));
         m_coordEdit->setFixedHeight(UiMetrics::controlHeight());
         m_coordEdit->setMinimumWidth(40);
         m_coordEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        grid->addWidget(m_coordEdit, 1, 1, 1, 2, Qt::AlignVCenter);
+        m_coordRow = new QHBoxLayout;
+        m_coordRow->addWidget(m_coordEdit);
+        grid->addLayout(m_coordRow, 1, 0, 1, 3);
+        connect(m_coordEdit, &QLineEdit::textChanged, this, &MxPointPickerWidget::refreshCoordinateTip);
+        refreshCoordinateTip();
 
         this->installEventFilter(this);
         if (m_groupBox)
@@ -1045,18 +1114,30 @@ namespace MxUi
         m_pickFrame->installEventFilter(this);
         m_coordEdit->installEventFilter(this);
 
+        connect(m_coordEdit, &QLineEdit::textEdited, this, [this] {
+            setProperty("mxCadReferenceEdited",true);
+        });
         connect(m_coordEdit, &QLineEdit::editingFinished, this, [this] {
             QVector3D parsed;
             if (parseVectorString(m_coordEdit->text(), parsed))
             {
+                if (property("mxCadReferenceEdited").toBool()) {
+                    clearPickBadge();
+                    setProperty("mxCadReferenceAction",-1);
+                }
                 m_cachedCoord = parsed;
-                m_coordEdit->setText(vectorToString(m_cachedCoord));
+                if (m_preciseCoordText.isEmpty())
+                    m_coordEdit->setText(vectorToString(m_cachedCoord));
+                else {
+                    m_preciseCoordText = m_coordEdit->text();
+                    m_coordEdit->setModified(false);
+                }
                 m_coordEdit->setCursorPosition(0);
                 emitCurrentCoord();
             }
             else
             {
-                m_coordEdit->setText(vectorToString(m_cachedCoord));
+                m_coordEdit->setText(m_preciseCoordText.isEmpty() ? vectorToString(m_cachedCoord) : m_preciseCoordText);
                 m_coordEdit->setCursorPosition(0);
             }
         });
@@ -1067,6 +1148,7 @@ namespace MxUi
 
         connect(m_clearBtn, &QToolButton::clicked, this, [this] {
             clearPickBadge();
+            setProperty("mxCadReferenceAction",-1);
             setCoordinate(QVector3D(0.0f, 0.0f, 0.0f), true);
             activatePick();
         });
@@ -1094,6 +1176,10 @@ namespace MxUi
 
     bool MxPointPickerWidget::eventFilter(QObject* watched, QEvent* event)
     {
+        if (watched == this && event->type() == QEvent::Resize) {
+            const int indent = UiMetrics::labelWidth() + UiMetrics::columnGap();
+            m_coordRow->setContentsMargins(width() < 4 * indent ? 0 : indent, 0, 0, 0);
+        }
         if (event && isEnabled())
         {
             const bool isSubInput  = (watched == m_coordEdit || watched == m_pickFrame);
@@ -1125,17 +1211,38 @@ namespace MxUi
         return m_cachedCoord;
     }
 
+    void MxPointPickerWidget::refreshCoordinateTip()
+    {
+        const auto values = m_coordEdit->text().split(QLatin1Char(','));
+        m_coordEdit->setToolTip(values.size() == 3
+            ? QStringLiteral("X = %1\nY = %2\nZ = %3").arg(values[0].trimmed(), values[1].trimmed(), values[2].trimmed())
+            : m_coordEdit->text());
+    }
+
+    void MxPointPickerWidget::setPreciseCoordinate(double x, double y, double z)
+    {
+        QSignalBlocker blocker(m_coordEdit);
+        m_cachedCoord = QVector3D(float(x), float(y), float(z));
+        auto format = [](double v) { return QString::number(v, 'g', QLocale::FloatingPointShortest); };
+        m_preciseCoordText = QStringLiteral("%1, %2, %3").arg(format(x), format(y), format(z));
+        m_coordEdit->setText(m_preciseCoordText);
+        m_coordEdit->setCursorPosition(0);
+        refreshCoordinateTip();
+    }
+
     void MxPointPickerWidget::setCoordinate(const QVector3D& pt, bool emitSignal)
     {
-        m_cachedCoord = QVector3D(
-            std::abs(pt.x()) < 1.0e-6f ? 0.0f : pt.x(),
-            std::abs(pt.y()) < 1.0e-6f ? 0.0f : pt.y(),
-            std::abs(pt.z()) < 1.0e-6f ? 0.0f : pt.z());
-        if (m_coordEdit)
-        {
-            QSignalBlocker b(m_coordEdit);
+        if (!m_preciseCoordText.isEmpty()) {
+            setPreciseCoordinate(pt.x(), pt.y(), pt.z());
+        } else {
+            QSignalBlocker blocker(m_coordEdit);
+            m_cachedCoord = QVector3D(
+                std::abs(pt.x()) < 1.0e-6f ? 0.0f : pt.x(),
+                std::abs(pt.y()) < 1.0e-6f ? 0.0f : pt.y(),
+                std::abs(pt.z()) < 1.0e-6f ? 0.0f : pt.z());
             m_coordEdit->setText(vectorToString(m_cachedCoord));
             m_coordEdit->setCursorPosition(0);
+            refreshCoordinateTip();
         }
         if (MxPickTargetHub::instance().isActiveOwner(this))
             MxPickTargetHub::instance().syncViewportPickerHighlights();
@@ -1223,6 +1330,8 @@ namespace MxUi
                 updatePickButtonStyle(true);
                 MxPickTargetHub::instance().syncViewportPickerHighlights();
 
+                setProperty("mxCadReferenceEdited",false);
+                setProperty("mxCadReferenceAction",1);
                 emit pointPicked(hit, resolved);
                 emit coordinateChanged(resolved);
                 return true;
@@ -1454,6 +1563,7 @@ namespace MxUi
         m_ptEndEdit->installEventFilter(this);
 
         connect(m_vecEdit, &QLineEdit::editingFinished, this, [this] {
+            if (property("mxDirectionReference").isValid() && !m_vecEdit->isModified()) return;
             QVector3D v;
             if (MxPointPickerWidget::parseVectorString(m_vecEdit->text(), v) && v.lengthSquared() > 1.0e-10f)
             {
@@ -1491,6 +1601,25 @@ namespace MxUi
         connect(m_modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
             syncModeStack();
             const int curMode = m_modeCombo->currentData().toInt();
+            // 只有实时写模型且声明了参考方向的选择器才要求本轮完成。
+            const auto reference=property("mxDirectionReference");
+            if (reference.isValid()) {
+                if (curMode==int(TwoPoints)) {
+                    m_hasStartPt=false;
+                    m_twoPtStartHit={};m_twoPtEndHit={};
+                    m_twoPtStart={};m_twoPtEnd={};
+                    m_ptStartEdit->clear();m_ptEndEdit->clear();
+                    m_ptStartBtn->setText(QStringLiteral("请选择"));
+                    m_ptEndBtn->setText(QStringLiteral("请选择"));
+                } else if (curMode==int(SelectObject)) {
+                    m_pickedObjHit={};
+                    m_objPickBtn->setText(QStringLiteral("请选择"));
+                } else if (curMode==int(DirectInput)) {
+                    setDirectionVectorMode(reference.value<QVector3D>());
+                    MxPickTargetHub::instance().deactivateReceiver(this);
+                    return;
+                }
+            }
             if (curMode == int(SelectObject))
                 activateObjectPick();
             else if (curMode == int(TwoPoints))
@@ -1950,6 +2079,22 @@ namespace MxUi
 
     void MxDirectionPickerWidget::notifyDirectionChanged()
     {
+        if (property("mxDirectionReference").isValid()) {
+            const int mode=m_modeCombo->currentData().toInt();
+            if (mode==SelectObject && !m_pickedObjHit.isValid()) return;
+            if (mode==TwoPoints) {
+                QVector3D a,b;
+                if (!m_hasStartPt || m_ptStartEdit->isModified() || m_ptEndEdit->isModified() ||
+                    !MxPointPickerWidget::parseVectorString(m_ptStartEdit->text(),a) ||
+                    !MxPointPickerWidget::parseVectorString(m_ptEndEdit->text(),b) ||
+                    !std::isfinite((b-a).lengthSquared()) || (b-a).lengthSquared()<=1.e-8f ||
+                    !std::isfinite((m_twoPtEnd-m_twoPtStart).lengthSquared()) ||
+                    (m_twoPtEnd-m_twoPtStart).lengthSquared()<=1.e-8f) return;
+            }
+            const auto v=direction();
+            if (!std::isfinite(v.lengthSquared()) || v.lengthSquared()<=1.e-8f) return;
+            setProperty("mxDirectionReference",QVariant::fromValue(v));
+        }
         emit directionChanged(direction());
     }
 
@@ -2033,7 +2178,9 @@ namespace MxUi
             m_expandHoleBtn->installEventFilter(this);
 
         connect(m_pickPillBtn, &QPushButton::clicked, this, [this](bool checked) {
-            if (checked || !MxPickTargetHub::instance().isActiveOwner(this))
+            // 配合面板中重复点击当前行仍表示在此行拾取，不能退回普通视口选择。
+            if (checked || (m_selState && m_selState->pickingAssemblyMate) ||
+                !MxPickTargetHub::instance().isActiveOwner(this))
                 activatePick();
             else
                 deactivatePick();
@@ -2213,7 +2360,7 @@ namespace MxUi
     {
         m_promptText = prompt;
         if (m_hits.empty() && m_pickPillBtn)
-            m_pickPillBtn->setText(m_promptText);
+            refreshBadgeText(m_lastDoc);
     }
 
     void MxTopoPickRowWidget::refreshBadgeText(const MxGeo::MxAssemblyDocument* doc)
@@ -2223,20 +2370,31 @@ namespace MxUi
         if (m_hits.empty())
         {
             m_pickPillBtn->setText(m_promptText);
+            m_pickPillBtn->setToolTip(m_selState && m_selState->pickingAssemblyMate
+                ? QStringLiteral("选择零件几何。固定件自动作为参考，Tab 或 Alt 加左键切换遮挡候选。")
+                : QStringLiteral("在视口中选择几何对象。"));
             return;
         }
         const uint32_t nid = m_hits.front().instanceNodeId;
-        const QString partName = (doc && doc->node(nid)) ? doc->node(nid)->name : QStringLiteral("部件#%1").arg(nid);
+        const QString partName = (doc && doc->node(nid)) ? doc->node(nid)->name : QStringLiteral("未命名零件");
 
         QString unitStr = QStringLiteral("个对象");
         if (m_filterMode == MxRender::PickFilterMode::FaceOnly) unitStr = QStringLiteral("个曲面");
         else if (m_filterMode == MxRender::PickFilterMode::EdgeOnly) unitStr = QStringLiteral("条边");
         else if (m_filterMode == MxRender::PickFilterMode::PartOnly) unitStr = QStringLiteral("个部件");
 
-        if (m_hits.size() == 1 && m_filterMode == MxRender::PickFilterMode::PartOnly)
+        if (m_hits.size() == 1 && (m_filterMode == MxRender::PickFilterMode::PartOnly ||
+                                   (m_selState && m_selState->pickingAssemblyMate)))
+        {
             m_pickPillBtn->setText(partName);
+            m_pickPillBtn->setToolTip(m_selState && m_selState->pickingAssemblyMate ?
+                partName+QStringLiteral("\n可重选固定面。改用活动零件作参考时，先清空参考件。") : partName);
+        }
         else
+        {
             m_pickPillBtn->setText(QStringLiteral("已选 %1 %2 · %3").arg(m_hits.size()).arg(unitStr, partName));
+            m_pickPillBtn->setToolTip(m_pickPillBtn->text());
+        }
     }
 
     void MxTopoPickRowWidget::updatePillStyle(bool active)
@@ -2458,8 +2616,27 @@ namespace MxUi
         Detail_curveDockPreviewSlot() = std::move(handler);
     }
 
+    void MxExprBuilderWidget::setModelFunctions(ModelValidator validator, ModelEditor editor)
+    {
+        m_modelValidator = std::move(validator);
+        m_modelEditor = std::move(editor);
+        m_btnModel->setVisible(bool(m_modelEditor));
+        setUnitText(m_unitText);
+    }
+
+    void MxExprBuilderWidget::applyEditedExpression(const QString& value)
+    {
+        if (value.trimmed() != expression())
+            m_exprEdit->setPlainText(value.trimmed());
+    }
+
     void MxExprBuilderWidget::openHighResPreviewDialog()
     {
+        if (m_modelEditor && (property("mxUsesMeasurement").toBool() || QRegularExpression(QStringLiteral("\\b(?:x|v)\\b")).match(expression()).hasMatch()))
+        {
+            m_modelEditor(m_unitText, true);
+            return;
+        }
         if (auto& dockPrev = Detail_curveDockPreviewSlot(); dockPrev)
         {
             dockPrev(expression(), m_unitText, m_allowStateVars);
@@ -2517,10 +2694,16 @@ namespace MxUi
         // 1. 多行函数表达式编辑框（固定高 64 px，1:1 还原 mMotionExprBuilderWidget，支持 250px 窄栏零裁切）
         m_exprEdit = new QPlainTextEdit(initialExpr, this);
         m_exprEdit->setObjectName(QStringLiteral("mxMotionExprEdit"));
-        m_exprEdit->setFixedHeight(64);
+        auto formulaFont=font();
+        formulaFont.setFamily(UiMetrics::uiFontFamily());
+        formulaFont.setPixelSize(UiMetrics::bodyFontSize());
+        formulaFont.setWeight(QFont::Normal);
+        m_exprEdit->setFont(formulaFont);
+        m_exprEdit->document()->setDefaultFont(formulaFont);
+        m_exprEdit->setFixedHeight(UiMetrics::controlHeight()*2+8);
         m_exprEdit->setMinimumWidth(0);
         m_exprEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_exprEdit->setPlaceholderText(QStringLiteral("例如: 10*sin(2*pi*t)"));
+        m_exprEdit->setPlaceholderText(QStringLiteral("输入表达式"));
         vLay->addWidget(m_exprEdit);
 
         // 2. 实时编译状态与右对齐物理单位栏
@@ -2534,7 +2717,7 @@ namespace MxUi
         m_unitLabel   = new QLabel(statusRow);
         m_unitLabel->setMinimumWidth(0);
         m_unitLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        m_unitLabel->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(UiPalette::labelHex()));
+        m_unitLabel->setStyleSheet(QStringLiteral("color:%1;").arg(UiPalette::labelHex()));
         stLay->addWidget(m_statusBadge, 1);
         stLay->addWidget(m_unitLabel);
         vLay->addWidget(statusRow);
@@ -2544,6 +2727,7 @@ namespace MxUi
         m_cmbCategory->setMinimumWidth(0);
         m_cmbCategory->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_cmbCategory->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_cmbCategory->setObjectName("mxFormulaGroup");
         m_cmbCategory->setMinimumContentsLength(4);
         m_cmbCategory->setFixedHeight(UiMetrics::controlHeight());
         m_cmbCategory->addItem(QStringLiteral("数学函数"), 0);
@@ -2560,17 +2744,21 @@ namespace MxUi
         m_cmbFunction->setMinimumWidth(0);
         m_cmbFunction->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_cmbFunction->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_cmbFunction->setObjectName("mxFormulaChoice");
         m_cmbFunction->setMinimumContentsLength(4);
         m_cmbFunction->setFixedHeight(UiMetrics::controlHeight());
 
         m_btnInsert = new QPushButton(QStringLiteral("插入"), fnRow);
+        m_btnInsert->setObjectName("mxFormulaInsert");
         m_btnInsert->setProperty("mxBtnNoMinCap", true);
-        m_btnInsert->setFixedSize(46, UiMetrics::controlHeight());
-        m_btnInsert->setToolTip(QStringLiteral("在光标处插入当前所选内置数学或工程激励函数模板"));
-        m_btnInsert->setStyleSheet(QStringLiteral("QPushButton { min-width: 0px; padding: 0px 4px; }"));
+        m_btnInsert->setToolTip(QStringLiteral("在光标处插入选中的函数或变量。"));
+        m_btnInsert->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_btnInsert->setStyleSheet(QStringLiteral("QPushButton#mxFormulaInsert { width:auto; min-width:0px; padding:0px 3px; }"));
+        m_btnInsert->setFixedHeight(UiMetrics::controlHeight());
+        m_btnInsert->setMaximumWidth(4*UiMetrics::bodyFontSize());
 
-        fnLay->addWidget(m_cmbFunction, 1);
-        fnLay->addWidget(m_btnInsert);
+        fnLay->addWidget(m_cmbFunction, 3);
+        fnLay->addWidget(m_btnInsert, 1);
         vLay->addWidget(fnRow);
 
         // 4. 2x4 算术运算符快捷键盘 (+ - * / ^ ( ) ,)
@@ -2591,7 +2779,7 @@ namespace MxUi
             opBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             opBtn->setFixedHeight(23);
             opBtn->setToolTip(QStringLiteral("在表达式光标处插入运算符 %1").arg(opStr));
-            opBtn->setStyleSheet(QStringLiteral("QPushButton { min-width: 0px; padding: 0px 2px; }"));
+            opBtn->setStyleSheet(QStringLiteral("QPushButton { width:auto; min-width: 0px; padding: 0px 2px; }"));
             connect(opBtn, &QPushButton::clicked, this, [this, opStr] {
                 if (!m_exprEdit)
                     return;
@@ -2608,6 +2796,16 @@ namespace MxUi
         prevRow->setMinimumWidth(0);
         auto* pvLay = new QHBoxLayout(prevRow);
         pvLay->setContentsMargins(0, 0, 0, 0);
+        pvLay->setSpacing(6);
+        m_btnModel = new QPushButton(QStringLiteral("函数编辑器…"), prevRow);
+        m_btnModel->setObjectName(QStringLiteral("mxModelFunctionEditor"));
+        m_btnModel->setFixedHeight(UiMetrics::controlHeight());
+        m_btnModel->setToolTip(QStringLiteral("插入测量、运动体或参数，检查单位并试算函数"));
+        m_btnModel->hide();
+        connect(m_btnModel, &QPushButton::clicked, this, [this] {
+            if (m_modelEditor) m_modelEditor(m_unitText, false);
+        });
+        pvLay->addWidget(m_btnModel);
         pvLay->addStretch(1);
         m_btnPreview = new QPushButton(QStringLiteral("预览曲线"), prevRow);
         m_btnPreview->setProperty("mxBtnNoMinCap", true);
@@ -2640,63 +2838,15 @@ namespace MxUi
     {
         if (!m_cmbFunction || !m_cmbCategory)
             return;
-        m_cmbFunction->clear();
-        const int cat = m_cmbCategory->currentData().toInt();
-        if (cat == 0)
-        {
-            struct FnItem { const char* display; const char* token; int cursorBack; };
-            static const FnItem kMathFns[] = {
-                {"sin(x)",              "sin()",              1},
-                {"cos(x)",              "cos()",              1},
-                {"tan(x)",              "tan()",              1},
-                {"asin(x)",             "asin()",             1},
-                {"acos(x)",             "acos()",             1},
-                {"atan(x)",             "atan()",             1},
-                {"atan2(y,x)",          "atan2(,)",           2},
-                {"sinh(x)",             "sinh()",             1},
-                {"cosh(x)",             "cosh()",             1},
-                {"tanh(x)",             "tanh()",             1},
-                {"exp(x)",              "exp()",              1},
-                {"log(x)",              "log()",              1},
-                {"log10(x)",            "log10()",            1},
-                {"sqrt(x)",             "sqrt()",             1},
-                {"abs(x)",              "abs()",              1},
-                {"step(x,x0,h0,x1,h1)", "step(t, 0, 0, 1, 1)", 0}
-            };
-            for (const auto& fn : kMathFns)
-            {
-                m_cmbFunction->addItem(QString::fromLatin1(fn.display),
-                                       QStringList{QString::fromLatin1(fn.token), QString::number(fn.cursorBack)});
-            }
-        }
-        else
-        {
-            m_cmbFunction->addItem(QStringLiteral("t · 时间"),    QStringList{QStringLiteral("t"),  QStringLiteral("0")});
-            m_cmbFunction->addItem(QStringLiteral("pi · 圆周率"), QStringList{QStringLiteral("pi"), QStringLiteral("0")});
-            if (m_allowStateVars)
-            {
-                m_cmbFunction->addItem(QStringLiteral("x · 变形量"),   QStringList{QStringLiteral("x"), QStringLiteral("0")});
-                m_cmbFunction->addItem(QStringLiteral("v · 变形速度"), QStringList{QStringLiteral("v"), QStringLiteral("0")});
-            }
-        }
+        if(!m_cmbCategory->currentData().isValid())return;
+        MxFormulaUi::functionChoices(m_cmbFunction,m_cmbCategory->currentData().toInt(),
+                                      property("mxUsesMeasurement").toBool(),m_allowStateVars);
     }
 
     void MxExprBuilderWidget::insertSelectedFunctionToken()
     {
-        if (!m_exprEdit || !m_cmbFunction)
-            return;
-        const QStringList data = m_cmbFunction->currentData().toStringList();
-        if (data.isEmpty())
-            return;
-        const QString token = data.value(0);
-        const int cursorBack = data.value(1).toInt();
-
-        QTextCursor cur = m_exprEdit->textCursor();
-        cur.insertText(token);
-        if (cursorBack > 0)
-            cur.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, cursorBack);
-        m_exprEdit->setTextCursor(cur);
-        m_exprEdit->setFocus();
+        if(!m_exprEdit || !m_cmbFunction || !m_cmbCategory->currentData().isValid())return;
+        MxFormulaUi::insertTemplate(m_exprEdit,m_cmbFunction->currentData().toStringList().value(0));
     }
 
     void MxExprBuilderWidget::refreshValidationStatus()
@@ -2706,7 +2856,9 @@ namespace MxUi
         bool valid = !ex.isEmpty();
         if (valid)
         {
-            if (auto& compFn = Detail_customExprCompileSlot(); compFn)
+            if (m_modelValidator)
+                valid = m_modelValidator(ex, m_unitText, &errMsg);
+            else if (auto& compFn = Detail_customExprCompileSlot(); compFn)
             {
                 valid = compFn(ex, m_allowStateVars, &errMsg);
             }
@@ -2725,12 +2877,17 @@ namespace MxUi
             errMsg = QStringLiteral("表达式为空");
         }
 
+        if(m_cmbCategory->currentData().isValid() &&
+           (m_cmbFunction->property("physicalCatalog").toBool()!=property("mxUsesMeasurement").toBool() ||
+            m_cmbFunction->property("stateCatalog").toBool()!=m_allowStateVars))rebuildFunctionCatalog();
         m_syntaxValid = valid;
         if (m_statusBadge)
         {
-            m_statusBadge->setText(valid ? QStringLiteral("语法正确")
+            m_statusBadge->setToolTip(errMsg.isEmpty()?m_statusBadge->property("expressionVariables").toString():errMsg);
+            m_statusBadge->setText(valid ? (property("mxUsesMeasurement").toBool() ? QStringLiteral("量纲正确") : QStringLiteral("语法正确"))
                                          : (errMsg.isEmpty() ? QStringLiteral("语法错误") : errMsg));
-            m_statusBadge->setStyleSheet(QStringLiteral("font-size:12px; color:%1;")
+            m_statusBadge->setWordWrap(!valid);
+            m_statusBadge->setStyleSheet(QStringLiteral("color:%1;")
                 .arg(valid ? QStringLiteral("#2E7D32") : QStringLiteral("#C62828")));
         }
         if (m_btnPreview)
@@ -2740,13 +2897,20 @@ namespace MxUi
     void MxExprBuilderWidget::setUnitText(const QString& unitText)
     {
         m_unitText = unitText;
+        setProperty("mxOutputUnit",unitText);
+        if (m_modelValidator) refreshValidationStatus();
         if (!m_unitLabel)
             return;
-        const QString varHint = m_allowStateVars ? QStringLiteral("变量 t, x, v") : QStringLiteral("变量 t / s");
-        if (m_unitText.isEmpty())
-            m_unitLabel->setText(varHint);
-        else
-            m_unitLabel->setText(QStringLiteral("单位: %1 · %2").arg(m_unitText, varHint));
+        const bool prescribed=property("mxTimeOnly").toBool() ||
+            (property("mxDriveFormula").toBool() && m_unitText!="N" && m_unitText!="N·mm");
+        const QString varHint=prescribed?QStringLiteral("t 与参数"):m_modelEditor?(m_allowStateVars?QStringLiteral("t、x、v 与模型变量"):QStringLiteral("t 与模型变量")):
+            (m_allowStateVars?QStringLiteral("变量 t, x, v"):QStringLiteral("变量 t / s"));
+        m_unitLabel->setText(m_unitText.isEmpty()?QString():QStringLiteral("单位: %1").arg(m_unitText));
+        m_unitLabel->setToolTip(varHint);
+        if (m_statusBadge) {
+            m_statusBadge->setProperty("expressionVariables",varHint);
+            if (m_syntaxValid) m_statusBadge->setToolTip(varHint);
+        }
     }
 
     void MxExprBuilderWidget::setAllowStateVariables(bool allow)

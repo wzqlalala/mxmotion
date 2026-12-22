@@ -57,6 +57,8 @@ namespace MxMotionUi
         QToolButton* modeMenuButton() const noexcept { return m_menuBtn; }
 
         void setComboObjectName(const QString& objName);
+        // 用作折叠组的整行控件，标签与拾取器同时隐藏、恢复。
+        MxMotionBodyPickerWidget* withRowLabel(const QString& label);
         int findData(int bodyId) const { return m_combo ? m_combo->findData(bodyId) : -1; }
         int count() const { return m_combo ? m_combo->count() : 0; }
         void setCurrentIndex(int index) { if (m_combo) m_combo->setCurrentIndex(index); }

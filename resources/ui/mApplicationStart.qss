@@ -1,6 +1,7 @@
 ﻿
 QToolButton
 {
+	color: @{color.text};
 	font-size: @{font.body};
 	font-family: '@{font.family}';
 	width:@{size.controlIn};
@@ -11,14 +12,16 @@ QToolButton
 }
 QToolButton:hover
 {
-	background-color:@{color.panel};
+	background-color:@{color.hover};
 	border-radius:@{size.radius};
 	border:1px solid @{color.border};
 }
 QToolButton:pressed,
+QToolButton:open,
 QToolButton:checked
 {
 	background-color:@{color.selected};
+	color:@{color.selectedText};
 	border-radius:@{size.radius};
 	border:1px solid @{color.primary};
 }
@@ -28,10 +31,29 @@ QToolButton:disabled
 	background-color:@{color.panel};
 	border-radius:@{size.radius};
 }
-QTableWidget
+QTableWidget, QTableView#mxReadoutTable
 {
 	font-family: '@{font.family}';
-	background - color: @{color.surface};
+	background-color: @{color.surface};
+	alternate-background-color: @{color.panel};
+	color: @{color.text};
+	selection-background-color: @{color.selected};
+	selection-color: @{color.selectedText};
+	gridline-color: @{color.border};
+}
+QTableView#mxReadoutTable QHeaderView::section
+{
+	background: @{color.header};
+	color: @{color.text};
+	border: none;
+	border-right: 1px solid @{color.border};
+	padding: 4px;
+}
+QTableWidget::item:hover:!selected:enabled,
+QTableView#mxReadoutTable::item:hover:!selected:enabled
+{
+	background-color: @{color.hover};
+	color: @{color.text};
 }
 QTableWidget QTableCornerButton::section {
     background: @{color.header};
@@ -39,6 +61,7 @@ QTableWidget QTableCornerButton::section {
 }
 QTableWidget QHeaderView::section:horizontal
 {
+    color: @{color.text};
     background: @{color.header};
     border: 1px solid @{color.border};
     border-left: 0;
@@ -49,6 +72,7 @@ QTableWidget QHeaderView::section:horizontal
 }
 QTableWidget QHeaderView::section:vertical
 {
+    color: @{color.text};
     background: @{color.header};
     border: 1px solid @{color.border};
     border-left: 0;
@@ -72,11 +96,13 @@ QDoubleSpinBox
    QStyleSheetStyle 会接管行/指示器绘制，自绘全部失效 */
 QTextEdit
 {
+	color:@{color.text};
 	background-color:@{color.panel};
 	border:  1px solid @{color.border};
 }
 QPushButton
 {
+	color:@{color.text};
 font-size: @{font.body};
 font-family: '@{font.family}';
 	width:80px;
@@ -88,14 +114,16 @@ font-family: '@{font.family}';
 }
 QPushButton:hover
 {
-	background-color:@{color.panel};
+	background-color:@{color.hover};
 	border-radius:@{size.radius};
 	border:1px solid @{color.border};
 }
 QPushButton:pressed,
+QPushButton:open,
 QPushButton:checked
 {
 	background-color:@{color.selected};
+	color:@{color.selectedText};
 	border-radius:@{size.radius};
 	border:1px solid @{color.primary};
 }
@@ -107,26 +135,26 @@ QPushButton:disabled
 }
 QListWidget
 {
+	color:@{color.text};
+	selection-background-color:@{color.selected};
+	selection-color:@{color.selectedText};
 	background-color:@{color.panel};
 	border: 1px solid @{color.border};
 }
 
-QListWidget::item:hover
+QListWidget::item:hover:!selected:enabled
 {
-	height:26px;
-	flex-direction: row;
-	border-radius:@{size.radius};
-	background-color: @{color.panel};
+	background-color: @{color.hover};
+	color: @{color.text};
 }
 QListWidget::item:selected,
 QListWidget::item:pressed,
 QListWidget::item:checked
 {
 	height:26px;
-	flex-direction: row;
 	border-radius:@{size.radius};
 	background-color: @{color.selected};
-	color:@{color.text};
+	color:@{color.selectedText};
 	border: none;
 	outline:none;
 }
@@ -142,6 +170,7 @@ QListWidget::item
 
 QDoubleSpinBox
 {
+	color:@{color.text};
 	height:@{size.controlIn};
 	border-radius:@{size.radius};
 	border:1px solid @{color.border};
@@ -214,6 +243,7 @@ QSpinBox
 {
 font-family: '@{font.family}';
 font-size: @{font.body};
+	color:@{color.text};
 	height:@{size.controlIn};
 	border-radius:@{size.radius};
 	border:1px solid @{color.border};
@@ -285,6 +315,7 @@ QSpinBox:disabled
 /*警告弹窗*/
 QMessageBox
 {
+	color: @{color.text};
 	border-radius:@{size.radius};
 	background-color:@{color.surface};
 }
@@ -300,12 +331,13 @@ QMessageBox QPushButton
 }
 QMessageBox QPushButton:hover
 {
-	background-color: @{color.primary};
+	background-color: @{color.hover};
 	color:@{color.text};
 	border-radius:@{size.radius};
 }
 QMessageBox QLabel#qt_msgbox_label
 {
+	color: @{color.text};
 	background-color: @{color.surface};
 }
 
@@ -366,7 +398,7 @@ QToolBar QToolButton
 }
 QToolBar QToolButton:hover
 {
-	background-color:@{color.panel};
+	background-color:@{color.hover};
 	border:none;
 }
 QToolBar QToolButton:checked
@@ -399,21 +431,19 @@ QComboBox:disabled
 	background-color: @{color.panel};
 	color: @{color.disabled};
 }
-QComboBox::selected
+QComboBox:hover:enabled
 {
-	background-color: @{color.panel};
-	color:@{color.text};
-	border: 1px solid @{color.border};
+	border-color: @{color.muted};
 }
-QComboBox::hover
+QComboBox:focus:enabled, QComboBox:on:enabled
 {
-	color:@{color.text};
-	border: 1px solid @{color.muted};
+	border-color: @{color.focus};
 }
 QComboBox
 {
 font-family: '@{font.family}';
 font-size: @{font.body};
+	color:@{color.text};
 	height:@{size.controlIn};
 	border-radius:@{size.radius};
 	background-color:@{color.surface};
@@ -423,25 +453,31 @@ QComboBox QAbstractItemView
 {
 	background-color:@{color.surface};
 	color:@{color.text};
-	border-radius:@{size.radius} @{size.radius} @{size.radius} @{size.radius};
+	selection-background-color:@{color.selected};
+	selection-color:@{color.selectedText};
+	border-radius:@{size.radius};
 	font-size: @{font.body};
-		border:1px solid @{color.border};
+	border:1px solid @{color.border};
 }
 QComboBox QAbstractItemView::item
 {
 	height:24px;
 }
-QComboBox QAbstractItemView::item:hover
+QComboBox QAbstractItemView::item:hover:!selected:enabled
 {
-	height:24px;
-	background-color:@{color.panel};
+	background-color:@{color.hover};
 	color:@{color.text};
 }
-QComboBox QAbstractItemView::item:selected
+QComboBox QAbstractItemView::item:selected:enabled
 {
-	height:24px;
+	background-color:@{color.selected};
+	color:@{color.selectedText};
+}
+QComboBox QAbstractItemView::item:disabled,
+QListWidget::item:disabled, QTreeWidget::item:disabled, QTableWidget::item:disabled
+{
+	color:@{color.disabled};
 	background-color:@{color.panel};
-	color:@{color.text};
 }
 QDockWidget::title
 {
@@ -477,20 +513,19 @@ QLineEdit:disabled
 }
 QScrollBar:vertical {
     background: rgba(0,0,0,0);   /* 轨道全透明 */
-    width: 6px;                  /* 默认细线 */
+    width: 8px;
     margin: 0px 0px 0px 0px;
     border: none;
 }
 /* 滑块 */
 QScrollBar::handle:vertical {
-    background: rgba(0,0,0,35);  /* 35% 灰 */
+    background: @{color.muted};
     min-height: 20px;
     border-radius: 3px;          /* 圆角 */
 }
 /* 悬浮时 */
 QScrollBar::handle:vertical:hover {
-    background: rgba(0,0,0,55);  /* 加深 */
-    width: 8px;                  /* 稍微变宽 */
+    background: @{color.label};
 }
 /* 去掉两端箭头按钮 */
 QScrollBar::add-line:vertical,
@@ -506,18 +541,17 @@ QScrollBar::sub-page:vertical {
 }
 QScrollBar:horizontal {
     background: rgba(0,0,0,0);
-    height: 6px;
+    height: 8px;
     margin: 0px;
     border: none;
 }
 QScrollBar::handle:horizontal {
-    background: rgba(0,0,0,35);
+    background: @{color.muted};
     min-width: 20px;
     border-radius: 3px;
 }
 QScrollBar::handle:horizontal:hover {
-    background: rgba(0,0,0,55);
-    height: 8px;
+    background: @{color.label};
 }
 QScrollBar::add-line:horizontal,
 QScrollBar::sub-line:horizontal {
@@ -611,7 +645,7 @@ QWidget#mGroupWidget  QToolButton
 QWidget#mGroupWidget  QToolButton:hover
 {
 	color: @{color.text};
-	background: @{color.panel};
+	background: @{color.hover};
 }
 QWidget#mGroupWidget QToolButton:pressed 
 {
@@ -645,6 +679,9 @@ QWidget#mGroupWidget QCheckBox::indicator
 
 QTreeWidget
 {
+	color:@{color.text};
+	selection-background-color:@{color.selected};
+	selection-color:@{color.selectedText};
 	background-color:@{color.header};
 	border:1px solid @{color.border};
 	
@@ -652,16 +689,16 @@ QTreeWidget
 QTreeWidget::item {
 background: transparent;
 }
-QTreeWidget::item:hover
+QTreeWidget::item:hover:!selected:enabled
 {
-color:@{color.text};	
-background-color: transparent;	
+	color:@{color.text};
+	background-color:@{color.hover};
 }
-QTreeWidget::item:selected
+QTreeWidget::item:selected:enabled
 {
-color:@{color.primary};	
-background-color: @{color.header};	
-border:none;
+	color:@{color.selectedText};
+	background-color:@{color.selected};
+	border:none;
 }
 
 

@@ -4,6 +4,7 @@
 #include "RenderBgfx/MxCamera.h"
 
 #include <QMatrix4x4>
+#include <QQuaternion>
 #include <QString>
 #include <QVector3D>
 
@@ -34,7 +35,9 @@ namespace MxRender
         void setEnabled(bool on) { m_enabled = on; if (!on) cancelDrag(); }
         bool isEnabled() const { return m_enabled; }
 
-        void bindTargetNode(uint32_t nodeId, const QVector3D& worldPivot);
+        void bindTargetNode(uint32_t nodeId, const QVector3D& worldPivot,const QMatrix4x4& world=QMatrix4x4());
+        void attachToGeometry(const MxGeo::SmartPickHit& hit,const QMatrix4x4& world);
+        QVector3D zDirection() const {return m_basis.rotatedVector(QVector3D(0,0,1));}
         void clearTargetNode();
         uint32_t targetNodeId() const { return m_targetNodeId; }
         QVector3D pivotWorld() const { return m_pivotWorld; }
@@ -76,7 +79,7 @@ namespace MxRender
         static QString handleDisplayName(GizmoHandle h);
 
     private:
-        static QVector3D axisVector(GizmoHandle h);
+        QVector3D axisVector(GizmoHandle h) const;
         static bool projectRayOntoAxisParameter(const QVector3D& axisOrigin,
                                                 const QVector3D& axisUnitDir,
                                                 const QVector3D& rayOrig,
@@ -90,6 +93,9 @@ namespace MxRender
                                       QVector3D& outHitPt);
 
         bool m_enabled = false;
+        QQuaternion m_basis,m_localBasis;
+        bool m_attached=false;
+        QVector3D m_localPivot;
         uint32_t m_targetNodeId = 0;
         QVector3D m_pivotWorld{0.0f, 0.0f, 0.0f};
         QVector3D m_startPivotWorld{0.0f, 0.0f, 0.0f};

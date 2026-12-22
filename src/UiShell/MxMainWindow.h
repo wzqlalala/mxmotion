@@ -60,6 +60,8 @@ namespace MxUi
 
         // ==================== IRibbonHost & IPanelHost 插件兼容门面实现 ====================
         MechMainWindow::RibbonPage* createRibbonPage(const QString& name) override;
+        MechMainWindow::RibbonPage* createRibbonPageAt(const QString& name,
+                                                       const QString& insertBeforeName = QString());
         MechMainWindow::mGroupWidget* addGroup(QString menuName, QString txtGroupTitle) override;
         void setQToolButton(QToolButton* btn, QString name, QString image, QString describe,
                             Qt::ToolButtonStyle style = Qt::ToolButtonTextUnderIcon) override;
@@ -139,6 +141,8 @@ namespace MxUi
         void loadPlanetaryShowcase();
         bool openProjectOrCadFile(const QString& filePath);
         void promptOpenProjectOrCadFile();
+        void promptSaveMotionPackage();
+        bool saveMotionPackage(const QString& path, QString* error = nullptr);
         bool importCadFile(const QString& filePath, bool autoSyncToMotion = true);
         bool exportStepFile(const QString& filePath, uint32_t rootNodeId = 0);
         bool deleteAssemblyNodesWithUndo(const std::vector<uint32_t>& nodeIds);
@@ -214,7 +218,10 @@ namespace MxUi
         bool executeEdgeChamferOnSelection(double d) { return m_geometryWorkbench->executeEdgeChamferOnSelection(d); }
         bool executeShellHollowOnSelection(double t) { return m_geometryWorkbench->executeShellHollowOnSelection(t); }
         bool executeHealAndSewOnSelectedNode(double tol = 1.0e-2) { return m_geometryWorkbench->executeHealAndSewOnSelectedNode(tol); }
-        void setTransformGizmoEnabled(bool on) { m_geometryWorkbench->setTransformGizmoEnabled(on); }
+        void setTransformGizmoEnabled(bool on) {
+            m_geometryWorkbench->setTransformGizmoEnabled(on);
+            emit viewportToolsChanged();
+        }
         void syncTransformGizmoToSelection() { m_geometryWorkbench->syncTransformGizmoToSelection(); }
         MxGeo::MinDistanceMeasurement executeMeasureDistanceOnSelection() { return m_geometryWorkbench->executeMeasureDistanceOnSelection(); }
         std::vector<MxGeo::InterferencePair> executeAssemblyInterferenceCheck() { return m_geometryWorkbench->executeAssemblyInterferenceCheck(); }
@@ -239,6 +246,10 @@ namespace MxUi
         void setMeshQualityColorMode(bool on) { m_meshWorkbench->setMeshQualityColorMode(on); }
         void setShowFiniteElementMesh(bool vis) { m_meshWorkbench->setShowFiniteElementMesh(vis); }
         void clearAllMeshes() { m_meshWorkbench->clearAllMeshes(); }
+
+    signals:
+        void viewportToolsChanged();
+        void viewportMetricsChanged();
 
     protected:
         bool eventFilter(QObject* watched, QEvent* event) override;
@@ -292,6 +303,8 @@ namespace MxUi
         QWidget* m_activeExtensionPanel = nullptr;
 
         ads::CDockManager* m_dockManager = nullptr;
+        bool m_syncingPreferences = true;
+        MxRender::ViewportNavigationPreset m_previousNavigation{};
         ads::CDockWidget*  m_treeDock = nullptr;
         ads::CDockWidget*  m_protoDock = nullptr;
         ads::CDockWidget*  m_inspectorDock = nullptr;

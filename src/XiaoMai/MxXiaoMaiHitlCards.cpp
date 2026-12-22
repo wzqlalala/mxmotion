@@ -8,6 +8,7 @@
 #include "UiShell/MxMainWindow.h"
 
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -92,8 +93,9 @@ namespace MxXiaoMai
         }
         else if (toolName == QLatin1String("motion_solve"))
         {
-            const int sid = args.value(QStringLiteral("scenarioId")).toInt(0);
-            p.title     = QStringLiteral("操作确认：启动方案 #%1 多体动力学耦合求解").arg(sid);
+            const int sid = args.value(QStringLiteral("scenarioId")).toInt(-1);
+            p.title = sid >= 0 ? QStringLiteral("操作确认：启动方案 #%1 多体动力学耦合求解").arg(sid)
+                               : QStringLiteral("操作确认：启动当前方案多体动力学耦合求解");
             p.rationale = QStringLiteral("将运行求解前模型检查并启动瞬态动力学积分求解。");
         }
         else if (toolName == QLatin1String("geo_boolean_operation"))
@@ -203,12 +205,14 @@ namespace MxXiaoMai
         card->setObjectName(QStringLiteral("mxXmHitlCard"));
 
         auto* vl = new QVBoxLayout(card);
-        vl->setContentsMargins(10, 8, 10, 8);
-        vl->setSpacing(6);
+        const int g = UiMetrics::rowGap();
+        vl->setContentsMargins(g, g, g, g);
+        vl->setSpacing(g);
 
         auto* hdrRow = new QHBoxLayout();
         auto* titleLbl = new QLabel(proposal.title, card);
         titleLbl->setObjectName(QStringLiteral("mxXmCardTitle"));
+        titleLbl->setTextFormat(Qt::PlainText);
         titleLbl->setWordWrap(true);
         auto* statusLbl = new QLabel(QStringLiteral("待确认"), card);
         statusLbl->setObjectName(QStringLiteral("mxXmCardMuted"));
@@ -218,20 +222,23 @@ namespace MxXiaoMai
 
         auto* bodyLbl = new QLabel(proposal.rationale, card);
         bodyLbl->setObjectName(QStringLiteral("mxXmCardMuted"));
+        bodyLbl->setTextFormat(Qt::PlainText);
         bodyLbl->setWordWrap(true);
         bodyLbl->setMinimumWidth(0);
         bodyLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
         vl->addWidget(bodyLbl);
 
-        auto* btnRow = new QHBoxLayout();
-        btnRow->setSpacing(4);
-        auto* btnHl      = new QPushButton(QStringLiteral("3D高亮"), card);
+        // 单项与整批确认分行，窄窗口和大字号也应完整显示两种确认范围。
+        auto* btnRow = new QGridLayout();
+        btnRow->setSpacing(UiMetrics::rowGap());
+        auto* btnHl      = new QPushButton(QStringLiteral("定位高亮"), card);
         auto* btnOk      = new QPushButton(QStringLiteral("确认执行"), card);
         auto* btnOkAll   = new QPushButton(QStringLiteral("全部确认"), card);
         auto* btnReject  = new QPushButton(QStringLiteral("拒绝"), card);
 
         btnHl->setObjectName(QStringLiteral("mxXmHdrBtn"));
         btnOk->setObjectName(QStringLiteral("mxXmSendBtn"));
+        btnOk->setProperty("primary", true);
         btnOkAll->setObjectName(QStringLiteral("mxXmUndoBtn"));
         btnReject->setObjectName(QStringLiteral("mxXmHdrBtn"));
         btnHl->setToolTip(QStringLiteral("在三维视口高亮定位本操作涉及的目标构件或几何特征"));
@@ -240,16 +247,15 @@ namespace MxXiaoMai
         btnReject->setToolTip(QStringLiteral("取消并跳过当前待审批的模型变更操作"));
         for (auto* b : {btnHl, btnOk, btnOkAll, btnReject})
         {
-            b->setFixedHeight(24);
-            b->setMinimumWidth(0);
+            b->setFixedHeight(UiMetrics::controlHeight());
+            b->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
             b->setCursor(Qt::PointingHandCursor);
         }
 
-        btnRow->addWidget(btnHl);
-        btnRow->addWidget(btnOk);
-        btnRow->addWidget(btnOkAll);
-        btnRow->addWidget(btnReject);
-        btnRow->addStretch(1);
+        btnRow->addWidget(btnHl, 0, 0);
+        btnRow->addWidget(btnOk, 0, 1);
+        btnRow->addWidget(btnOkAll, 1, 0);
+        btnRow->addWidget(btnReject, 1, 1);
         vl->addLayout(btnRow);
 
         auto finalizeUi = [btnOk, btnOkAll, btnReject, statusLbl](const QString& txt, const QString& colorHex) {
@@ -257,18 +263,18 @@ namespace MxXiaoMai
             btnOkAll->setEnabled(false);
             btnReject->setEnabled(false);
             statusLbl->setText(txt);
-            statusLbl->setStyleSheet(QStringLiteral("color:%1; font-size:12px; font-weight:600;").arg(colorHex));
+            statusLbl->setStyleSheet(QStringLiteral("color:%1; font-weight:600;").arg(colorHex));
         };
 
         QObject::connect(btnHl, &QPushButton::clicked, card, [onHighlight3D] {
             if (onHighlight3D) onHighlight3D();
         });
         QObject::connect(btnOk, &QPushButton::clicked, card, [onDecision, finalizeUi] {
-            finalizeUi(QStringLiteral("已确认"), QStringLiteral("#10B981"));
+            finalizeUi(QStringLiteral("已确认"), UiPalette::successHex());
             if (onDecision) onDecision(HitlDecision::Confirmed);
         });
         QObject::connect(btnOkAll, &QPushButton::clicked, card, [onDecision, finalizeUi] {
-            finalizeUi(QStringLiteral("全部确认"), QStringLiteral("#10B981"));
+            finalizeUi(QStringLiteral("全部确认"), UiPalette::successHex());
             if (onDecision) onDecision(HitlDecision::ConfirmedAll);
         });
         QObject::connect(btnReject, &QPushButton::clicked, card, [onDecision, finalizeUi] {
@@ -292,16 +298,20 @@ namespace MxXiaoMai
         card->setProperty("blocked", !allGreen);
 
         auto* vl = new QVBoxLayout(card);
-        vl->setContentsMargins(10, 8, 10, 8);
-        vl->setSpacing(6);
+        const int g = UiMetrics::rowGap();
+        vl->setContentsMargins(g, g, g, g);
+        vl->setSpacing(g);
 
         auto* hdrRow = new QHBoxLayout();
         auto* titleLbl = new QLabel(QStringLiteral("求解前模型检查"), card);
         titleLbl->setObjectName(QStringLiteral("mxXmCardTitle"));
+        titleLbl->setTextFormat(Qt::PlainText);
         auto* badge = new QLabel(allGreen ? QStringLiteral("通过") : QStringLiteral("未通过 · 错误 %1 警告 %2").arg(report.errorCount).arg(report.warningCount), card);
         badge->setObjectName(QStringLiteral("mxXmCardTitle"));
         hdrRow->addWidget(titleLbl, 1);
-        hdrRow->addWidget(badge);
+        badge->setWordWrap(true);
+        titleLbl->setWordWrap(true);
+        hdrRow->addWidget(badge, 1);
         vl->addLayout(hdrRow);
 
         const QJsonObject& dof = report.dofSummary;
@@ -351,9 +361,9 @@ namespace MxXiaoMai
                     actRow->setSpacing(6);
                     if (!iss.entities.isEmpty())
                     {
-                        auto* btnLoc = new QPushButton(QStringLiteral("3D定位高亮"), rowFrame);
+                        auto* btnLoc = new QPushButton(QStringLiteral("定位高亮"), rowFrame);
                         btnLoc->setObjectName(QStringLiteral("mxXmHdrBtn"));
-                        btnLoc->setFixedHeight(22);
+                        btnLoc->setFixedHeight(UiMetrics::controlHeight());
                         btnLoc->setCursor(Qt::PointingHandCursor);
                         btnLoc->setToolTip(QStringLiteral("在三维视口居中定位并高亮显示该诊断异常关联的构件"));
                         const QJsonArray ents = iss.entities;
@@ -364,9 +374,9 @@ namespace MxXiaoMai
                     }
                     if (!iss.autoFix.isEmpty())
                     {
-                        auto* btnFix = new QPushButton(QStringLiteral("一键修复并重检"), rowFrame);
+                        auto* btnFix = new QPushButton(QStringLiteral("修复并重检"), rowFrame);
                         btnFix->setObjectName(QStringLiteral("mxXmUndoBtn"));
-                        btnFix->setFixedHeight(22);
+                        btnFix->setFixedHeight(UiMetrics::controlHeight());
                         btnFix->setCursor(Qt::PointingHandCursor);
                         btnFix->setToolTip(QStringLiteral("自动执行推荐修复方案并重新运行模型完整性体检"));
                         const QJsonObject fixObj = iss.autoFix;
@@ -395,11 +405,13 @@ namespace MxXiaoMai
         card->setObjectName(QStringLiteral("mxXmDiagCard"));
 
         auto* vl = new QVBoxLayout(card);
-        vl->setContentsMargins(10, 8, 10, 8);
-        vl->setSpacing(6);
+        const int g = UiMetrics::rowGap();
+        vl->setContentsMargins(g, g, g, g);
+        vl->setSpacing(g);
 
-        auto* titleLbl = new QLabel(QStringLiteral("求解故障诊断树命中：%1").arg(report.rootCauseId), card);
+        auto* titleLbl = new QLabel(QStringLiteral("求解诊断：%1").arg(report.rootCauseId), card);
         titleLbl->setObjectName(QStringLiteral("mxXmCardTitle"));
+        titleLbl->setTextFormat(Qt::PlainText);
         titleLbl->setWordWrap(true);
         vl->addWidget(titleLbl);
 
@@ -420,7 +432,7 @@ namespace MxXiaoMai
         {
             auto* btn = new QPushButton(opt.label, card);
             btn->setObjectName(QStringLiteral("mxXmUndoBtn"));
-            btn->setFixedHeight(24);
+            btn->setFixedHeight(UiMetrics::controlHeight());
             btn->setMinimumWidth(0);
             btn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             btn->setCursor(Qt::PointingHandCursor);

@@ -65,15 +65,42 @@ namespace MxRender
         }
     } // namespace
 
-    void MxTransformGizmo::bindTargetNode(uint32_t nodeId, const QVector3D& worldPivot)
+    void MxTransformGizmo::bindTargetNode(uint32_t nodeId, const QVector3D& worldPivot,const QMatrix4x4& world)
     {
+        if(m_attached && m_targetNodeId==nodeId) {
+            m_pivotWorld=world.map(m_localPivot);
+            m_basis=(QQuaternion::fromRotationMatrix(world.normalMatrix())*m_localBasis).normalized();
+            return;
+        }
+        m_attached=false;m_basis=QQuaternion();
         m_targetNodeId = nodeId;
         m_pivotWorld   = worldPivot;
+    }
+
+    void MxTransformGizmo::attachToGeometry(const MxGeo::SmartPickHit& hit,const QMatrix4x4& world)
+    {
+        // 仅切换操纵器的参考点与方向，附件本身不产生装配约束或改变位姿。
+        if(!hit.isValid())return;
+        m_targetNodeId=hit.instanceNodeId;
+        m_pivotWorld=hit.worldHitPoint;
+        QVector3D z(0,0,1);
+        if(hit.hasAnalyticInference) {
+            using Feature=MxGeo::AnalyticFeatureMeta::FeatureKind;
+            const auto& f=hit.worldFeature;
+            if(f.kind==Feature::Sphere || f.kind==Feature::CircleEdge || f.hasInferredAxis())
+                m_pivotWorld=f.origin;
+            if(f.kind!=Feature::Sphere && f.axis.lengthSquared()>1.e-8f)z=f.axis.normalized();
+        }
+        m_basis=QQuaternion::rotationTo(QVector3D(0,0,1),z);
+        m_localPivot=world.inverted().map(m_pivotWorld);
+        m_localBasis=QQuaternion::fromRotationMatrix(world.normalMatrix()).conjugated()*m_basis;
+        m_attached=true;
     }
 
     void MxTransformGizmo::clearTargetNode()
     {
         cancelDrag();
+        m_attached=false;m_basis=QQuaternion();
         m_targetNodeId = 0;
         m_hoveredHandle = GizmoHandle::None;
     }
@@ -89,22 +116,22 @@ namespace MxRender
         return std::max(worldPerPx * 88.0f, 0.02f);
     }
 
-    QVector3D MxTransformGizmo::axisVector(GizmoHandle h)
+    QVector3D MxTransformGizmo::axisVector(GizmoHandle h) const
     {
         switch (h)
         {
         case GizmoHandle::TranslateX:
         case GizmoHandle::RotateX:
         case GizmoHandle::TranslateYZ:
-            return QVector3D(1.0f, 0.0f, 0.0f);
+            return m_basis.rotatedVector(QVector3D(1.0f, 0.0f, 0.0f));
         case GizmoHandle::TranslateY:
         case GizmoHandle::RotateY:
         case GizmoHandle::TranslateZX:
-            return QVector3D(0.0f, 1.0f, 0.0f);
+            return m_basis.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
         case GizmoHandle::TranslateZ:
         case GizmoHandle::RotateZ:
         case GizmoHandle::TranslateXY:
-            return QVector3D(0.0f, 0.0f, 1.0f);
+            return zDirection();
         default:
             return QVector3D(0.0f, 0.0f, 1.0f);
         }
@@ -190,11 +217,9 @@ namespace MxRender
 
         // 2. 双轴平面滑块方块 ([0.22 * S .. 0.42 * S])
         struct PlaneCheck { GizmoHandle h; QVector3D u, v, n; };
-        const PlaneCheck planes[3] = {
-            {GizmoHandle::TranslateXY, QVector3D(1,0,0), QVector3D(0,1,0), QVector3D(0,0,1)},
-            {GizmoHandle::TranslateYZ, QVector3D(0,1,0), QVector3D(0,0,1), QVector3D(1,0,0)},
-            {GizmoHandle::TranslateZX, QVector3D(0,0,1), QVector3D(1,0,0), QVector3D(0,1,0)}
-        };
+        const auto x=axisVector(GizmoHandle::TranslateX),y=axisVector(GizmoHandle::TranslateY),z=zDirection();
+        const PlaneCheck planes[3] = {{GizmoHandle::TranslateXY,x,y,z},{GizmoHandle::TranslateYZ,y,z,x},
+                                      {GizmoHandle::TranslateZX,z,x,y}};
         for (const auto& pc : planes)
         {
             QVector3D hp;
@@ -312,9 +337,9 @@ namespace MxRender
             QVector3D shift = curHit - m_startPlaneHit;
             if (snapIncrement)
             {
-                shift.setX(std::round(shift.x() / 5.0f) * 5.0f);
-                shift.setY(std::round(shift.y() / 5.0f) * 5.0f);
-                shift.setZ(std::round(shift.z() / 5.0f) * 5.0f);
+                auto uv=m_basis.conjugated().rotatedVector(shift);
+                for(int i=0;i<3;++i)uv[i]=std::round(uv[i]/5.0f)*5.0f;
+                shift=m_basis.rotatedVector(uv);
             }
             QMatrix4x4 tr;
             tr.translate(shift);
@@ -404,13 +429,18 @@ namespace MxRender
         const float coneRad  = worldScale * 0.068f;
 
         // 1. 三轴平移轴杆与三维圆锥箭头
-        pushSeg(outLines, m_pivotWorld, m_pivotWorld + QVector3D(shaftEnd, 0, 0), colX);
-        pushSeg(outLines, m_pivotWorld, m_pivotWorld + QVector3D(0, shaftEnd, 0), colY);
-        pushSeg(outLines, m_pivotWorld, m_pivotWorld + QVector3D(0, 0, shaftEnd), colZ);
-
-        appendConeTip(outSolidTris, m_pivotWorld + QVector3D(shaftEnd, 0, 0), QVector3D(1, 0, 0), coneRad, coneLen, colX);
-        appendConeTip(outSolidTris, m_pivotWorld + QVector3D(0, shaftEnd, 0), QVector3D(0, 1, 0), coneRad, coneLen, colY);
-        appendConeTip(outSolidTris, m_pivotWorld + QVector3D(0, 0, shaftEnd), QVector3D(0, 0, 1), coneRad, coneLen, colZ);
+        const auto x=axisVector(GizmoHandle::TranslateX),y=axisVector(GizmoHandle::TranslateY),z=zDirection();
+        auto shaft=[&](const QVector3D& v,uint32_t col){
+            const auto head=m_pivotWorld+shaftEnd*v;
+            pushSeg(outLines,m_pivotWorld,head,col);
+            appendConeTip(outSolidTris,head,v,coneRad,coneLen,col);
+        };
+        shaft(x,colX);shaft(y,colY);shaft(z,colZ);
+        // 中心抓取区与视口按下判定采用相同的屏幕比例。
+        const float r=worldScale*.078f;
+        const auto center=packAbgr(202,61,43,255);
+        appendConeTip(outSolidTris,m_pivotWorld,z,r,r,center);
+        appendConeTip(outSolidTris,m_pivotWorld,-z,r,r,center);
 
         // 2. 双轴平面平移框
         auto drawPlaneQuad = [&](GizmoHandle h, const QVector3D& u, const QVector3D& v, uint32_t baseCol) {
@@ -426,9 +456,9 @@ namespace MxRender
             pushSeg(outLines, p2, p3, c);
             pushSeg(outLines, p3, p0, c);
         };
-        drawPlaneQuad(GizmoHandle::TranslateXY, QVector3D(1,0,0), QVector3D(0,1,0), packAbgr(59, 130, 246, 210));
-        drawPlaneQuad(GizmoHandle::TranslateYZ, QVector3D(0,1,0), QVector3D(0,0,1), packAbgr(239, 68, 68, 210));
-        drawPlaneQuad(GizmoHandle::TranslateZX, QVector3D(0,0,1), QVector3D(1,0,0), packAbgr(34, 197, 94, 210));
+        drawPlaneQuad(GizmoHandle::TranslateXY,x,y,packAbgr(59,130,246,210));
+        drawPlaneQuad(GizmoHandle::TranslateYZ,y,z,packAbgr(239,68,68,210));
+        drawPlaneQuad(GizmoHandle::TranslateZX,z,x,packAbgr(34,197,94,210));
 
         // 3. 三轴旋转圆环 (半径 0.78 * worldScale)
         const float ringR = worldScale * 0.78f;
@@ -444,9 +474,9 @@ namespace MxRender
                 prev = cur;
             }
         };
-        drawRotRing(GizmoHandle::RotateX, QVector3D(0,1,0), QVector3D(0,0,1), packAbgr(248, 113, 113, 225));
-        drawRotRing(GizmoHandle::RotateY, QVector3D(0,0,1), QVector3D(1,0,0), packAbgr(74, 222, 128, 225));
-        drawRotRing(GizmoHandle::RotateZ, QVector3D(1,0,0), QVector3D(0,1,0), packAbgr(96, 165, 250, 225));
+        drawRotRing(GizmoHandle::RotateX,y,z,packAbgr(248,113,113,225));
+        drawRotRing(GizmoHandle::RotateY,z,x,packAbgr(74,222,128,225));
+        drawRotRing(GizmoHandle::RotateZ,x,y,packAbgr(96,165,250,225));
     }
 
     QString MxTransformGizmo::handleDisplayName(GizmoHandle h)

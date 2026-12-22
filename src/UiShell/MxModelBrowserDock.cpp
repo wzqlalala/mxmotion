@@ -1,8 +1,12 @@
+#include "MxTreeLabelEditor.h"
 #include "UiShell/MxModelBrowserDock.h"
 
 #include "GeometryWorkbench/MxGeometryWorkbench.h"
+#include "GeometryWorkbench/MxAssemblyScope.h"
+#include "GeometryWorkbench/MxComponentPlacement.h"
 #include "MeshWorkbench/MxMeshWorkbench.h"
 #include "MotionWorkbench/MxMotionWorkbench.h"
+#include "PluginBridge/MxPluginHostImpl.h"
 #include "SketchWorkbench/MxSketchWorkbench.h"
 #include "UiShell/MxFeatureModelingPanel.h"
 #include "UiShell/MxMainWindow.h"
@@ -17,6 +21,9 @@
 
 #include <QCheckBox>
 #include <QColorDialog>
+#include <QDrag>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QGridLayout>
@@ -55,6 +62,9 @@ namespace MxUi
         constexpr int kTreeDatumIdRole       = Qt::UserRole + 9;
         constexpr int kTreeMateIdRole        = Qt::UserRole + 10;
         constexpr int kTreeMaterialIdRole    = Qt::UserRole + 11;
+        constexpr int kTreeRbeRole           = Qt::UserRole + 12;
+        constexpr int kPluginTreeTypeRole    = Qt::UserRole + 41;
+        constexpr int kPluginEntityIdRole    = Qt::UserRole + 42;
 
         QIcon resIcon(const QString& relPath)
         {
@@ -89,9 +99,51 @@ namespace MxUi
             explicit MxSimModelTreeWidget(QWidget* parent = nullptr)
                 : QTreeWidget(parent)
             {
+                setDragEnabled(true);
+                setAcceptDrops(true);
+                setDropIndicatorShown(true);
             }
+            std::function<bool(uint32_t,uint32_t)> moveTo;
+            std::function<bool(uint32_t,uint32_t)> canMove;
 
         protected:
+            // 仅操作装配实例。禁止 Qt 默认移动模型行，层级由几何文档统一维护。
+            void startDrag(Qt::DropActions) override
+            {
+                const auto items=selectedItems();
+                if(items.size()!=1 || !items.first()->data(0,kTreeIsLeafPartRole).toBool())return;
+                const auto id=items.first()->data(0,kTreeNodeIdRole).toUInt();
+                if(!id)return;
+                QDrag drag(this);
+                auto* data=new QMimeData;
+                data->setData("application/x-mxmotion-component",QByteArray::number(id));
+                drag.setMimeData(data);
+                drag.setPixmap(items.first()->icon(0).pixmap(iconSize()));
+                drag.exec(Qt::MoveAction);
+            }
+            void dragEnterEvent(QDragEnterEvent* ev) override
+            {
+                if(ev->source()==this && ev->mimeData()->hasFormat("application/x-mxmotion-component"))
+                    ev->acceptProposedAction();
+                else ev->ignore();
+            }
+            void dragMoveEvent(QDragMoveEvent* ev) override
+            {
+                auto* dest=itemAt(ev->pos());
+                const auto id=ev->mimeData()->data("application/x-mxmotion-component").toUInt();
+                if(ev->source()==this && dest && canMove && canMove(id,dest->data(0,kTreeNodeIdRole).toUInt())) {
+                    QTreeWidget::dragMoveEvent(ev);
+                    ev->acceptProposedAction();
+                } else ev->ignore();
+            }
+            void dropEvent(QDropEvent* ev) override
+            {
+                auto* dest=itemAt(ev->pos());
+                const auto id=ev->mimeData()->data("application/x-mxmotion-component").toUInt();
+                if(ev->source()==this && dest && moveTo && moveTo(id,dest->data(0,kTreeNodeIdRole).toUInt()))
+                    ev->acceptProposedAction();
+                else ev->ignore();
+            }
             void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override
             {
                 if (!index.isValid() || rect.width() <= 0)
@@ -303,6 +355,142 @@ namespace MxUi
         m_motionWb = motionWb;
     }
 
+    bool MxModelBrowserDock::activateAssembly(uint32_t nodeId)
+    {
+        const auto& doc=m_session.document;
+        auto* n=doc.node(nodeId);
+        if(!n || !n->isSubAssembly)return false;
+        const auto name=n->name;
+        if(m_hostWindow)m_hostWindow->unEditInfoWindow();
+        m_session.selectionState.activeAssemblyId=nodeId==doc.rootNodeId()?0:nodeId;
+        m_session.selectionState.selectedHits.clear();
+        refreshAssemblyTree();
+        if(m_geoWb)m_geoWb->syncTransformGizmoToSelection();
+        m_session.log(QString("当前装配  %1").arg(name));
+        MxRender::MxBgfxContext::instance().requestFrame();
+        return true;
+    }
+
+    bool MxModelBrowserDock::moveComponentToAssembly(uint32_t id,uint32_t parentId)
+    {
+        auto& doc=m_session.document;
+        const auto* n=doc.node(id);
+        if(!n || n->parentNodeId==parentId || id==doc.rootNodeId() || !parentId ||
+           AssemblyScope::contains(doc,id,parentId))return false;
+        if(m_hostWindow)m_hostWindow->unEditInfoWindow();
+        const auto oldParent=n->parentNodeId;
+        auto move=[this,id](uint32_t pid) {
+            if(!m_session.document.reparentNode(id,pid))return;
+            m_session.document.bumpRevision();
+            m_session.notifyAllViewsChanged();
+            selectNodeById(id);
+        };
+        const auto* parent=doc.node(parentId);
+        if(!parent || !parent->isSubAssembly || !oldParent)return false;
+        m_session.undoStack.push("移动到装配 "+parent->name,[=]{move(parentId);},[=]{move(oldParent);});
+        return true;
+    }
+
+    bool MxModelBrowserDock::toggleAssemblyFixation(uint32_t id)
+    {
+        auto& doc=m_session.document;
+        const auto* n=doc.node(id);
+        if(!n || n->isSubAssembly)return false;
+        if(m_hostWindow)m_hostWindow->unEditInfoWindow();
+        const uint32_t fixed=AssemblyScope::fixation(doc,id);
+        const auto before=doc.capturePositions();
+        if(fixed) {
+            if(!doc.removeAssemblyMate(fixed))return false;
+        } else {
+            MxGeo::AssemblyMateConstraint m;
+            m.kind=MxGeo::AssemblyMateKind::FixComponent;
+            m.movingNodeId=id;
+            m.name=QString("固定 %1").arg(n->name);
+            QString issue;
+            if(!doc.addAssemblyMate(m,issue)){m_session.log(issue);return false;}
+        }
+        const auto after=doc.capturePositions();
+        const auto restore=[this](const MxGeo::AssemblyPositionSnapshot& state) {
+            m_session.document.restorePositions(state);
+            m_session.notifyAllViewsChanged();
+        };
+        m_session.undoStack.push(fixed?"解除固定":"固定组件",[=]{restore(after);},[=]{restore(before);});
+        return true;
+    }
+
+    bool MxModelBrowserDock::renameGeometryTreeItem(QTreeWidgetItem* item)
+    {
+        if (!item) return false;
+        using Target = MxGeo::MxAssemblyDocument::NameTarget;
+        auto& doc = m_session.document;
+        if(item->data(0,kTreeRbeRole).isValid() && item->parent()) {
+            const auto nid=item->parent()->data(0,kTreeMeshProtoRole).toUInt();
+            const auto rid=item->data(0,kTreeRbeRole).toUInt();
+            const auto* mesh=m_session.resolveNodeMesh(nid);
+            if(!mesh)return false;
+            const auto old=item->text(0);
+            return TreeLabelEditor::start(item,old,[this,nid,rid,old](const QString& value,QString& error){
+                const auto* pm=m_session.resolveNodeMesh(nid);
+                if(!pm){error="连接已删除。";return false;}
+                bool found=false;
+                for(const auto& other:pm->rbeSpiders) {
+                    if(other.id==rid)found=true;
+                    else if(other.name.compare(value,Qt::CaseInsensitive)==0) {
+                        error="同一零件上已有此名称的连接。";return false;
+                    }
+                }
+                if(!found){error="连接已删除。";return false;}
+                auto write=[this,nid,rid](const QString& text){
+                    if(auto* mesh=m_session.ensureMutableInstanceMesh(nid))
+                        for(auto& row:mesh->rbeSpiders)if(row.id==rid) {
+                            row.name=text;m_session.notifyTreeChanged();break;
+                        }
+                };
+                m_session.undoStack.push(QStringLiteral("重命名 %1").arg(old),
+                    [write,value]{write(value);},[write,old]{write(old);});
+                return true;
+            });
+        }
+        Target kind = Target::Node;
+        uint32_t id = 0;
+        QString old;
+        if ((id = item->data(0, kTreeFeatureIdRole).toUInt()) != 0) {
+            const auto* record = doc.findFeatureRecord(id);
+            if (!record) return false;
+            kind = Target::Feature;
+            old = record->name;
+        } else if ((id = item->data(0, kTreeDatumIdRole).toUInt()) != 0) {
+            const auto* record = doc.datum(id);
+            if (!record) return false;
+            kind = Target::Datum;
+            old = record->name;
+        } else if ((id = item->data(0, kTreeMateIdRole).toUInt()) != 0) {
+            const auto* record = doc.assemblyMate(id);
+            if (!record) return false;
+            kind = Target::Mate;
+            old = record->name;
+        } else {
+            id = item->data(0, kTreeNodeIdRole).toUInt();
+            const auto* n = doc.node(id);
+            if (!id || !n || (id == doc.rootNodeId() && item->parent())) return false;
+            old = n->name;
+        }
+        return TreeLabelEditor::start(item, old, [this, kind, id, old](const QString& value, QString& issue) {
+            if (!m_session.document.renameObject(kind, id, value, issue, true)) return false;
+            const auto apply = [this, kind, id](const QString& v) {
+                QString error;
+                if (m_session.document.renameObject(kind, id, v, error, false, true)) {
+                    m_session.notifyTreeChanged();
+                    m_session.notifyInspectorChanged();
+                    MxRender::MxBgfxContext::instance().requestFrame();
+                }
+            };
+            m_session.undoStack.push(QStringLiteral("重命名 %1").arg(old),
+                [apply, value]{apply(value);}, [apply, old]{apply(old);});
+            return true;
+        });
+    }
+
     void MxModelBrowserDock::toggleNodeVisibilityWithUndo(uint32_t nodeId)
     {
         MxGeo::AssemblyNode* n = m_session.document.mutableNode(nodeId);
@@ -384,7 +572,16 @@ namespace MxUi
         connect(m_treeFilterTypeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshAssemblyTree(); });
         connect(m_treeSortCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshAssemblyTree(); });
 
-        m_assemblyTree = new MxSimModelTreeWidget(host);
+        auto* tree=new MxSimModelTreeWidget(host);
+        tree->canMove=[this](uint32_t id,uint32_t parent) {
+            const auto& d=m_session.document;
+            const auto* n=d.node(id);
+            const auto* p=d.node(parent);
+            return id && n && p && p->isSubAssembly && n->parentNodeId!=parent &&
+                   !AssemblyScope::contains(d,id,parent);
+        };
+        tree->moveTo=[this](uint32_t id,uint32_t parent){return moveComponentToAssembly(id,parent);};
+        m_assemblyTree = tree;
         m_assemblyTree->setObjectName(QStringLiteral("mxModelTree"));
         m_assemblyTree->setColumnCount(1);
         m_assemblyTree->setHeaderHidden(true);
@@ -399,6 +596,17 @@ namespace MxUi
         auto* treeDelegate = new MxSimTreeItemDelegate(m_assemblyTree);
         treeDelegate->onToggleIndexCheck = [this](const QModelIndex& idx) {
             struct CallbackGuard { int& d; ~CallbackGuard() { --d; } } guard{++m_treeCallbackDepth};
+            if (idx.data(kPluginTreeTypeRole).isValid())
+            {
+                const int pType = idx.data(kPluginTreeTypeRole).toInt();
+                const int pId   = idx.data(kPluginEntityIdRole).toInt();
+                const bool curVis = idx.data(kTreeNodeVisRole).isValid() ? idx.data(kTreeNodeVisRole).toBool() : true;
+                if (auto* contrib = MxPlugin::MxPluginHostImpl::instance().findTreeContributorForType(pType))
+                {
+                    if (contrib->onNodeCheckToggled(1, pType, pId, !curVis))
+                        return;
+                }
+            }
             if (m_assemblyTree && m_motionWb)
             {
                 if (idx.data(MxMotionUi::kMotionTreeCollectionRole).isValid())
@@ -481,8 +689,16 @@ namespace MxUi
                 if (const auto* m = m_session.document.assemblyMate(mid))
                 {
                     QString err;
-                    m_session.document.setAssemblyMateSuppressed(mid, !m->suppressed, err);
-                    m_session.notifyAllViewsChanged();
+                    const bool suppress=!m->suppressed;
+                    if(m_hostWindow)m_hostWindow->unEditInfoWindow();
+                    const auto before=m_session.document.capturePositions();
+                    if(!m_session.document.setAssemblyMateSuppressed(mid,suppress,err)){m_session.log(err);return;}
+                    const auto after=m_session.document.capturePositions();
+                    const auto restore=[this](const MxGeo::AssemblyPositionSnapshot& s) {
+                        m_session.document.restorePositions(s);
+                        m_session.notifyAllViewsChanged();
+                    };
+                    m_session.undoStack.push(suppress?"抑制配合":"恢复配合",[=]{restore(after);},[=]{restore(before);});
                 }
                 return;
             }
@@ -503,13 +719,30 @@ namespace MxUi
                 : QObject(p), browser(b), tree(t), wbPtr(w) {}
             bool eventFilter(QObject* watched, QEvent* ev) override
             {
+                if (watched==tree && tree && tree->currentItem() && ev->type()==QEvent::ShortcutOverride) {
+                    auto* key=static_cast<QKeyEvent*>(ev);
+                    if (key->key()==Qt::Key_F2 && key->modifiers()==Qt::NoModifier) {
+                        ev->accept();return true;
+                    }
+                }
                 if (watched == tree && ev->type() == QEvent::KeyPress && tree && tree->currentItem())
                 {
                     auto* ke = static_cast<QKeyEvent*>(ev);
                     if (ke->key() == Qt::Key_F2)
                     {
+                        if (tree->currentItem()->data(0, kPluginTreeTypeRole).isValid())
+                        {
+                            const int pType = tree->currentItem()->data(0, kPluginTreeTypeRole).toInt();
+                            const int pId   = tree->currentItem()->data(0, kPluginEntityIdRole).toInt();
+                            if (auto* contrib = MxPlugin::MxPluginHostImpl::instance().findTreeContributorForType(pType))
+                            {
+                                if (contrib->onKeyShortcut(1, pType, pId, ke->key()))
+                                    return true;
+                            }
+                        }
                         if (wbPtr && *wbPtr && (*wbPtr)->handleMotionTreeKeyShortcut(tree->currentItem(), ke->key()))
                             return true;
+                        if (browser && browser->renameGeometryTreeItem(tree->currentItem()))return true;
                     }
                     else if (ke->key() == Qt::Key_Delete && browser)
                     {
@@ -557,6 +790,18 @@ namespace MxUi
             if (!item)
                 return;
             struct CallbackGuard { int& d; ~CallbackGuard() { --d; } } guard{++m_treeCallbackDepth};
+            if (item->data(0, kPluginTreeTypeRole).isValid())
+            {
+                const int pType = item->data(0, kPluginTreeTypeRole).toInt();
+                const int pId   = item->data(0, kPluginEntityIdRole).toInt();
+                if (auto* contrib = MxPlugin::MxPluginHostImpl::instance().findTreeContributorForType(pType))
+                {
+                    if (!contrib->associatedRibbonPage().isEmpty() && m_hostWindow)
+                        m_hostWindow->switchToPage(contrib->associatedRibbonPage());
+                    if (contrib->onNodeDoubleClicked(1, pType, pId))
+                        return;
+                }
+            }
             if (m_motionWb && m_motionWb->handleMotionTreeItemDoubleClicked(item))
                 return;
             if ((item->data(0, kTreeSpecialFolderRole).toInt() == 6 || item->data(0, kTreeMaterialIdRole).isValid()) && m_hostWindow)
@@ -598,6 +843,10 @@ namespace MxUi
             }
             const uint32_t nodeId = item->data(0, kTreeNodeIdRole).toUInt();
             const MxGeo::AssemblyNode* n = m_session.document.node(nodeId);
+            if(n && n->isSubAssembly && !item->data(0,kTreeSpecialFolderRole).isValid()) {
+                activateAssembly(nodeId);
+                return;
+            }
             if (n && !n->isSubAssembly && m_geoWb)
             {
                 const auto* proto = m_session.document.prototype(n->protoId);
@@ -612,6 +861,20 @@ namespace MxUi
         connect(m_assemblyTree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
             QTreeWidgetItem* item = m_assemblyTree->itemAt(pos);
             mUiMenu menu(m_hostWindow);
+            if (item && item->data(0, kPluginTreeTypeRole).isValid())
+            {
+                const int pType = item->data(0, kPluginTreeTypeRole).toInt();
+                const int pId   = item->data(0, kPluginEntityIdRole).toInt();
+                if (auto* contrib = MxPlugin::MxPluginHostImpl::instance().findTreeContributorForType(pType))
+                {
+                    if (contrib->buildContextMenu(1, pType, pId, &menu))
+                    {
+                        ThemeManager::applyMenuStyle(&menu);
+                        menu.exec(m_assemblyTree->viewport()->mapToGlobal(pos));
+                        return;
+                    }
+                }
+            }
             if (item && m_motionWb && m_motionWb->buildMotionTreeContextMenu(item, &menu))
             {
                 ThemeManager::applyMenuStyle(&menu);
@@ -620,6 +883,14 @@ namespace MxUi
             }
 
             const int specialFolder = item ? item->data(0, kTreeSpecialFolderRole).toInt() : 0;
+
+            if (item && (item->data(0,kTreeRbeRole).isValid() ||
+                         (!item->parent() && item->data(0,kTreeNodeIdRole).toUInt()==m_session.document.rootNodeId()) ||
+                         item->data(0, kTreeFeatureIdRole).isValid() ||
+                         item->data(0, kTreeDatumIdRole).isValid() || item->data(0, kTreeMateIdRole).isValid())) {
+                menu.addAction(resIcon(QStringLiteral("BrowserTree/chongminmin.png")), QStringLiteral("重命名\tF2"),
+                               this, [this, item] { renameGeometryTreeItem(item); });
+            }
 
             auto makeSkResolver = [this](int si) -> TopoDS_Shape {
                 if (si < 0 || si >= static_cast<int>(m_session.sketches.size())) return TopoDS_Shape();
@@ -709,7 +980,9 @@ namespace MxUi
                     });
                     menu.addAction(resIcon(QStringLiteral("BrowserTree/shanchu.png")),
                                    QStringLiteral("删除此基准"), this, [this, did] {
-                        m_session.document.removeDatumObject(did);
+                        if(!m_session.document.removeDatumObject(did)){
+                            m_session.log("该基准仍用于装配配合，请先修改有关配合。");return;
+                        }
                         refreshAssemblyTree();
                         MxRender::MxBgfxContext::instance().requestFrame();
                     });
@@ -745,23 +1018,35 @@ namespace MxUi
                                    QStringLiteral("编辑配合参数..."), this, [this, mid] {
                         openEditAssemblyMatePanel(m_hostWindow, mid);
                     });
-                    menu.addAction(resIcon(QStringLiteral("homepage/gengxin.png")),
-                                   QStringLiteral("一键翻转对齐方向"), this, [this, mid] {
-                        if (const auto* cur = m_session.document.assemblyMate(mid))
-                        {
-                            MxGeo::AssemblyMateConstraint upd = *cur;
-                            upd.flipAlignment = !upd.flipAlignment;
-                            QString err;
-                            m_session.document.updateAssemblyMate(mid, upd, err);
+                    const auto modifyMate = [this, mid](bool flip) {
+                        const auto* current = m_session.document.assemblyMate(mid);
+                        if (!current) return;
+                        const auto before = m_session.document.capturePositions();
+                        if (flip) {
+                            auto updated = *current;
+                            updated.flipAlignment = !updated.flipAlignment;
+                            QString error;
+                            if (!m_session.document.updateAssemblyMate(mid, updated, error)) {
+                                m_hostWindow->appendLog(error);
+                                return;
+                            }
+                        } else if (!m_session.document.removeAssemblyMate(mid)) return;
+                        const auto after = m_session.document.capturePositions();
+                        const auto restore = [this](const MxGeo::AssemblyPositionSnapshot& state) {
+                            m_session.document.restorePositions(state);
                             m_session.notifyAllViewsChanged();
-                        }
-                    });
+                            refreshAssemblyTree();
+                            MxRender::MxBgfxContext::instance().requestFrame();
+                        };
+                        m_session.undoStack.push(flip ? QStringLiteral("翻转装配方向") : QStringLiteral("删除装配配合"),
+                            [restore, after] { restore(after); }, [restore, before] { restore(before); });
+                    };
+                    if(!mate->advanced() && mate->kind!=MxGeo::AssemblyMateKind::FixComponent && mate->kind!=MxGeo::AssemblyMateKind::PointCoincidence &&
+                       mate->kind!=MxGeo::AssemblyMateKind::Perpendicular)
+                        menu.addAction(resIcon(QStringLiteral("homepage/gengxin.png")),
+                                   QStringLiteral("一键翻转对齐方向"), this, [modifyMate] { modifyMate(true); });
                     menu.addAction(resIcon(QStringLiteral("BrowserTree/shanchu.png")),
-                                   QStringLiteral("删除此装配配合"), this, [this, mid] {
-                        m_session.document.removeAssemblyMate(mid);
-                        refreshAssemblyTree();
-                        MxRender::MxBgfxContext::instance().requestFrame();
-                    });
+                                   QStringLiteral("删除此装配配合"), this, [modifyMate] { modifyMate(false); });
                 }
                 ThemeManager::applyMenuStyle(&menu);
                 menu.exec(m_assemblyTree->viewport()->mapToGlobal(pos));
@@ -1139,6 +1424,40 @@ namespace MxUi
             // 4. 装配根节点 / 子装配 / 零件节点右键菜单
             const uint32_t nodeId = item ? item->data(0, kTreeNodeIdRole).toUInt() : m_session.document.rootNodeId();
             const MxGeo::AssemblyNode* n = m_session.document.node(nodeId);
+            if(n && n->isSubAssembly) {
+                menu.addAction("激活装配",this,[this,nodeId]{activateAssembly(nodeId);});
+            }
+            if(n && nodeId!=m_session.document.rootNodeId()) {
+                if(!n->isSubAssembly) {
+                    menu.addAction(AssemblyScope::fixation(m_session.document,nodeId)?"解除固定":"固定组件",
+                        this,[this,nodeId]{toggleAssemblyFixation(nodeId);});
+                    auto* dof=menu.addAction(m_session.document.assemblyFreedom(nodeId));
+                    dof->setEnabled(false);
+                    QMenu* mates=nullptr;
+                    for(const auto& m:m_session.document.assemblyMates())
+                        if(m.movingNodeId==nodeId || m.referenceNodeId==nodeId || m.thirdNodeId()==nodeId) {
+                            if(!mates)mates=menu.addMenu("关联配合");
+                            mates->addAction(m.name,this,[this,id=m.mateId]{openEditAssemblyMatePanel(m_hostWindow,id);});
+                        }
+                }
+                menu.addAction("沿约束拖动",this,[this,nodeId] {
+                    if(!m_geoWb)return;
+                    selectNodeById(nodeId);m_session.selectionState.selectedHits.clear();
+                    m_geoWb->setTransformGizmoEnabled(true);
+                });
+                menu.addAction("精确移动…",this,[this,nodeId] {
+                    selectNodeById(nodeId);m_session.selectionState.selectedHits.clear();
+                    openComponentPlacement(m_hostWindow);
+                });
+                QMenu* destinations=nullptr;
+                for(const auto& p:m_session.document.nodes()) {
+                    if(!p.isSubAssembly || p.nodeId==n->parentNodeId || AssemblyScope::contains(m_session.document,nodeId,p.nodeId))continue;
+                    if(!destinations)destinations=menu.addMenu("移动到装配");
+                    destinations->addAction(p.name,this,
+                        [this,nodeId,pid=p.nodeId]{moveComponentToAssembly(nodeId,pid);});
+                }
+                menu.addSeparator();
+            }
             if (!item || nodeId == m_session.document.rootNodeId())
             {
                 if (m_hostWindow)
@@ -1179,6 +1498,11 @@ namespace MxUi
                         const QString p = QFileDialog::getSaveFileName(m_hostWindow, QStringLiteral("导出多体运动模型"), QStringLiteral("model.motion.json"), QStringLiteral("多体模型 (*.motion.json)"));
                         if (!p.isEmpty()) m_motionWb->exportMotionModelFile(p);
                     });
+                }
+                for (auto* contrib : MxPlugin::MxPluginHostImpl::instance().treeContributors())
+                {
+                    if (contrib)
+                        contrib->extendModelRootContextMenu(1, &menu);
                 }
                 menu.addSeparator();
             }
@@ -1244,20 +1568,8 @@ namespace MxUi
             if (n && nodeId != m_session.document.rootNodeId())
             {
                 menu.addSeparator();
-                menu.addAction(resIcon(QStringLiteral("BrowserTree/chongminmin.png")), QStringLiteral("重命名..."), this, [this, nodeId] {
-                    auto* mn = m_session.document.mutableNode(nodeId);
-                    if (!mn) return;
-                    bool ok = false;
-                    const QString nn = QInputDialog::getText(
-                        m_hostWindow, QStringLiteral("重命名部件"), QStringLiteral("请输入新名称:"),
-                        QLineEdit::Normal, mn->name, &ok).trimmed();
-                    if (ok && !nn.isEmpty() && nn != mn->name)
-                    {
-                        mn->name = nn;
-                        refreshAssemblyTree();
-                        m_session.notifyInspectorChanged();
-                    }
-                });
+                menu.addAction(resIcon(QStringLiteral("BrowserTree/chongminmin.png")), QStringLiteral("重命名\tF2"),
+                               this, [this, item] { renameGeometryTreeItem(item); });
                 if (!n->isSubAssembly)
                 {
                     menu.addAction(resIcon(QStringLiteral("BrowserTree/cailiao3x.png")), QStringLiteral("设置外观颜色..."), this, [this, nodeId] {
@@ -1585,6 +1897,27 @@ namespace MxUi
             }
         }
 
+        if (current->data(0, kPluginTreeTypeRole).isValid())
+        {
+            const int pType = current->data(0, kPluginTreeTypeRole).toInt();
+            const int pId   = current->data(0, kPluginEntityIdRole).toInt();
+            if (auto* contrib = MxPlugin::MxPluginHostImpl::instance().findTreeContributorForType(pType))
+            {
+                m_session.selectionState.selectedHits.clear();
+                m_session.selectionState.selectedFinishedSketchIndex = -1;
+                if (m_motionWb)
+                    m_motionWb->notifyNonMotionTreeSelected();
+                if (!contrib->associatedRibbonPage().isEmpty() && m_hostWindow)
+                    m_hostWindow->switchToPage(contrib->associatedRibbonPage());
+                if (contrib->onNodeSingleClicked(1, pType, pId))
+                {
+                    m_session.notifyInspectorChanged();
+                    MxRender::MxBgfxContext::instance().requestFrame();
+                    return;
+                }
+            }
+        }
+
         if (m_motionWb && m_motionWb->handleMotionTreeItemClicked(current))
             return;
 
@@ -1612,7 +1945,8 @@ namespace MxUi
             m_session.selectionState.selectedFinishedSketchIndex = -1;
             if (m_hostWindow)
             {
-                if (specialFolder == 1 || specialFolder == 4 || specialFolder == 5)
+                if(specialFolder==5)m_hostWindow->switchToPage("装配");
+                else if ((specialFolder == 1 || specialFolder == 4) && m_hostWindow->currentTabText()!="装配")
                     m_hostWindow->switchToPage(QStringLiteral("几何"));
                 else if (specialFolder == 2)
                     m_hostWindow->switchToPage(QStringLiteral("草图"));
@@ -1715,9 +2049,10 @@ namespace MxUi
         // 单击部件节点：高亮三维部件并在参数栏展示几何/外观属性（双击进入体素/特征编辑）
         const uint32_t nodeId = current->data(0, kTreeNodeIdRole).toUInt();
         const MxGeo::AssemblyNode* n = m_session.document.node(nodeId);
+        if(n && n->isSubAssembly)m_session.selectionState.selectedHits.clear();
         if (n && !n->isSubAssembly)
         {
-            if (m_hostWindow)
+            if (m_hostWindow && m_hostWindow->currentTabText()!="装配")
                 m_hostWindow->switchToPage(QStringLiteral("几何"));
             m_session.selectionState.selectedHits.clear();
             MxGeo::SmartPickHit partHit;
@@ -1750,10 +2085,27 @@ namespace MxUi
             return;
         }
         const uint32_t prevSelected = currentSelectedNodeId();
+        // 装配树刷新后保留顶层装配的折叠状态。搜索时仍展开命中的零件。
+        QHash<uint32_t,QString> collapsed;
+        const auto* previousRoot=m_assemblyTree->topLevelItem(0);
+        const auto* nextRoot=m_session.document.node(m_session.document.rootNodeId());
+        if(previousRoot && nextRoot && previousRoot->text(0)==nextRoot->name) {
+            for(int f=0;f<previousRoot->childCount();++f) {
+                const auto* folder=previousRoot->child(f);
+                if(folder->data(0,kTreeSpecialFolderRole).toInt()!=1)continue;
+                for(int i=0;i<folder->childCount();++i) {
+                    const auto* child=folder->child(i);
+                    if(child->childCount() && !child->isExpanded())
+                        collapsed.insert(child->data(0,kTreeNodeIdRole).toUInt(),child->text(0));
+                }
+            }
+        }
         QString prevMotionCol;
         int prevMotionId = -999;
         uint32_t prevMeshProto = 0;
         uint32_t prevMaterialId = 0;
+        int prevPluginTreeType = 0;
+        int prevPluginEntityId = -999;
         if (QTreeWidgetItem* cur = m_assemblyTree->currentItem())
         {
             prevMotionCol  = cur->data(0, MxMotionUi::kMotionTreeCollectionRole).toString();
@@ -1761,6 +2113,11 @@ namespace MxUi
             prevMotionId   = mv.isValid() ? mv.toInt() : -999;
             prevMeshProto  = cur->data(0, kTreeMeshProtoRole).toUInt();
             prevMaterialId = cur->data(0, kTreeMaterialIdRole).toUInt();
+            if (cur->data(0, kPluginTreeTypeRole).isValid())
+            {
+                prevPluginTreeType = cur->data(0, kPluginTreeTypeRole).toInt();
+                prevPluginEntityId = cur->data(0, kPluginEntityIdRole).toInt();
+            }
         }
         m_syncingTree = true;
         m_lastMouseHandledItem = nullptr;
@@ -1770,6 +2127,8 @@ namespace MxUi
         const int filterType = m_treeFilterTypeCombo ? m_treeFilterTypeCombo->currentIndex() : 0;
 
         const MxGeo::AssemblyNode* rootNode = m_session.document.node(m_session.document.rootNodeId());
+        const auto* level=m_session.document.node(m_session.selectionState.activeAssemblyId);
+        if(!level || !level->isSubAssembly)m_session.selectionState.activeAssemblyId=0;
         auto* rootItem = new QTreeWidgetItem();
         rootItem->setText(0, rootNode ? rootNode->name : QStringLiteral("装配与多体工程-1"));
         rootItem->setIcon(0, resIcon(QStringLiteral("BrowserTree/moxing3x.png")));
@@ -1800,6 +2159,13 @@ namespace MxUi
                 }
                 for (uint32_t cid : childIds)
                     populateTreeNodeRecursive(cid, partsFolder, filter);
+            }
+            if(filter.isEmpty() && !collapsed.isEmpty()) {
+                for(int i=0;i<partsFolder->childCount();++i) {
+                    auto* child=partsFolder->child(i);
+                    const auto key=child->data(0,kTreeNodeIdRole).toUInt();
+                    if(collapsed.contains(key) && collapsed.value(key)==child->text(0))child->setExpanded(false);
+                }
             }
             partsFolder->setExpanded(true);
         }
@@ -1923,6 +2289,18 @@ namespace MxUi
                 mItem->setData(0, kTreeBadgeRole, m.suppressed
                     ? QStringLiteral("已抑制")
                     : (m.satisfied ? QStringLiteral("已对齐") : QStringLiteral("过约束")));
+                auto role=[&](uint32_t id,const QString& tag) {
+                    if(const auto* n=m_session.document.node(id)) {
+                        auto* r=new QTreeWidgetItem(mItem);
+                        r->setText(0,n->name);
+                        r->setData(0,kTreeBadgeRole,tag);
+                        r->setData(0,kTreeNodeIdRole,id);
+                        r->setIcon(0,resIcon("BrowserTree/jihe3x.png"));
+                    }
+                };
+                role(m.movingNodeId,m.kind==MxGeo::AssemblyMateKind::FixComponent?"固定件":"移动件");
+                if(m.referenceNodeId)role(m.referenceNodeId,"参考件");
+                if(m.thirdNodeId())role(m.thirdNodeId(),m.kind==MxGeo::AssemblyMateKind::Symmetry?"对称面":"另一端");
             }
             mateFolder->setExpanded(!m_session.document.assemblyMates().empty());
         }
@@ -1957,6 +2335,7 @@ namespace MxUi
                 for (const auto& rbe : pm->rbeSpiders)
                 {
                     auto* rItem = new QTreeWidgetItem(mItem);
+                    rItem->setData(0,kTreeRbeRole,rbe.id);
                     rItem->setText(0, rbe.name);
                     rItem->setIcon(0, resIcon(rbe.isRbe3 ? QStringLiteral("Connector/rouxinglianjie.png")
                                                          : QStringLiteral("Connector/gangxinglianjie.png")));
@@ -1970,12 +2349,68 @@ namespace MxUi
         {
             const int sortMode = m_treeSortCombo ? m_treeSortCombo->currentIndex() : 0;
             m_motionWb->populateMotionTreeNodes(rootItem, filter, sortMode);
+
+            auto& plugHost = MxPlugin::MxPluginHostImpl::instance();
+            std::function<void(QTreeWidgetItem*, const MxPluginSdk::PluginTreeItemSpec&)> addPlugItem =
+                [&](QTreeWidgetItem* parentIt, const MxPluginSdk::PluginTreeItemSpec& spec) {
+                    auto* ch = new QTreeWidgetItem(parentIt);
+                    ch->setText(0, spec.title);
+                    if (!spec.iconPath.isEmpty())
+                        ch->setIcon(0, plugHost.resolveIcon(spec.iconPath));
+                    ch->setData(0, kPluginTreeTypeRole, spec.treeType);
+                    ch->setData(0, kPluginEntityIdRole, spec.entityId);
+                    if (spec.checkable)
+                    {
+                        ch->setData(0, kTreeIsLeafPartRole, true);
+                        ch->setData(0, kTreeNodeVisRole, spec.checked);
+                    }
+                    if (!spec.badgeText.isEmpty())
+                        ch->setData(0, kTreeBadgeRole, spec.badgeText);
+                    if (!spec.warningText.isEmpty())
+                        ch->setData(0, MxMotionUi::kMotionTreeWarnTextRole, spec.warningText);
+                    if (!spec.tooltip.isEmpty())
+                        ch->setToolTip(0, spec.tooltip);
+                    for (const auto& sub : spec.children)
+                        addPlugItem(ch, sub);
+                    if (!spec.children.isEmpty())
+                        ch->setExpanded(true);
+                };
+
+            for (const auto* contrib : plugHost.treeContributors())
+            {
+                if (!contrib)
+                    continue;
+                const auto folders = contrib->collectTreeFolders(1, filter, sortMode);
+                for (const auto& fSpec : folders)
+                {
+                    if (fSpec.hideWhenEmpty && fSpec.items.isEmpty())
+                        continue;
+                    if (!filter.isEmpty() && fSpec.items.isEmpty())
+                        continue;
+                    auto* fItem = new QTreeWidgetItem(rootItem);
+                    fItem->setText(0, fSpec.title);
+                    if (!fSpec.iconPath.isEmpty())
+                        fItem->setIcon(0, plugHost.resolveIcon(fSpec.iconPath));
+                    fItem->setData(0, kPluginTreeTypeRole, fSpec.folderTreeType);
+                    fItem->setData(0, kPluginEntityIdRole, -1);
+                    const QString badge = !fSpec.badgeText.isEmpty()
+                        ? fSpec.badgeText
+                        : (!fSpec.items.isEmpty() ? QString::number(fSpec.items.size()) : QString());
+                    if (!badge.isEmpty())
+                        fItem->setData(0, kTreeBadgeRole, badge);
+                    for (const auto& itSpec : fSpec.items)
+                        addPlugItem(fItem, itSpec);
+                    fItem->setExpanded(fSpec.defaultExpanded || !filter.isEmpty());
+                }
+            }
         }
 
         rootItem->setExpanded(true);
         m_syncingTree = false;
 
-        if (!prevMotionCol.isEmpty())
+        if (prevPluginTreeType != 0)
+            selectPluginTreeItem(prevPluginTreeType, prevPluginEntityId);
+        else if (!prevMotionCol.isEmpty())
             selectMotionEntity(prevMotionCol, prevMotionId);
         else if (prevMeshProto != 0)
         {
@@ -2056,6 +2491,76 @@ namespace MxUi
         }
     }
 
+    bool MxModelBrowserDock::selectPluginTreeItem(int treeType, int entityId)
+    {
+        if (!m_assemblyTree || treeType <= 0)
+            return false;
+        std::function<QTreeWidgetItem*(QTreeWidgetItem*)> findPlug = [&](QTreeWidgetItem* item) -> QTreeWidgetItem* {
+            if (!item) return nullptr;
+            if (item->data(0, kPluginTreeTypeRole).isValid() &&
+                item->data(0, kPluginTreeTypeRole).toInt() == treeType &&
+                item->data(0, kPluginEntityIdRole).toInt() == entityId)
+            {
+                return item;
+            }
+            for (int i = 0; i < item->childCount(); ++i)
+                if (QTreeWidgetItem* f = findPlug(item->child(i))) return f;
+            return nullptr;
+        };
+        for (int i = 0; i < m_assemblyTree->topLevelItemCount(); ++i)
+        {
+            if (QTreeWidgetItem* found = findPlug(m_assemblyTree->topLevelItem(i)))
+            {
+                m_syncingTree = true;
+                for (QTreeWidgetItem* p = found->parent(); p != nullptr; p = p->parent())
+                    p->setExpanded(true);
+                m_assemblyTree->setCurrentItem(found);
+                m_syncingTree = false;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool MxModelBrowserDock::updatePluginTreeItemInPlace(int treeType,
+                                                         int entityId,
+                                                         const QString& newTitle,
+                                                         const QString& newBadge,
+                                                         const QString& newWarning,
+                                                         int checkedState)
+    {
+        if (!m_assemblyTree || treeType <= 0)
+            return false;
+        std::function<QTreeWidgetItem*(QTreeWidgetItem*)> findPlug = [&](QTreeWidgetItem* item) -> QTreeWidgetItem* {
+            if (!item) return nullptr;
+            if (item->data(0, kPluginTreeTypeRole).isValid() &&
+                item->data(0, kPluginTreeTypeRole).toInt() == treeType &&
+                item->data(0, kPluginEntityIdRole).toInt() == entityId)
+            {
+                return item;
+            }
+            for (int i = 0; i < item->childCount(); ++i)
+                if (QTreeWidgetItem* f = findPlug(item->child(i))) return f;
+            return nullptr;
+        };
+        for (int i = 0; i < m_assemblyTree->topLevelItemCount(); ++i)
+        {
+            if (QTreeWidgetItem* found = findPlug(m_assemblyTree->topLevelItem(i)))
+            {
+                if (!newTitle.isEmpty())
+                    found->setText(0, newTitle);
+                found->setData(0, kTreeBadgeRole, newBadge);
+                found->setData(0, MxMotionUi::kMotionTreeWarnTextRole, newWarning);
+                if (checkedState >= 0)
+                    found->setData(0, kTreeNodeVisRole, checkedState != 0);
+                if (m_assemblyTree->viewport())
+                    m_assemblyTree->viewport()->update();
+                return true;
+            }
+        }
+        return false;
+    }
+
     void MxModelBrowserDock::populateTreeNodeRecursive(uint32_t nodeId, QTreeWidgetItem* parentItem, const QString& filterText)
     {
         const MxGeo::AssemblyNode* n = m_session.document.node(nodeId);
@@ -2071,9 +2576,12 @@ namespace MxUi
         if (n->isSubAssembly)
         {
             item->setIcon(0, resIcon(QStringLiteral("BrowserTree/moxing3x.png")));
+            item->setToolTip(0,"双击激活此装配。拖入部件可更改层级并保持世界位置。");
+            if(nodeId==m_session.selectionState.activeAssemblyId)item->setData(0,kTreeBadgeRole,"当前装配");
         }
         else
         {
+            if(AssemblyScope::fixation(m_session.document,nodeId))item->setData(0,kTreeBadgeRole,"已固定");
             const bool hasMesh = (m_session.resolveNodeMesh(n->nodeId) != nullptr);
             item->setIcon(0, resIcon(hasMesh ? QStringLiteral("BrowserTree/wangge3x.png")
                                              : QStringLiteral("BrowserTree/jihe3x.png")));
@@ -2117,7 +2625,7 @@ namespace MxUi
                     fItem->setData(0, kTreeNodeVisRole, !rec.suppressed && !rolledBack);
                     fItem->setData(0, kTreeBadgeRole, rolledBack
                         ? QStringLiteral("已回滚")
-                        : (rec.suppressed ? QStringLiteral("已抑制") : QStringLiteral("#%1").arg(fi + 1)));
+                        : (rec.suppressed ? QStringLiteral("已抑制") : QString()));
                 }
             }
         }
@@ -2168,6 +2676,17 @@ namespace MxUi
         if (!cur)
             return false;
 
+        if (cur->data(0, kPluginTreeTypeRole).isValid())
+        {
+            const int pType = cur->data(0, kPluginTreeTypeRole).toInt();
+            const int pId   = cur->data(0, kPluginEntityIdRole).toInt();
+            if (auto* contrib = MxPlugin::MxPluginHostImpl::instance().findTreeContributorForType(pType))
+            {
+                if (contrib->onKeyShortcut(1, pType, pId, Qt::Key_Delete))
+                    return true;
+            }
+        }
+
         if (m_motionWb && m_motionWb->handleMotionTreeKeyShortcut(cur, Qt::Key_Delete))
             return true;
 
@@ -2199,6 +2718,7 @@ namespace MxUi
                 MxRender::MxBgfxContext::instance().requestFrame();
                 return true;
             }
+            m_session.log("该基准仍用于装配配合，请先修改有关配合。");
             return false;
         }
 

@@ -37,23 +37,60 @@ if(MSVC)
 endif()
 
 # ==============================================================================
-# 1. Shared Read-Only Open-Source Third-Party SDK Paths (ZERO Rebuild* Blackboxes!)
+# 1. Portable Open-Source Third-Party SDK Paths (Zero Machine-Specific Hardcodes)
 # ==============================================================================
-set(MX_THIRDPARTY_ROOT "E:/codex/UG/mxmotion/.local/base-ws-20261127/ThirdLib/thirdparty_release"
-    CACHE PATH "Read-only open-source thirdparty root (Qt5, QtADS, OCCT 7.9.1, TBB, FreeType)")
-
-set(MX_QT_ROOT    "${MX_THIRDPARTY_ROOT}/Qt"                CACHE PATH "Qt 5.15 prefix")
-set(MX_QTADS_ROOT "${MX_THIRDPARTY_ROOT}/QtAdvancedDocking" CACHE PATH "QtADS 4.4.1 prefix")
-set(MX_OCCT_ROOT  "${MX_THIRDPARTY_ROOT}/OpenCASCADE_1"     CACHE PATH "OpenCASCADE 7.9.1 prefix")
-set(MX_TBB_ROOT   "${MX_THIRDPARTY_ROOT}/oneTBB"            CACHE PATH "oneTBB prefix")
-set(MX_FT_ROOT    "${MX_THIRDPARTY_ROOT}/FreeType"          CACHE PATH "FreeType prefix")
-set(MX_RPRED_ROOT "${MX_THIRDPARTY_ROOT}/RobustPredicates"  CACHE PATH "Shewchuk RobustPredicates prefix")
-set(_MX_DEFAULT_EIGEN_DIR "E:/codex/UG/mxmotion/motionengine/packages/eigen")
-if(NOT EXISTS "${_MX_DEFAULT_EIGEN_DIR}/Eigen/Core")
-    set(_MX_DEFAULT_EIGEN_DIR "D:/Program Files/Siemens/ChronoDev/eigen/include/eigen3")
+set(_MX_DEFAULT_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.local/sdk")
+if(DEFINED ENV{MX_THIRDPARTY_ROOT} AND IS_DIRECTORY "$ENV{MX_THIRDPARTY_ROOT}")
+    set(_MX_DEFAULT_SDK_ROOT "$ENV{MX_THIRDPARTY_ROOT}")
+elseif(NOT IS_DIRECTORY "${_MX_DEFAULT_SDK_ROOT}" AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdk")
+    set(_MX_DEFAULT_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdk")
 endif()
-set(MX_EIGEN_DIR "${_MX_DEFAULT_EIGEN_DIR}" CACHE PATH "Eigen3 3.4.0 include dir (ABI-matched with motionengine.dll)" FORCE)
+set(MX_THIRDPARTY_ROOT "${_MX_DEFAULT_SDK_ROOT}"
+    CACHE PATH "Portable thirdparty SDK root (Qt5, QtADS, OCCT 7.9.1, TBB, FreeType)")
 
+set(_MX_DEF_QT "${MX_THIRDPARTY_ROOT}/Qt")
+if(DEFINED ENV{MX_QT_ROOT} AND IS_DIRECTORY "$ENV{MX_QT_ROOT}")
+    set(_MX_DEF_QT "$ENV{MX_QT_ROOT}")
+endif()
+set(_MX_DEF_QTADS "${MX_THIRDPARTY_ROOT}/QtAdvancedDocking")
+if(DEFINED ENV{MX_QTADS_ROOT} AND IS_DIRECTORY "$ENV{MX_QTADS_ROOT}")
+    set(_MX_DEF_QTADS "$ENV{MX_QTADS_ROOT}")
+endif()
+set(_MX_DEF_OCCT "${MX_THIRDPARTY_ROOT}/OpenCASCADE_1")
+if(DEFINED ENV{MX_OCCT_ROOT} AND IS_DIRECTORY "$ENV{MX_OCCT_ROOT}")
+    set(_MX_DEF_OCCT "$ENV{MX_OCCT_ROOT}")
+endif()
+set(_MX_DEF_TBB "${MX_THIRDPARTY_ROOT}/oneTBB")
+if(DEFINED ENV{MX_TBB_ROOT} AND IS_DIRECTORY "$ENV{MX_TBB_ROOT}")
+    set(_MX_DEF_TBB "$ENV{MX_TBB_ROOT}")
+endif()
+set(_MX_DEF_FT "${MX_THIRDPARTY_ROOT}/FreeType")
+if(DEFINED ENV{MX_FT_ROOT} AND IS_DIRECTORY "$ENV{MX_FT_ROOT}")
+    set(_MX_DEF_FT "$ENV{MX_FT_ROOT}")
+endif()
+
+set(MX_QT_ROOT    "${_MX_DEF_QT}"    CACHE PATH "Qt 5.15 prefix")
+set(MX_QTADS_ROOT "${_MX_DEF_QTADS}" CACHE PATH "QtADS 4.4.1 prefix")
+set(MX_OCCT_ROOT  "${_MX_DEF_OCCT}"  CACHE PATH "OpenCASCADE 7.9.1 prefix")
+set(MX_TBB_ROOT   "${_MX_DEF_TBB}"   CACHE PATH "oneTBB prefix")
+set(MX_FT_ROOT    "${_MX_DEF_FT}"    CACHE PATH "FreeType prefix")
+
+set(_MX_DEFAULT_EIGEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/motionengine/packages/eigen")
+if(DEFINED ENV{MX_EIGEN_DIR} AND EXISTS "$ENV{MX_EIGEN_DIR}/Eigen/Core")
+    set(_MX_DEFAULT_EIGEN_DIR "$ENV{MX_EIGEN_DIR}")
+elseif(EXISTS "${MX_THIRDPARTY_ROOT}/eigen/Eigen/Core")
+    set(_MX_DEFAULT_EIGEN_DIR "${MX_THIRDPARTY_ROOT}/eigen")
+elseif(NOT EXISTS "${_MX_DEFAULT_EIGEN_DIR}/Eigen/Core" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/eigen/Eigen/Core")
+    set(_MX_DEFAULT_EIGEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/eigen")
+endif()
+set(MX_EIGEN_DIR "${_MX_DEFAULT_EIGEN_DIR}" CACHE PATH "Eigen3 3.4.0 include dir")
+if(NOT EXISTS "${MX_EIGEN_DIR}/Eigen/Core")
+    message(FATAL_ERROR "Eigen3 headers not found at ${MX_EIGEN_DIR}. Run build.cmd or unpack mxmotion-next-sdk-win64.zip into .local/sdk.")
+endif()
+
+if(EXISTS "${MX_QT_ROOT}/lib/cmake/Qt5/Qt5Config.cmake")
+    set(Qt5_DIR "${MX_QT_ROOT}/lib/cmake/Qt5" CACHE PATH "Qt5 CMake config directory" FORCE)
+endif()
 list(PREPEND CMAKE_PREFIX_PATH "${MX_QT_ROOT}")
 find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Svg PrintSupport Network)
 find_package(Threads REQUIRED)
@@ -267,8 +304,10 @@ add_library(MxGeoKernel STATIC
     src/GeoKernel/MxFeaturePreviewBuilders.cpp
     src/GeoKernel/MxDatumAndHistoryEngine.cpp
     src/GeoKernel/MxFreeformSurfaceFeatures.cpp
+    src/GeoKernel/MxAssemblyKinematics.h
     src/GeoKernel/MxDetailAndMateEngine.cpp
 )
+target_include_directories(MxGeoKernel PRIVATE "${MX_EIGEN_DIR}")
 target_include_directories(MxGeoKernel PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${MX_OCCT_ROOT}/include"
@@ -319,9 +358,91 @@ target_link_libraries(MxMeshKernel PUBLIC
 # 4D. MxMotionCore — Unified Multibody Dynamics, Multiphysics, CMS Modal & Stress Recovery Core
 # ==============================================================================
 set(MX_MOTION_EXT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/MotionCore")
-set(MX_MOTIONENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MotionEngine")
-if(NOT EXISTS "${MX_MOTIONENGINE_DIR}/lib/motionengine.lib")
-    set(MX_MOTIONENGINE_DIR "E:/codex/UG/mxmotion/GUI/src/Extensions/Motion/MotionEngine")
+set(MX_MOTIONENGINE_MODE "AUTO" CACHE STRING "MotionEngine resolution: AUTO | SUBMODULE | SOURCE | PREBUILT")
+set_property(CACHE MX_MOTIONENGINE_MODE PROPERTY STRINGS AUTO SUBMODULE SOURCE PREBUILT)
+set(MX_ENGINE_BUILD_JOBS "8" CACHE STRING "Parallel build jobs when compiling MotionEngine submodule")
+
+set(_MX_PREBUILT_ENGINE_DIR "")
+if(MX_MOTIONENGINE_DIR AND EXISTS "${MX_MOTIONENGINE_DIR}/include/motion/physics/SystemSMC.h")
+    set(_MX_PREBUILT_ENGINE_DIR "${MX_MOTIONENGINE_DIR}")
+elseif(EXISTS "${MX_THIRDPARTY_ROOT}/MotionEngine/lib/motionengine.lib"
+       OR EXISTS "${MX_THIRDPARTY_ROOT}/MotionEngine/lib/libmotionengine.so")
+    set(_MX_PREBUILT_ENGINE_DIR "${MX_THIRDPARTY_ROOT}/MotionEngine")
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MotionEngine/lib/motionengine.lib"
+       OR EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MotionEngine/lib/libmotionengine.so")
+    set(_MX_PREBUILT_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MotionEngine")
+endif()
+
+set(_MX_SUBMODULE_ENGINE_OK OFF)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/motionengine/src/motion/physics/SystemSMC.h")
+    set(_MX_SUBMODULE_ENGINE_OK ON)
+endif()
+
+set(_mx_measure_source "${CMAKE_CURRENT_SOURCE_DIR}/motionengine/src/motion")
+# 已检出的配套源代码包含求解器的起始时刻、时变载荷和回滚修订。旧 SDK 只配上新测量头文件无法同步这些行为。
+set(_mx_prefer_submodule OFF)
+if(_MX_SUBMODULE_ENGINE_OK AND EXISTS "${_mx_measure_source}/physics/Measurement.h")
+    file(STRINGS "${_mx_measure_source}/physics/LinkRSDA.h" _mx_rsda_rollback REGEX "GetNumRevolutions")
+    if(_mx_rsda_rollback)
+        set(_mx_prefer_submodule ON)
+    endif()
+endif()
+if(MX_MOTIONENGINE_MODE STREQUAL "SOURCE")
+    if(NOT MX_MOTIONENGINE_SOURCE_DIR OR NOT MX_MOTIONENGINE_BUILD_DIR)
+        message(FATAL_ERROR "Use matching MotionEngine source and build directories for SOURCE mode")
+    endif()
+    # 独立开发分支使用配套的头文件、导入库与运行库，不能只替换运行库。
+    set(_mx_measure_source "${MX_MOTIONENGINE_SOURCE_DIR}/src/motion")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MotionOccDependencies.cmake")
+    mx_import_motionengine()
+    set(_mx_using_engine_source ON)
+elseif(MX_MOTIONENGINE_MODE STREQUAL "SUBMODULE" OR (MX_MOTIONENGINE_MODE STREQUAL "AUTO" AND (_mx_prefer_submodule OR NOT _MX_PREBUILT_ENGINE_DIR) AND _MX_SUBMODULE_ENGINE_OK))
+    message(STATUS "[MxSim.Motion] Using MotionEngine git submodule source build (${CMAKE_CURRENT_SOURCE_DIR}/motionengine)")
+    set(MX_MOTIONENGINE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/motionengine" CACHE PATH "MotionEngine source directory" FORCE)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MotionOccDependencies.cmake")
+    mx_import_motionengine()
+    set(_mx_using_engine_source ON)
+elseif(_MX_PREBUILT_ENGINE_DIR)
+    message(STATUS "[MxSim.Motion] Using prebuilt MotionEngine SDK at ${_MX_PREBUILT_ENGINE_DIR}")
+    set(MX_MOTIONENGINE_DIR "${_MX_PREBUILT_ENGINE_DIR}" CACHE PATH "Prebuilt MotionEngine SDK root" FORCE)
+    add_library(MotionEngine::Core SHARED IMPORTED GLOBAL)
+    add_library(MotionEngine::Modal SHARED IMPORTED GLOBAL)
+    if(WIN32)
+        set_target_properties(MotionEngine::Core PROPERTIES
+            IMPORTED_IMPLIB "${_MX_PREBUILT_ENGINE_DIR}/lib/motionengine.lib"
+            IMPORTED_LOCATION "${_MX_PREBUILT_ENGINE_DIR}/bin/motionengine.dll"
+            INTERFACE_INCLUDE_DIRECTORIES "${_MX_PREBUILT_ENGINE_DIR}/include"
+            INTERFACE_COMPILE_OPTIONS "/Zc:__cplusplus"
+        )
+        set_target_properties(MotionEngine::Modal PROPERTIES
+            IMPORTED_IMPLIB "${_MX_PREBUILT_ENGINE_DIR}/lib/MotionEngine_modal.lib"
+            IMPORTED_LOCATION "${_MX_PREBUILT_ENGINE_DIR}/bin/MotionEngine_modal.dll"
+            INTERFACE_LINK_LIBRARIES MotionEngine::Core
+        )
+    else()
+        set_target_properties(MotionEngine::Core PROPERTIES
+            IMPORTED_LOCATION "${_MX_PREBUILT_ENGINE_DIR}/lib/libmotionengine.so"
+            INTERFACE_INCLUDE_DIRECTORIES "${_MX_PREBUILT_ENGINE_DIR}/include"
+        )
+        set_target_properties(MotionEngine::Modal PROPERTIES
+            IMPORTED_LOCATION "${_MX_PREBUILT_ENGINE_DIR}/lib/libMotionEngine_modal.so"
+            INTERFACE_LINK_LIBRARIES MotionEngine::Core
+        )
+    endif()
+else()
+    message(FATAL_ERROR "MotionEngine not found. Unpack mxmotion-next-sdk-win64.zip into .local/sdk or run: git submodule update --init --recursive")
+endif()
+
+# 旧版积分器只修正拉压弹簧，载荷容器的速度历史由工作台补偿。
+# 使用已处理该项的配套引擎时，不应再补第二次。
+if(_mx_using_engine_source AND EXISTS "${_mx_measure_source}/timestepper/Timestepper.cpp")
+    set(_mx_stepper "${_mx_measure_source}/timestepper/Timestepper.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_mx_stepper}")
+    file(STRINGS "${_mx_stepper}" _mx_axial_only REGEX "void AddAxialVelocityHistory")
+    if(_mx_axial_only AND NOT EXISTS "${_mx_measure_source}/timestepper/LoadVelocityHistory.h")
+        set_property(SOURCE "${MX_MOTION_EXT_DIR}/Engine/NativeMotionSolver.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+            MX_COMPENSATE_IMPLICIT_LOAD_DAMPING=1)
+    endif()
 endif()
 
 add_library(MxMotionCore STATIC
@@ -330,6 +451,15 @@ add_library(MxMotionCore STATIC
     src/MotionCore/MxFlexStressRecovery.cpp
     src/MotionCore/MxNextMotionBridge.h
     src/MotionCore/MxNextMotionBridge.cpp
+    src/MotionCore/MxNativeParameterBinding.cpp
+    src/MotionCore/MxNativeParameterBinding.h
+    src/MotionCore/MxMeasurementSurface.cpp
+    src/MotionCore/MxMotionGeometry.cpp
+    src/MotionCore/MxMotionPackage.cpp
+    src/MotionCore/MxMotionCadLinks.cpp
+    src/MotionCore/MxJointPlacement.cpp
+    src/MotionCore/MxMotionSweep.cpp
+    src/MotionCore/MxMotionSweepExport.cpp
     "${MX_MOTION_EXT_DIR}/Engine/FemMesh.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/FlexModalBasis.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/FlexResultScalars.cpp"
@@ -339,15 +469,30 @@ add_library(MxMotionCore STATIC
     "${MX_MOTION_EXT_DIR}/Engine/NativeMnfPreview.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeModalRadau.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionActuators.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionCables.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionDiagnostics.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionDocument.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionFlex.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeFlexInterfaces.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeFlexExchange.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeBodyLoads.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeAerodynamics.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionKinematics.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionLoadExport.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionPid.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionProjection.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionResults.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionSensors.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMeasurementRecorder.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMeasurementSignals.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeJointFriction.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeActionSequence.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeDriveRestraints.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMeasurementReplay.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeInitialPose.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativePhysicalInput.cpp"
+    "${MX_MOTION_EXT_DIR}/UI/MotionCurveTable.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeKinematicStudy.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionSolver.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionStatics.cpp"
     "${MX_MOTION_EXT_DIR}/UI/MotionFloatingTheme.cpp"
@@ -358,6 +503,22 @@ add_library(MxMotionCore STATIC
     "${MX_MOTION_EXT_DIR}/UI/NativeMotionTypedPanels.cpp"
 )
 set_target_properties(MxMotionCore PROPERTIES AUTOMOC ON)
+# 独立的测量、物理表达式和模态校正均只使用 SDK 公开接口，避免混用两套内核类定义。
+foreach(_measurement_header IN ITEMS Measurement.h MeasurementGeometry.h PhysicalExpression.h JointFrictionMeasurement.h)
+    if(EXISTS "${_mx_measure_source}/physics/${_measurement_header}")
+        configure_file("${_mx_measure_source}/physics/${_measurement_header}"
+                       "measurement_api/motion/physics/${_measurement_header}" COPYONLY)
+    elseif(NOT EXISTS "${MX_MOTIONENGINE_DIR}/include/motion/physics/${_measurement_header}")
+        message(FATAL_ERROR "Please update the MotionEngine measurement SDK or initialize the pinned submodule")
+    endif()
+endforeach()
+if(EXISTS "${_mx_measure_source}/modal/LinearizedModalDamping.h")
+    configure_file("${_mx_measure_source}/modal/LinearizedModalDamping.h"
+                   "measurement_api/motion/modal/LinearizedModalDamping.h" COPYONLY)
+elseif(NOT EXISTS "${MX_MOTIONENGINE_DIR}/include/motion/modal/LinearizedModalDamping.h")
+    message(FATAL_ERROR "Please update the MotionEngine modal SDK or initialize the pinned submodule")
+endif()
+target_include_directories(MxMotionCore BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/measurement_api")
 if(MSVC)
     target_compile_options(MxMotionCore PRIVATE /bigobj /Zc:__cplusplus /wd4828 /wd4819)
 endif()
@@ -369,31 +530,22 @@ target_compile_definitions(MxMotionCore PUBLIC
     _USE_MATH_DEFINES
 )
 target_include_directories(MxMotionCore PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${MX_MOTION_EXT_DIR}"
     "${MX_MOTION_EXT_DIR}/Data"
     "${MX_MOTION_EXT_DIR}/Engine"
     "${MX_MOTION_EXT_DIR}/UI"
-    "${MX_MOTIONENGINE_DIR}/include"
     ${Qt5Gui_PRIVATE_INCLUDE_DIRS}
 )
 target_link_libraries(MxMotionCore PUBLIC
+    MotionEngine::Core
+    MotionEngine::Modal
     MxMeshKernel
     MxGeoKernel
     MxFoundation
     Qt5::PrintSupport
 )
-if(WIN32)
-    target_link_libraries(MxMotionCore PUBLIC
-        "${MX_MOTIONENGINE_DIR}/lib/motionengine.lib"
-        "${MX_MOTIONENGINE_DIR}/lib/MotionEngine_modal.lib"
-    )
-else()
-    target_link_libraries(MxMotionCore PUBLIC
-        "${MX_MOTIONENGINE_DIR}/lib/libmotionengine.so"
-        "${MX_MOTIONENGINE_DIR}/lib/libMotionEngine_modal.so"
-    )
-endif()
 
 # ==============================================================================
 # 5. MxRenderBgfx — Multi-Viewport D3D11 SwapChain, Weighted OIT, Instancing & GPU ID Pick
@@ -439,6 +591,7 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
     COMMAND Qt5::rcc --binary -o "${MX_MAIN_RCC_OUT}" "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/mMainWidgets.qrc"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/mMainWidgets.qrc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/mApplicationStart.qss"
     COMMENT "Compiling binary UI resource bundle mMainWidgets.rcc"
     VERBATIM
 )
@@ -477,6 +630,7 @@ add_executable(MxMotion WIN32
     src/GeometryWorkbench/MxGeometryWorkbench.cpp
     src/GeometryWorkbench/MxGeometryInspectPanels.cpp
     src/GeometryWorkbench/MxAdvancedCadPanels.cpp
+    src/GeometryWorkbench/MxComponentPlacement.cpp
     src/SketchWorkbench/MxSketchWorkbench.h
     src/SketchWorkbench/MxSketchWorkbench.cpp
     src/MeshWorkbench/MxMeshWorkbench.h
@@ -491,12 +645,26 @@ add_executable(MxMotion WIN32
     src/MotionWorkbench/MxMotionBodyPanels.cpp
     src/MotionWorkbench/MxMotionJointDrivePanels.cpp
     src/MotionWorkbench/MxMotionForceFlexPanels.cpp
+    src/MotionWorkbench/MxMotionCablePanels.cpp
+    src/MotionWorkbench/MxMotionFlexInterfaceDialog.cpp
+    src/MotionWorkbench/MxMotionFlexExchangeDialog.cpp
+    src/MotionWorkbench/MxMotionMeasurementPanels.cpp
+    src/MotionWorkbench/MxMotionGeometryPanel.cpp
+    src/MotionWorkbench/MxMotionResultMonitor.cpp
+    src/MotionWorkbench/MxReadoutGeometry.cpp
+    src/MotionWorkbench/MxMotionLiveReadout.cpp
+    src/MotionWorkbench/MxMotionSequenceDialog.cpp
+    src/MotionWorkbench/MxMotionResultHistory.cpp
     src/MotionWorkbench/MxMotionMultiphysicsPanels.cpp
     src/MotionWorkbench/MxMotionWorkbenchPanels.cpp
     src/MotionWorkbench/MxMotionCurvePanel.cpp
     src/MotionWorkbench/MxMotionLinearizationPanels.cpp
     src/MotionWorkbench/MxMotionLoadAndCoSimPanels.cpp
     src/MotionWorkbench/MxMotionDesignAndAutoPanels.cpp
+    src/MotionWorkbench/MxMotionOptimizationResult.cpp
+    src/MotionWorkbench/MxMotionOptimizationResult.h
+    src/PluginBridge/MxPluginHostImpl.h
+    src/PluginBridge/MxPluginHostImpl.cpp
     src/XiaoMai/MxXiaoMaiLlmClient.h
     src/XiaoMai/MxXiaoMaiLlmClient.cpp
     src/XiaoMai/MxXiaoMaiSessionStore.h
@@ -533,6 +701,10 @@ add_executable(MxMotion WIN32
     tests/M4MotionSmokeRunner.cpp
     tests/M5MotionParitySmokeRunner.h
     tests/M5MotionParitySmokeRunner.cpp
+    tests/MeasurementSmokeRunner.h
+    tests/MeasurementSmokeRunner.cpp
+    tests/CableNextSmokeRunner.h
+    tests/CableNextSmokeRunner.cpp
     tests/XiaoMaiV2SmokeRunner.h
     tests/XiaoMaiV2SmokeRunner.cpp
     tests/LegacyExamplesSmokeRunner.h
@@ -568,6 +740,10 @@ if(MSVC)
     target_link_options(MxExt_MotionNext PRIVATE /SUBSYSTEM:WINDOWS,6.00)
 endif()
 
+# Standalone Hot-Pluggable Industry Dedicated Modules (bin/extensions/MxExt_Drivetrain.dll & MxExt_Vehicle.dll)
+add_subdirectory(plugins/Drivetrain)
+add_subdirectory(plugins/Vehicle)
+
 # Pure static /MT Win7/Win10/Win11 MotionLauncher.exe (strips :Zone.Identifier MotW, maps non-ASCII paths, auto-creates runtime dirs)
 add_executable(MotionLauncher WIN32
     Launcher/main.cpp
@@ -601,12 +777,20 @@ add_custom_command(TARGET MotionLauncher POST_BUILD
 # Keep legacy MxStudio alias target so existing scripts/muscle memory still build MxMotion + MotionLauncher
 add_custom_target(MxStudio DEPENDS MxMotion MotionLauncher)
 
-add_dependencies(MxMotion mx_main_rcc MxExt_MotionNext MotionLauncher)
+add_dependencies(MxMotion mx_main_rcc MxExt_MotionNext MxExt_Drivetrain MxExt_Vehicle MotionLauncher)
 target_include_directories(MxMotion PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Foundation/Chrome/Win32"
 )
+# Isolated Qt replay for making trial materials. Release builds omit the recorder.
+option(MX_ENABLE_TRIAL_CAPTURE "Capture customer exercise interactions for QA" OFF)
+if(MX_ENABLE_TRIAL_CAPTURE)
+    target_sources(MxMotion PRIVATE tests/TrialCapture.cpp)
+    set_property(SOURCE tests/MeasurementSmokeRunner.cpp APPEND PROPERTY COMPILE_DEFINITIONS MX_ENABLE_TRIAL_CAPTURE)
+endif()
+
 target_link_libraries(MxMotion PRIVATE
     MxMotionCore
     MxRenderBgfx
@@ -651,7 +835,13 @@ if(WIN32)
         set(MX_VISTA_STYLE_DLL "${MX_QT_ROOT}/plugins/styles/qwindowsvistastyle.dll")
     endif()
 
+    # 导入库不变时也要刷新引擎二进制，否则仅改引擎算法会漏掉 POST_BUILD 的运行库复制。
+    set_property(TARGET MxMotion APPEND PROPERTY LINK_DEPENDS
+        "$<TARGET_FILE:MotionEngine::Core>" "$<TARGET_FILE:MotionEngine::Modal>")
     set(MX_WIN7_TBB_OUT "${CMAKE_CURRENT_SOURCE_DIR}/tools/win7_tbb_shim/out")
+    if(NOT EXISTS "${MX_WIN7_TBB_OUT}/tbb_k32.dll" AND EXISTS "${MX_THIRDPARTY_ROOT}/win7_tbb_shim/tbb_k32.dll")
+        set(MX_WIN7_TBB_OUT "${MX_THIRDPARTY_ROOT}/win7_tbb_shim")
+    endif()
     add_custom_command(TARGET MxMotion POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E rm -f "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/RobustPredicates.dll"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/platforms"
@@ -665,8 +855,8 @@ if(WIN32)
             "$<TARGET_FILE:Qt5::PrintSupport>"
             "$<TARGET_FILE:Qt5::Network>"
             "${MX_QTADS_ROOT}/bin/qtadvanceddocking.dll"
-            "${MX_MOTIONENGINE_DIR}/bin/motionengine.dll"
-            "${MX_MOTIONENGINE_DIR}/bin/MotionEngine_modal.dll"
+            "$<TARGET_FILE:MotionEngine::Core>"
+            "$<TARGET_FILE:MotionEngine::Modal>"
             ${MX_FILTERED_MSVC_CRT_LIBS}
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -681,10 +871,6 @@ if(WIN32)
         COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
             "${MX_TBB_ROOT}/bin"
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${MX_WIN7_TBB_OUT}/tbb12.dll"
-            "${MX_WIN7_TBB_OUT}/tbb_k32.dll"
-            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
             "${MX_FT_ROOT}/bin"
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
@@ -695,6 +881,17 @@ if(WIN32)
         COMMENT "Staging open-source runtime DLLs and bundled SourceHanSansSC fonts into build/bin"
         VERBATIM
     )
+    if(EXISTS "${MX_WIN7_TBB_OUT}/tbb12.dll" AND EXISTS "${MX_WIN7_TBB_OUT}/tbb_k32.dll")
+        add_custom_command(TARGET MxMotion POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${MX_WIN7_TBB_OUT}/tbb12.dll"
+                "${MX_WIN7_TBB_OUT}/tbb_k32.dll"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
+            VERBATIM
+        )
+    else()
+        message(WARNING "Win7 TBB shim not found under ${MX_WIN7_TBB_OUT}; run tools/win7_tbb_shim/build_win7_tbb.py before Win7 dist packaging.")
+    endif()
     if(MX_VISTA_STYLE_DLL)
         add_custom_command(TARGET MxMotion POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -716,6 +913,22 @@ endif()
 
 include(CTest)
 enable_testing()
+if(BUILD_TESTING)
+    add_executable(MxTireCheck tests/TireModelChecks.cpp
+        plugins/Vehicle/Data/VehicleModelStore.cpp
+        plugins/Vehicle/Physics/TireDynamics.cpp
+        plugins/Vehicle/Physics/TireFiles.cpp)
+    target_include_directories(MxTireCheck PRIVATE include plugins/Vehicle)
+    target_link_libraries(MxTireCheck PRIVATE Qt5::Core Qt5::Gui Qt5::Widgets)
+    set_target_properties(MxTireCheck PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/verification" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/verification")
+    if(MSVC)
+        target_compile_options(MxTireCheck PRIVATE /utf-8 /EHsc /W3)
+    endif()
+    add_dependencies(MxStudio MxTireCheck)
+    add_test(NAME tire_model_check COMMAND "${CMAKE_COMMAND}" -E env "PATH=$<TARGET_FILE_DIR:Qt5::Core>"
+        "$<TARGET_FILE:MxTireCheck>" "${CMAKE_BINARY_DIR}/wheel_out")
+    set_tests_properties(tire_model_check PROPERTIES LABELS "vehicle" TIMEOUT 45)
+endif()
 add_test(
     NAME m0_next_arch_smoke
     COMMAND MxMotion --m0-smoke "${CMAKE_BINARY_DIR}/m0_smoke_out"
@@ -757,3 +970,12 @@ add_test(
     COMMAND MxMotion --legacy-examples-smoke "${CMAKE_BINARY_DIR}/legacy_examples_out"
 )
 set_tests_properties(legacy_mxmotion_all_examples_smoke PROPERTIES LABELS "desktop;legacy" TIMEOUT 900)
+
+add_test(
+    NAME cable_next_smoke
+    COMMAND MxMotion --cable-next-smoke "${CMAKE_BINARY_DIR}/cable_next_smoke_out"
+)
+set_tests_properties(cable_next_smoke PROPERTIES LABELS "desktop;cable")
+
+add_test(NAME measurement_smoke COMMAND MxMotion --measurement-smoke "${CMAKE_BINARY_DIR}/measurement_out")
+set_tests_properties(measurement_smoke PROPERTIES LABELS "desktop;measurement" TIMEOUT 150)

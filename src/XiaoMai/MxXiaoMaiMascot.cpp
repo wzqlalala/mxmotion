@@ -376,7 +376,7 @@ namespace MxXiaoMai
         setAttribute(Qt::WA_ShowWithoutActivating, true);
         setFixedSize(124, 154);
         setCursor(Qt::PointingHandCursor);
-        setToolTip(QStringLiteral("小迈全栈工程智能体\n左键：展开/收起对话 | 拖拽：左右冲刺移动\n双击：互动表情 | 右键：快捷建模分析与停靠切换 | F2：显隐"));
+        setToolTip(QStringLiteral("在三维视口中按 F2 显示或隐藏小迈助手\n单击打开或收起对话，拖动调整位置，右击打开菜单"));
 
         m_avatarPixmap.load(QStringLiteral(":/Motion/XiaoMai/xiaomai_avatar.png"));
         m_blankFacePixmap.load(QStringLiteral(":/Motion/XiaoMai/xiaomai_avatar_blankface.png"));
@@ -1445,7 +1445,11 @@ namespace MxXiaoMai
         // 6. 遵循三主题规范的底部工业方角铭牌
         if (showPill)
         {
-            const QRectF pill(cx - 43.0, canvas.bottom() - 22.0, 86.0, 20.0);
+            QFont nf(UiMetrics::uiFontFamily());
+            nf.setPixelSize(UiMetrics::bodyFontSize());
+            nf.setBold(true);
+            const int tagHeight = qMax(20, QFontMetrics(nf).height() + 2);
+            const QRectF pill(cx - 43.0, canvas.bottom() - tagHeight - 2, 86.0, tagHeight);
             QColor pillFill = UiPalette::surface();
             pillFill.setAlpha(dark ? 236 : 246);
             QColor pillRim = UiPalette::border();
@@ -1472,9 +1476,6 @@ namespace MxXiaoMai
             else if (expr == XiaoMaiExpression::Sleepy)   tag = QStringLiteral("待命中");
             else if (expr == XiaoMaiExpression::StarEyes) tag = QStringLiteral("已完成");
 
-            QFont nf(UiMetrics::uiFontFamily());
-            nf.setPixelSize(std::max(12, UiMetrics::bodyFontSize()));
-            nf.setBold(true);
             p.setFont(nf);
             p.setPen(UiPalette::text());
             p.drawText(pill.adjusted(16, 0, -4, 0), Qt::AlignCenter, tag);
@@ -1597,17 +1598,17 @@ namespace MxXiaoMai
             if (idx == 0)
             {
                 playAction(XiaoMaiAction::CelebrateJump, XiaoMaiExpression::StarEyes, 2600);
-                showSpeechBubble(QStringLiteral("小迈工程引擎已就绪，可执行几何建模、体网格与多体机电液分析。"), 3800);
+                showSpeechBubble(QStringLiteral("单击打开对话，右键可直接检查模型。"), 3800);
             }
             else if (idx == 1)
             {
                 playAction(XiaoMaiAction::SpinFlip, XiaoMaiExpression::Happy, 1800);
-                showSpeechBubble(QStringLiteral("支持点击对话顶栏 停靠 一键切换为右侧常驻副驾驶窗，对话上下文全程保留。"), 3800);
+                showSpeechBubble(QStringLiteral("点击对话窗口的停靠按钮，可把小迈固定在右侧。"), 3800);
             }
             else
             {
                 playAction(XiaoMaiAction::WaveHello, XiaoMaiExpression::Wink, 2400);
-                showSpeechBubble(QStringLiteral("点我打开对话面板，即可一键建模、剖分四面体网格、转换柔性体或生成签审报告。"), 3800);
+                showSpeechBubble(QStringLiteral("按 F2 可显示或隐藏小迈助手。"), 3800);
             }
             event->accept();
         }
@@ -1621,7 +1622,7 @@ namespace MxXiaoMai
         if (wasNapping)
         {
             playAction(XiaoMaiAction::WaveHello, XiaoMaiExpression::Surprised, 1500);
-            showSpeechBubble(QStringLiteral("已唤醒就绪，随时可执行建模、网格与多体仿真任务。"), 3000);
+            showSpeechBubble(QStringLiteral("单击打开对话。"), 3000);
         }
         else
         {
@@ -1645,15 +1646,15 @@ namespace MxXiaoMai
             if (onMascotClickedToggleChat) onMascotClickedToggleChat();
             else                           setFloatingChatOpen(!isFloatingChatOpen());
         });
-        menu.addAction(QStringLiteral("切换为右侧停靠副驾驶窗"), this, [this] {
+        menu.addAction(QStringLiteral("停靠到右侧"), this, [this] {
             if (onRequestDockMode) onRequestDockMode();
         });
-        menu.addAction(QStringLiteral("模型与工具配置..."), this, [this] {
+        menu.addAction(QStringLiteral("小迈助手设置…"), this, [this] {
             if (onRequestOpenConfig) onRequestOpenConfig();
         });
         menu.addSeparator();
 
-        QMenu* quickMenu = menu.addMenu(QStringLiteral("全栈快捷操作"));
+        QMenu* quickMenu = menu.addMenu(QStringLiteral("快捷操作"));
         auto addQuick = [&](const QString& title, const QString& key) {
             quickMenu->addAction(title, this, [this, key] {
                 if (onQuickActionTriggered) onQuickActionTriggered(key);
@@ -1663,9 +1664,9 @@ namespace MxXiaoMai
         addQuick(QStringLiteral("三维几何特征造型示范"), QStringLiteral("geo-wizard"));
         addQuick(QStringLiteral("全装配并行四面体网格"), QStringLiteral("mesh-all"));
         addQuick(QStringLiteral("装配自动生成多体机构"), QStringLiteral("cad-to-motion"));
-        addQuick(QStringLiteral("刚体一键转柔性体模态"), QStringLiteral("rigid-to-flex"));
-        addQuick(QStringLiteral("全栈模型健康度体检"),   QStringLiteral("diagnose"));
-        addQuick(QStringLiteral("立即执行动力学求解"),   QStringLiteral("solve"));
+        addQuick(QStringLiteral("刚体转柔性体"), QStringLiteral("rigid-to-flex"));
+        addQuick(QStringLiteral("模型检查"),   QStringLiteral("diagnose"));
+        addQuick(QStringLiteral("开始求解"),   QStringLiteral("solve"));
         ThemeManager::applyMenuStyle(quickMenu);
 
         QMenu* emoteMenu = menu.addMenu(QStringLiteral("动作与表情"));

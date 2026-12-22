@@ -1,9 +1,11 @@
 #include "RenderBgfx/MxBgfxViewport.h"
+#include "../Foundation/MxInteractionBindings.h"
 #include "RenderBgfx/MxTransformGizmo.h"
 #include "Sketch/MxSketchDocument.h"
 #include "UiShell/MxAsyncTaskRunner.h"
 #include "UiPalette.h"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QEvent>
@@ -36,6 +38,28 @@ namespace MxRender
         setFocusPolicy(Qt::StrongFocus);
         setMinimumSize(220, 180);
 
+        m_middleClickTimer.setSingleShot(true);
+        m_middleClickTimer.setTimerType(Qt::PreciseTimer);
+        connect(&m_middleClickTimer, &QTimer::timeout, this, [this] {
+            if (!isVisible() || MxUi::MxAsyncTaskRunner::isBusy() ||
+                m_settings.navigationPreset != m_pressedPreset || (m_doc && m_doc->revision() != m_pressedRevision))
+                return;
+            if (m_settings.navigationPreset == ViewportNavigationPreset::MiddleChordStyle)
+            {
+                if (m_selection && m_selection->activeSketch && m_selection->activeSketch->isActiveInViewport())
+                    return;
+                m_camera.setTarget(m_pendingPivot);
+                setCustomRotationCenter(m_pendingPivot);
+                emit cameraChanged();
+            }
+            else if (m_pressedPanel && m_confirmTarget && m_confirmTarget() == m_pressedPanel.data())
+            {
+                emit middleClickConfirmRequested();
+            }
+        });
+        connect(this, &MxBgfxViewport::cameraChanged, &m_middleClickTimer, &QTimer::stop);
+        connect(this, &MxBgfxViewport::rotationCenterChanged, &m_middleClickTimer, &QTimer::stop);
+
         m_wheelHoverDebounceTimer.setSingleShot(true);
         m_wheelHoverDebounceTimer.setInterval(75);
         connect(&m_wheelHoverDebounceTimer, &QTimer::timeout, this, [this] {
@@ -66,6 +90,7 @@ namespace MxRender
 
     void MxBgfxViewport::setDocument(MxGeo::MxAssemblyDocument* doc)
     {
+        resetMiddleGesture();
         m_doc = doc;
         m_depthLayersCache.clear();
         m_depthLayerCursor = 0;
@@ -76,6 +101,7 @@ namespace MxRender
 
     void MxBgfxViewport::setSharedSelection(SceneSelectionState* sharedSel)
     {
+        resetMiddleGesture();
         m_selection = sharedSel ? sharedSel : &m_localFallbackSelection;
     }
 
@@ -83,10 +109,11 @@ namespace MxRender
     {
         switch (preset)
         {
+        case ViewportNavigationPreset::MiddleChordStyle: return QStringLiteral("中键组合操作");
         case ViewportNavigationPreset::MxSimStyle:         return QStringLiteral("迈曦风格");
-        case ViewportNavigationPreset::MidOrbitCadStyle:   return QStringLiteral("三维造型中键旋转风格");
-        case ViewportNavigationPreset::RightOrbitCaeStyle: return QStringLiteral("仿真前处理右键旋转风格");
-        case ViewportNavigationPreset::CtrlModCaeStyle:    return QStringLiteral("组合键协同前处理风格");
+        case ViewportNavigationPreset::MidOrbitCadStyle:   return QStringLiteral("中键旋转");
+        case ViewportNavigationPreset::RightOrbitCaeStyle: return QStringLiteral("右键旋转");
+        case ViewportNavigationPreset::CtrlModCaeStyle:    return QStringLiteral("组合键操作");
         }
         return QStringLiteral("迈曦风格");
     }
@@ -102,8 +129,23 @@ namespace MxRender
         return QStringLiteral("模型旋转中心");
     }
 
+    void MxBgfxViewport::resetMiddleGesture()
+    {
+        m_middleClickTimer.stop();
+        m_pressedPanel.clear();
+        if(m_middleGesture || m_chordButton!=Qt::NoButton || m_pressedButton == Qt::MiddleButton) {
+            m_pressedButton = Qt::NoButton;
+            m_middleGesture=false;
+            m_chordButton=Qt::NoButton;
+            m_dragMode=DragMode::None;
+            m_settings.orbitPivotIndicatorActive=false;
+            invalidateZoomAnchor();
+        }
+    }
+
     void MxBgfxViewport::setNavigationPreset(ViewportNavigationPreset preset)
     {
+        resetMiddleGesture();
         cancelActiveBoxSelect();
         m_settings.navigationPreset = preset;
         MxBgfxContext::instance().requestFrame();
@@ -177,6 +219,7 @@ namespace MxRender
 
     void MxBgfxViewport::beginPickCustomRotationCenter()
     {
+        resetMiddleGesture();
         cancelActiveBoxSelect();
         m_pickingCustomRotationCenter = true;
         setCursor(Qt::CrossCursor);
@@ -372,6 +415,7 @@ namespace MxRender
             const auto& ps = *m_selection->postState;
             if (ps.postAnimationActive && m_doc)
             {
+                if (ps.playbackBounds.isValid()) box.expandBox(ps.playbackBounds,QMatrix4x4());
                 for (const auto& kv : ps.postNodeWorldMatrices)
                 {
                     const auto* nd = m_doc->node(kv.first);
@@ -438,6 +482,8 @@ namespace MxRender
         }
         if (m_selection)
         {
+            for (const auto& s : m_selection->modelSymbols)
+                if (!m_selection->symbolPreviewed(s)) box.expandBox(s.bounds, s.pose);
             if (m_selection->featurePreview.active && !m_selection->featurePreview.solidTris.empty())
             {
                 const std::size_t step = std::max<std::size_t>(1, m_selection->featurePreview.solidTris.size() / 64);
@@ -1127,7 +1173,7 @@ namespace MxRender
         if (!m_selection)
             return false;
         const auto& fp = m_selection->featurePreview;
-        if (!fp.active || !fp.showDirectionArrow || !fp.onArrowDragged || fp.arrowDirection.lengthSquared() < 1.0e-6f)
+        if (!fp.active || !fp.showDirectionArrow || (!fp.onArrowDragged && !fp.onArrowClicked) || fp.arrowDirection.lengthSquared() < 1.0e-6f)
             return false;
 
         const float wpp = std::max(m_camera.worldUnitsPerPixel(physH), 1.0e-4f);
@@ -1322,6 +1368,11 @@ namespace MxRender
         // 0. 三维特征手柄胶丸原位精确改参
         if (edit3DHandle)
         {
+            if(m_selection->featurePreview.active && m_selection->featurePreview.onDimensionEntered) {
+                auto updateValue=m_selection->featurePreview.onDimensionEntered;
+                updateValue(raw);
+                return;
+            }
             bool ok = false;
             const double val = raw.toDouble(&ok);
             if (ok && m_selection->featurePreview.active && m_selection->featurePreview.onArrowDragged)
@@ -1667,7 +1718,7 @@ namespace MxRender
         {
             m_selection->hoveredHit = result;
             emit hoverHitChanged(result,
-                                 result.isValid() ? 1 : 0,
+                                 result.isValid() ? m_depthLayerCursor + 1 : 0,
                                  m_depthLayersCache.empty() ? (result.isValid() ? 1 : 0) : static_cast<int>(m_depthLayersCache.size()));
             MxBgfxContext::instance().requestFrame();
         }
@@ -1741,7 +1792,8 @@ namespace MxRender
                 }
                 // 拦截 Tab 键用于多层外壳穿透拾取（禁止焦点跳出视口）
                 const QPoint pos = mapFromGlobal(QCursor::pos());
-                const QPoint targetPos = rect().contains(pos) ? pos : QPoint(width() / 2, height() / 2);
+                const QPoint targetPos = m_selection && m_selection->pickingAssemblyMate && rect().contains(m_lastPickPos)
+                    ?m_lastPickPos:(rect().contains(pos) ? pos : QPoint(width() / 2, height() / 2));
                 performSmartPickAt(targetPos, true);
                 return true;
             }
@@ -1791,14 +1843,36 @@ namespace MxRender
 
     void MxBgfxViewport::mousePressEvent(QMouseEvent* ev)
     {
+        m_middleClickTimer.stop();
         cancelCameraAnimation();
         setFocus();
         emit viewportActivated(this);
 
-        // 已有活跃鼠标手势期间按下第二个鼠标键不得覆盖破坏当前手势（CAE-RND-07）
-        if (m_dragMode != DragMode::None)
-            return;
+        if(m_settings.navigationPreset==ViewportNavigationPreset::MiddleChordStyle) {
+            if(m_middleGesture && (ev->buttons()&Qt::MiddleButton) &&
+               (ev->button()==Qt::RightButton || ev->button()==Qt::LeftButton)) {
+                if(m_chordButton!=Qt::NoButton) return;
+                m_chordButton=ev->button();
+                m_middleUsedChord=true;
+                m_dragMoved=false;
+                m_lastMousePos=m_pressPos=ev->pos();
+                invalidateZoomAnchor();
+                if(!(m_selection && m_selection->activeSketch && m_selection->activeSketch->isActiveInViewport()
+                     && !m_selection->activeSketch->is3DSketch())) beginOrbitDrag();
+                return;
+            }
+            if(!m_middleGesture && !(ev->buttons()&m_chordButton)) m_chordButton=Qt::NoButton;
+        }
 
+        // 已有活跃鼠标手势期间按下第二个鼠标键不得覆盖破坏当前手势（CAE-RND-07）
+        if (m_dragMode != DragMode::None ||
+            (ev->button() != m_pressedButton && (ev->buttons() & m_pressedButton)))
+        {
+            m_dragMoved = true;
+            return;
+        }
+
+        m_pressedButton = ev->button();
         m_pressPos = ev->pos();
         m_lastMousePos = ev->pos();
         m_dragMoved = false;
@@ -1818,7 +1892,17 @@ namespace MxRender
         // ==================== 中键按下（按交互模板路由） ====================
         if (ev->button() == Qt::MiddleButton)
         {
-            if (preset == ViewportNavigationPreset::CtrlModCaeStyle)
+            m_pressedPreset = preset;
+            m_pressedRevision = m_doc && !MxUi::MxAsyncTaskRunner::isBusy() ? m_doc->revision() : 0;
+            m_pressedPanel = m_confirmTarget ? m_confirmTarget() : nullptr;
+            if (preset == ViewportNavigationPreset::MiddleChordStyle)
+            {
+                m_middleGesture=true;
+                m_middleUsedChord=false;
+                m_chordButton=Qt::NoButton;
+                m_dragMode=DragMode::Pan;
+            }
+            else if (preset == ViewportNavigationPreset::CtrlModCaeStyle)
             {
                 if (ctrl && !in2DSketch)
                     beginOrbitDrag();
@@ -1885,19 +1969,32 @@ namespace MxRender
         if (ev->button() == Qt::LeftButton)
         {
             hideDynamicInputHud();
+            if (alt && m_selection && m_selection->pickingAssemblyMate) {
+                // 只切换预选，普通左键确认，不让本次释放带入下一个拾取框。
+                performSmartPickAt(ev->pos(),true);
+                m_suppressReleaseAfterHudOpen=true;
+                m_dragMode=DragMode::None;
+                return;
+            }
             const qreal dpr = std::max(devicePixelRatioF(), 1.0);
             const int physW = std::max(static_cast<int>(std::lround(width()  * dpr)), 16);
             const int physH = std::max(static_cast<int>(std::lround(height() * dpr)), 16);
             const int px    = static_cast<int>(std::lround(ev->pos().x() * dpr));
             const int py    = static_cast<int>(std::lround(ev->pos().y() * dpr));
 
-            // 1. 先检测左下角三维交互式坐标系 (X/Y/Z 轴箭头、负向圆点、青色等轴测球) 点击切视角
+            // 1. 先检测左下角三维交互式坐标系 (X/Y/Z 轴箭头、青色等轴测球) 点击切视角
             StandardView hitStdView = StandardView::Isometric;
             TriadHitZone hitZone = TriadHitZone::None;
             if (m_settings.showCoordTriad && MxBgfxContext::instance().hitTestCoordTriad(
                     m_camera, px, py, physW, physH, hitStdView, &hitZone))
             {
                 m_settings.hoveredTriadZone = hitZone;
+                if(ctrl) {
+                    if(hitZone==TriadHitZone::PosX) hitStdView=StandardView::Left;
+                    if(hitZone==TriadHitZone::PosY) hitStdView=StandardView::Front;
+                    if(hitZone==TriadHitZone::PosZ) hitStdView=StandardView::Bottom;
+                    if(hitZone==TriadHitZone::Isometric) hitStdView=StandardView::IsometricZUp;
+                }
                 setStandardView(hitStdView);
                 m_dragMode = DragMode::None;
                 return;
@@ -1932,6 +2029,20 @@ namespace MxRender
             m_camera.screenRay(static_cast<float>(px), static_cast<float>(py),
                                physW, physH, rayO, rayD, MxBgfxContext::instance().homogeneousDepth());
 
+            if (m_selection && m_selection->featurePreview.onArrowClicked) {
+                auto& fp=m_selection->featurePreview;
+                QRect label;
+                const bool onLabel=MxBgfxContext::instance().computeFeatureHandleLabelScreenRect(m_camera,fp,physW,physH,label)
+                        && label.contains(px,py);
+                if (hitTestFeatureDirectionArrow(rayO,rayD,physH) || onLabel) {
+                    auto flip=fp.onArrowClicked; // 翻向时面板会重建原回调
+                    m_suppressReleaseAfterHudOpen=true;
+                    m_dragMode=DragMode::None;
+                    if(!onLabel || !fp.onDimensionEntered)flip();
+                    else emit statusHintRequested("双击尺寸修改数值，单击蓝色箭头翻向。");
+                    return;
+                }
+            }
             // 1.4 检测三维特征圆锥手柄旁实时数值胶丸点击（单击胶丸直接在三维视口手柄处弹出精确数值输入框！）
             if (m_selection && m_selection->featurePreview.active && m_selection->featurePreview.showDirectionArrow
                 && m_selection->featurePreview.onArrowDragged && !m_selection->featurePreview.handleLabel.isEmpty())
@@ -1977,12 +2088,21 @@ namespace MxRender
             {
                 MxTransformGizmo* gizmo = m_selection->transformGizmo;
                 const float worldScale = gizmo->computeWorldScale(m_camera, physH);
+                QPointF center;
+                if(m_camera.worldToScreen(gizmo->pivotWorld(),physW,physH,center,nullptr,
+                   MxBgfxContext::instance().homogeneousDepth()) && QLineF(center,QPointF(px,py)).length()<=8.*dpr) {
+                    m_dragMode=DragMode::GizmoAttach;
+                    setCursor(Qt::CrossCursor);
+                    emit statusHintRequested("将中心拖到点、边或面。轴线和面法向作为新的 Z 轴。");
+                    return;
+                }
                 const GizmoHandle handle = gizmo->hitTest(rayO, rayD, worldScale);
                 if (handle != GizmoHandle::None)
                 {
                     const QMatrix4x4 startWorld = m_doc->effectiveWorldMatrix(gizmo->targetNodeId(), 0.0f);
                     if (gizmo->beginDrag(handle, startWorld, rayO, rayD))
                     {
+                        if(m_assemblyDragPreview)m_dragStartPositions=m_doc->capturePositions();
                         m_dragMode = DragMode::GizmoDrag;
                         m_dragMoved = true;
                         setCursor(Qt::ClosedHandCursor);
@@ -2363,6 +2483,9 @@ namespace MxRender
                 else
                 {
                     beginOrbitDrag();
+                    // 有面板正在等候几何选择时，单击直接拾取。拖动仍然旋转，释放后不选件。
+                    if (m_selection && m_selection->hasActive3DPickReceiver && m_selection->hasActive3DPickReceiver())
+                        m_pendingPointPickOnRelease = true;
                 }
             }
             else if (preset == ViewportNavigationPreset::CtrlModCaeStyle && ctrl && !shift)
@@ -2374,7 +2497,7 @@ namespace MxRender
             }
             else
             {
-                // 三维造型中键旋转 / 仿真前处理右键旋转 / 组合键协同前处理风格：左键单击点选，左键拖拽或 Shift+左键拖拽框选
+                // 三维造型中键旋转 / 仿真前处理右键旋转 / 组合键操作：左键单击点选，左键拖拽或 Shift+左键拖拽框选
                 const bool multiMod = (preset == ViewportNavigationPreset::CtrlModCaeStyle) ? shift : (ctrl || shift);
                 beginBoxSelectDrag(ev->pos(), false, multiMod);
                 m_pendingPointPickOnRelease = true;
@@ -2385,8 +2508,23 @@ namespace MxRender
 
     void MxBgfxViewport::mouseDoubleClickEvent(QMouseEvent* ev)
     {
+        if(ev->button()==Qt::LeftButton && m_selection && m_selection->featurePreview.onDimensionEntered) {
+            const auto& fp=m_selection->featurePreview;
+            const auto dpr=devicePixelRatioF();
+            QRect label;
+            if(MxBgfxContext::instance().computeFeatureHandleLabelScreenRect(m_camera,fp,qRound(width()*dpr),
+               qRound(height()*dpr),label) && label.contains(qRound(ev->pos().x()*dpr),qRound(ev->pos().y()*dpr))) {
+                m_suppressReleaseAfterHudOpen=true;
+                m_lastMousePos=ev->pos();
+                openDynamicSketchInputHud(fp.handleLabel.endsWith("°")?"夹角":"偏置",fp.handleLabel,0,true);
+                return;
+            }
+        }
+        if(m_middleGesture && ev->button()!=Qt::MiddleButton) {mousePressEvent(ev);return;}
         if (ev->button() == Qt::MiddleButton)
         {
+            // 双击事件代替第二次按下。清除第一次的单击，并让随后的释放因没有对应按下而失效。
+            resetMiddleGesture();
             fitAll();
             return;
         }
@@ -2460,11 +2598,12 @@ namespace MxRender
         const int px    = static_cast<int>(std::lround(ev->pos().x() * dpr));
         const int py    = static_cast<int>(std::lround(ev->pos().y() * dpr));
 
-        if (m_dragMode != DragMode::None && (ev->buttons() != Qt::NoButton))
-        {
-            if ((ev->pos() - m_pressPos).manhattanLength() > 3)
-                m_dragMoved = true;
+        // Ctrl 点选和普通右键没有拖动模式，离开单击范围再返回也不执行点选或菜单。
+        if ((ev->buttons() & m_pressedButton) && (ev->pos() - m_pressPos).manhattanLength() > 3)
+            m_dragMoved = true;
 
+        if (m_dragMode != DragMode::None && (ev->buttons() & m_pressedButton))
+        {
             if (m_dragMode == DragMode::FeatureArrowDrag)
             {
                 if (m_selection && m_selection->featurePreview.onArrowDragged)
@@ -2485,6 +2624,10 @@ namespace MxRender
                 return;
             }
 
+            if(m_dragMode==DragMode::GizmoAttach) {
+                performSmartPickAt(ev->pos(),false);
+                return;
+            }
             if (m_dragMode == DragMode::GizmoDrag)
             {
                 if (m_doc && m_selection && m_selection->transformGizmo)
@@ -2497,7 +2640,13 @@ namespace MxRender
                     const bool snap = (ev->modifiers() & Qt::ShiftModifier) != 0;
                     if (m_selection->transformGizmo->updateDrag(rayO, rayD, snap, newWorldMtx, &statusText))
                     {
-                        m_doc->setNodeWorldTransform(m_selection->transformGizmo->targetNodeId(), newWorldMtx);
+                        const auto target=m_selection->transformGizmo->targetNodeId();
+                        if(m_assemblyDragPreview) {
+                            // 每一帧均由按下时的构型计算，避免从动件累积漂移。
+                            m_doc->restorePositions(m_dragStartPositions);
+                            const auto result=m_assemblyDragPreview(target,newWorldMtx);
+                            if(!result.isEmpty())statusText=result;
+                        } else m_doc->setNodeWorldTransform(target,newWorldMtx);
                         emit gizmoDragging(statusText);
                     }
                 }
@@ -2623,7 +2772,7 @@ namespace MxRender
             }
 
             // 中键拖拽期间支持动态按下/松开 Ctrl 或 Shift 即时切换缩放/平移/旋转并原位重设锚点，零视角跳变（CAE-RND-07）
-            if ((ev->buttons() & Qt::MiddleButton)
+            if (!m_middleGesture && m_pressedButton == Qt::MiddleButton
                 && (m_dragMode == DragMode::Orbit || m_dragMode == DragMode::Pan || m_dragMode == DragMode::ZoomDrag))
             {
                 const bool in2DSketch = (m_selection && m_selection->activeSketch
@@ -2723,7 +2872,7 @@ namespace MxRender
 
         // 其次检测特征预览三维方向圆锥手柄悬停高亮
         if (m_selection && m_selection->featurePreview.active && m_selection->featurePreview.showDirectionArrow
-            && m_selection->featurePreview.onArrowDragged)
+            && (m_selection->featurePreview.onArrowDragged || m_selection->featurePreview.onArrowClicked))
         {
             QVector3D rayO, rayD;
             m_camera.screenRay(static_cast<float>(px), static_cast<float>(py),
@@ -2844,7 +2993,9 @@ namespace MxRender
                 MxBgfxContext::instance().requestFrame();
             }
         }
-        if (!m_wheelZoomCooling)
+        if (!m_wheelZoomCooling && !(m_selection && m_selection->hoveredHit.isValid() &&
+                                    m_selection->pickingAssemblyMate && !m_depthLayersCache.empty()
+                                    && (ev->pos()-m_lastPickPos).manhattanLength()<=4))
             performSmartPickAt(ev->pos(), false);
     }
 
@@ -2948,6 +3099,10 @@ namespace MxRender
             && (releasePos - m_lastPickPos).manhattanLength() <= 4)
         {
             hit = m_selection->hoveredHit;
+            if(m_selection->pickingAssemblyMate) {
+                m_depthLayersCache.clear();
+                m_depthLayerCursor=0;
+            }
         }
         else
         {
@@ -2996,6 +3151,47 @@ namespace MxRender
 
     void MxBgfxViewport::mouseReleaseEvent(QMouseEvent* ev)
     {
+        // 组合键由下方单独收尾，其他手势只允许发起它的按键结束。
+        if (ev->button() == m_pressedButton)
+        {
+            m_pressedButton = Qt::NoButton;
+            if ((ev->pos() - m_pressPos).manhattanLength() > 3)
+                m_dragMoved = true;
+        }
+        else if (ev->button() != m_chordButton &&
+                 !(ev->button() == Qt::LeftButton && m_suppressReleaseAfterHudOpen))
+            return;
+
+        if(m_settings.navigationPreset==ViewportNavigationPreset::MiddleChordStyle) {
+            if(ev->button()==Qt::MiddleButton && m_middleGesture) {
+                // 只在单独轻点时重设旋转中心。组合键改变了 m_pressPos，不能只靠位移判断。
+                if (!m_middleUsedChord && !m_dragMoved && !MxUi::MxAsyncTaskRunner::isBusy() &&
+                    !(m_selection && m_selection->activeSketch && m_selection->activeSketch->isActiveInViewport()) &&
+                    pickSurfaceWorldPointAt(ev->pos(), m_pendingPivot))
+                    m_middleClickTimer.start(QApplication::doubleClickInterval());
+                // 先放开中键时吞掉剩余组合键的释放，不误确认、不弹右键菜单。
+                m_middleGesture=false;
+                m_dragMode=DragMode::None;
+                m_settings.orbitPivotIndicatorActive=false;
+                invalidateZoomAnchor();
+                MxBgfxContext::instance().requestFrame();
+                return;
+            }
+            if(ev->button()==m_chordButton && m_chordButton!=Qt::NoButton) {
+                m_chordButton=Qt::NoButton;
+                if(m_middleGesture && (ev->buttons()&Qt::MiddleButton)) {
+                    const bool tap=!m_dragMoved && (ev->pos()-m_pressPos).manhattanLength()<=3;
+                    m_dragMode=tap?DragMode::ZoomDrag:DragMode::Pan;
+                    m_settings.orbitPivotIndicatorActive=false;
+                    m_lastMousePos=m_pressPos=ev->pos();
+                    invalidateZoomAnchor();
+                    if(tap) {QVector3D anchor;resolveZoomWorldAnchor(m_pressPos,anchor);}
+                    MxBgfxContext::instance().requestFrame();
+                }
+                return;
+            }
+            if(m_middleGesture) return;
+        }
         if (m_settings.orbitPivotIndicatorActive && m_dragMode == DragMode::Orbit)
         {
             m_settings.orbitPivotIndicatorActive = false;
@@ -3018,7 +3214,7 @@ namespace MxRender
                 m_selection->boxSelectActive = false;
                 m_selection->boxSelectRectPhysical = QRect();
             }
-            if (m_pendingPointPickOnRelease)
+            if (m_pendingPointPickOnRelease && !m_dragMoved)
             {
                 const bool app = m_pendingPointPickAppend;
                 const bool sub = m_pendingPointPickSubtract;
@@ -3026,6 +3222,7 @@ namespace MxRender
                 executeSinglePointPick(ev->pos(), app, sub);
                 return;
             }
+            m_pendingPointPickOnRelease = false;
             MxBgfxContext::instance().requestFrame();
             return;
         }
@@ -3038,6 +3235,22 @@ namespace MxRender
             MxBgfxContext::instance().requestFrame();
             return;
         }
+        if(m_dragMode==DragMode::GizmoAttach && ev->button()==Qt::LeftButton) {
+            m_dragMode=DragMode::None;
+            unsetCursor();
+            if(m_doc && m_selection && m_selection->transformGizmo && m_dragMoved) {
+                const auto hit=performSmartPickAt(ev->pos(),false);
+                const auto* n=m_doc->node(hit.instanceNodeId);
+                if(n && hit.isValid() && !n->isSubAssembly) {
+                    m_selection->selectedHits={hit};
+                    emit selectionChanged();
+                    m_selection->transformGizmo->attachToGeometry(hit,n->worldTransform);
+                    emit statusHintRequested("操纵器已吸附到 "+n->name+"，沿局部轴、平面或圆环拖动。");
+                } else emit statusHintRequested("未拾取到零件，保留原操纵器。");
+                MxBgfxContext::instance().requestFrame();
+            }
+            return;
+        }
         if (m_dragMode == DragMode::GizmoDrag && ev->button() == Qt::LeftButton)
         {
             unsetCursor();
@@ -3046,6 +3259,10 @@ namespace MxRender
                 const uint32_t targetId = m_selection->transformGizmo->targetNodeId();
                 QMatrix4x4 startWorldMtx, finalWorldMtx;
                 m_selection->transformGizmo->endDrag(startWorldMtx, finalWorldMtx);
+                if(m_doc && m_assemblyDragPreview) {
+                    m_doc->restorePositions(m_dragStartPositions);
+                    m_dragStartPositions={};
+                }
                 m_dragMode = DragMode::None;
                 emit gizmoTransformCommitted(targetId, startWorldMtx, finalWorldMtx);
                 MxBgfxContext::instance().requestFrame();
@@ -3153,11 +3370,12 @@ namespace MxRender
             }
         }
 
-        // 中键轻点（未发生平移/旋转拖拽）：确认当前活动建模/草图任务面板（工业 CAD 经典中键确认快捷流！）
+        // 中键单击只确认按下时的活动面板，双击适屏不得顺带提交。
         if (ev->button() == Qt::MiddleButton && !m_dragMoved)
         {
             m_dragMode = DragMode::None;
-            emit middleClickConfirmRequested();
+            if (m_pressedPanel)
+                m_middleClickTimer.start(QApplication::doubleClickInterval());
             return;
         }
 
@@ -3210,6 +3428,7 @@ namespace MxRender
 
     void MxBgfxViewport::wheelEvent(QWheelEvent* ev)
     {
+        m_middleClickTimer.stop();
         cancelCameraAnimation();
         // 默认迈曦与主流三维 CAD 滚轮方向：滚轮往前滚（angleDelta.y > 0）缩小模型，往后滚（angleDelta.y < 0）放大模型
         float steps = -static_cast<float>(ev->angleDelta().y()) / 120.0f;
@@ -3292,7 +3511,7 @@ namespace MxRender
             auto* sk = m_selection->activeSketch;
             auto& pv = m_selection->sketchPreview;
 
-            if (ev->key() == Qt::Key_A && pv.activeTool == SketchDrawTool::DrawProfile && !sk->is3DSketch())
+            if (ev->key() == Qt::Key_A && !ev->modifiers() && pv.activeTool == SketchDrawTool::DrawProfile && !sk->is3DSketch())
             {
                 pv.profileArcMode = !pv.profileArcMode;
                 emit sketchStatusMessage(pv.profileArcMode
@@ -3339,10 +3558,21 @@ namespace MxRender
             }
         }
 
-        if (ev->key() == Qt::Key_F ||
-            (ev->key() == Qt::Key_C && (ev->modifiers() & Qt::ControlModifier)))
-        {
-            fitAll();
+        const auto command = MxInput::lookup(ev);
+        if (command >= MxInput::Fit && command <= MxInput::Top &&
+            !(m_selection && m_selection->activeSketch && m_selection->activeSketch->isActiveInViewport()
+              && command != MxInput::Fit)) {
+            ev->accept();
+            if (ev->isAutoRepeat()) return;
+            switch (command) {
+            case MxInput::Fit: fitAll(); break;
+            case MxInput::IsoY: setStandardView(StandardView::Isometric); break;
+            case MxInput::IsoZ: setStandardView(StandardView::IsometricZUp); break;
+            case MxInput::Front: setStandardView(StandardView::Front); break;
+            case MxInput::Right: setStandardView(StandardView::Right); break;
+            case MxInput::Top: setStandardView(StandardView::Top); break;
+            default: break;
+            }
             return;
         }
         if (ev->key() == Qt::Key_Delete &&
@@ -3379,6 +3609,24 @@ namespace MxRender
         }
         if (ev->key() == Qt::Key_Escape)
         {
+            if(m_dragMode==DragMode::GizmoAttach) {
+                m_dragMode=DragMode::None;unsetCursor();return;
+            }
+            if(m_dragMode==DragMode::GizmoDrag && m_selection && m_selection->transformGizmo) {
+                auto* gizmo=m_selection->transformGizmo;
+                QMatrix4x4 original,discarded;
+                const auto node=gizmo->targetNodeId();
+                gizmo->endDrag(original,discarded);
+                if(m_doc && m_assemblyDragPreview) {
+                    m_doc->restorePositions(m_dragStartPositions);
+                    m_dragStartPositions={};
+                } else if(m_doc && node)m_doc->setNodeWorldTransform(node,original);
+                unsetCursor();m_dragMode=DragMode::None;
+                emit gizmoTransformCommitted(node,original,original);
+                emit statusHintRequested(QStringLiteral("已取消移动，零件已恢复原位。"));
+                MxBgfxContext::instance().requestFrame();
+                return;
+            }
             if (m_pickingCustomRotationCenter)
             {
                 m_pickingCustomRotationCenter = false;
@@ -3438,6 +3686,7 @@ namespace MxRender
     void MxBgfxViewport::focusOutEvent(QFocusEvent* ev)
     {
         QWidget::focusOutEvent(ev);
+        resetMiddleGesture();
         if (m_dragMode == DragMode::BoxSelect || (m_selection && m_selection->boxSelectActive))
             cancelActiveBoxSelect();
         if (m_settings.orbitPivotIndicatorActive)
@@ -3450,6 +3699,7 @@ namespace MxRender
     void MxBgfxViewport::hideEvent(QHideEvent* ev)
     {
         QWidget::hideEvent(ev);
+        resetMiddleGesture();
         if (m_dragMode == DragMode::BoxSelect || (m_selection && m_selection->boxSelectActive))
             cancelActiveBoxSelect();
         m_settings.orbitPivotIndicatorActive = false;

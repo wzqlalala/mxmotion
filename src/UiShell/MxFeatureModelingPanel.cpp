@@ -24,6 +24,17 @@ using namespace MxFunctions;
 
 namespace MxUi
 {
+    static QString nextFeatureLabel(MxMainWindow* window, const QString& base)
+    {
+        const auto& doc=window->assemblyDocument();
+        QSet<QString> names;
+        for(const auto& node : doc.nodes())names.insert(node.name.toCaseFolded());
+        for(int i=1; ;++i) {
+            const auto name=i==1?base:base+QStringLiteral(" %1").arg(i);
+            if(!names.contains(name.toCaseFolded()))return name;
+        }
+    }
+
     namespace
     {
         constexpr int kBoolModeAutoInfer = -1;
@@ -399,10 +410,8 @@ namespace MxUi
             if (!facePick->hits().empty())
                 targetPick->setHits(facePick->hits(), &doc, false);
 
-            auto* nameEdit = new QLineEdit(QStringLiteral("拉伸实体"), secBool);
             secBool->addRow(QStringLiteral("布尔模式:"), boolCombo);
             secBool->addRow(QStringLiteral("目标部件:"), targetPick);
-            secBool->addRow(QStringLiteral("特征名称:"), nameEdit);
             panel->addSection(secBool);
 
             auto buildCurrentSpec = [=](MxGeo::ExtrudeFeatureSpec& outSpec, QVector3D& outArrowOrigin) -> bool {
@@ -416,7 +425,7 @@ namespace MxUi
                 outSpec.draftAngleDeg  = draftEdit->value();
                 outSpec.thinWallMm     = wallEdit->value();
                 outSpec.targetNodeId   = targetPick->primaryNodeId();
-                outSpec.featureName    = nameEdit->text().trimmed().isEmpty() ? QStringLiteral("拉伸特征") : nameEdit->text().trimmed();
+                outSpec.featureName    = nextFeatureLabel(mainWin, QStringLiteral("拉伸实体"));
 
                 if (srcCombo->currentData().toInt() == 1)
                 {
@@ -1107,10 +1116,8 @@ namespace MxUi
             auto* boolCombo  = makeBoolModeCombo(MxGeo::FeatureBoolMode::CreateNew, secBool);
             auto* targetPick = new MxTopoPickRowWidget(MxRender::PickFilterMode::PartOnly, false, false, false, secBool);
             targetPick->setHits(initialFilteredSelection(mainWin, MxRender::PickFilterMode::PartOnly), &doc, false);
-            auto* nameEdit   = new QLineEdit(defaultName, secBool);
             secBool->addRow(QStringLiteral("布尔模式:"), boolCombo);
             secBool->addRow(QStringLiteral("目标部件:"), targetPick);
-            secBool->addRow(QStringLiteral("部件名称:"), nameEdit);
             panel->addSection(secBool);
 
             auto refreshPreview = std::make_shared<std::function<void()>>();
@@ -1174,7 +1181,7 @@ namespace MxUi
 
                 QString err;
                 uint32_t affected = 0;
-                const QString fName = nameEdit->text().trimmed().isEmpty() ? defaultName : nameEdit->text().trimmed();
+                const QString fName = nextFeatureLabel(mainWin, defaultName);
                 const uint32_t newProto = mainWin->assemblyDocument().applyPositionedPrimitiveFeature(
                     ps, originPick->coordinate(), axisPick->direction(), bm, tNode,
                     fName, QColor(126, 174, 218), err, &affected);
@@ -2586,18 +2593,16 @@ namespace MxUi
             auto* typeCombo = new QComboBox(sec);
             typeCombo->addItem(QStringLiteral("刚性蜘蛛网连接 RBE2"), 0);
             typeCombo->addItem(QStringLiteral("柔性分布耦合连接 RBE3"), 1);
-            auto* nameEdit = new QLineEdit(QStringLiteral("轴承孔耦合连接"), sec);
 
             sec->addRow(QStringLiteral("耦合孔/端面:"), facePick);
             sec->addRow(QStringLiteral("连接单元类型:"), typeCombo);
-            sec->addRow(QStringLiteral("连接名称:"),     nameEdit);
             panel->addSection(sec);
             facePick->activatePick();
 
             panel->setCommitCallbacks([=](bool) -> bool {
                 mainWin->sceneSelection().selectedHits = facePick->hits();
                 return mainWin->addRbeSpiderOnSelectedFace(
-                    typeCombo->currentData().toInt() == 1, nameEdit->text().trimmed());
+                    typeCombo->currentData().toInt() == 1);
             });
         }
 

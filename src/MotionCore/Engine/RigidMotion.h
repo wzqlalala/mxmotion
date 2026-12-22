@@ -3,6 +3,7 @@
 #include "MotionBaseCompat.h"
 #include <QString>
 #include <QStringList>
+#include <QJsonArray>
 
 #include <array>
 #include <functional>
@@ -198,7 +199,26 @@ MX_EXT_MOTION_EXPORT bool flexNodeScalars(const RigidFlexResult& result, std::si
 bool flexNodeScalarsAt(const RigidFlexResult& result, std::size_t left, std::size_t right,
                        double fraction, FlexContourKind kind, std::vector<double>& values, QString& error);
 
-enum class ResultTermination { EndTime, GeometryBoundary, FlexDivergence, StaticEquilibrium, NumericalTermination };
+// 枚举值持久化在结果归档中。新增状态只能追加。
+enum class ResultTermination {
+    EndTime, GeometryBoundary, FlexDivergence, StaticEquilibrium, NumericalTermination,
+    UserStopped, SequenceTimeout, SequenceIncomplete, Unspecified, ConstraintConflict
+};
+inline QString terminationText(ResultTermination value) {
+    switch(value) {
+    case ResultTermination::EndTime: return QStringLiteral("到达终时");
+    case ResultTermination::StaticEquilibrium: return QStringLiteral("达到静平衡");
+    case ResultTermination::GeometryBoundary: return QStringLiteral("超出几何边界");
+    case ResultTermination::FlexDivergence: return QStringLiteral("柔性体状态异常");
+    case ResultTermination::NumericalTermination: return QStringLiteral("数值求解中止");
+    case ResultTermination::UserStopped: return QStringLiteral("用户停止");
+    case ResultTermination::SequenceTimeout: return QStringLiteral("等待条件超时");
+    case ResultTermination::SequenceIncomplete: return QStringLiteral("到达终时，动作未完成");
+    case ResultTermination::Unspecified: return QStringLiteral("旧归档未记录原因");
+    case ResultTermination::ConstraintConflict: return QStringLiteral("驱动与约束不相容");
+    }
+    return QStringLiteral("未识别的终止状态");
+}
 
 struct RigidResult {
     int scenarioId = 0;
@@ -207,6 +227,12 @@ struct RigidResult {
     std::vector<RigidFlexResult> flexBodies;
     ResultTermination termination = ResultTermination::EndTime;
     QStringList diagnostics;
+    QString runId;
+    double attemptedTime = -1.;
+    QJsonArray events;
+    bool complete() const {
+        return termination==ResultTermination::EndTime || termination==ResultTermination::StaticEquilibrium;
+    }
 };
 
 class NativeMotionSystem;
@@ -218,10 +244,22 @@ struct NativeCosimRuntimeHooks {
     std::function<void(RigidResult&)> appendResultChannels;
 };
 
+struct MeasurementFrame {
+    size_t count=0;
+    double time=0.;
+    std::vector<ResultChannel> readings; // One sample per channel. Includes the two world ruler coordinates.
+    std::vector<BodyState> poses;
+};
+
 struct SolverCallbacks {
     std::function<bool()> stopRequested;
     std::function<void(double)> progress; // fraction [0,1], called from the worker thread.
     std::shared_ptr<NativeCosimRuntimeHooks> cosimHooks;
+    // 工作线程在提交完整帧后调用。参数是只读的累积测量通道，离开回调后不得保留引用。
+    std::function<void(double,const std::vector<ResultChannel>&)> measurements;
+    // Optional lightweight copy of accepted rigid poses and the corresponding ruler coordinates.
+    std::function<bool()> requestMeasurementFrame;
+    std::function<void(MeasurementFrame&&)> measurementFrame;
 };
 
 enum class SolveStatus { Completed, Stopped, Failed };

@@ -34,6 +34,7 @@ namespace MxRender
         int bodyId = -1;
         std::vector<MxGeo::RenderSolidVertex> solidTris;
         std::vector<MxGeo::RenderEdgeVertex>  wireLines;
+        bool hasScalarField = true;
         bool hasHotspot = false;
         QVector3D hotspotWorldPos{0.0f, 0.0f, 0.0f};
     };
@@ -131,6 +132,52 @@ namespace MxRender
         float scaleMm = 12.0f;
         QColor color{46, 152, 224};
         bool highlighted = false;
+        bool isPreloaded = false;
+        bool isSlack = false;
+        QString entityCollection;
+        int entityId = -1;
+    };
+
+    // 线缆预览。扁缆沿用求解前的截面网格，离散节点和夹持标记只在编辑时显示。
+    struct CableRouteGlyph3D
+    {
+        std::vector<QVector3D> centerlinePoints;
+        std::vector<QVector3D> feaNodePoints;
+        std::vector<QVector3D> sectionTriangles;
+        QVector3D anchorI{0.0f, 0.0f, 0.0f};
+        QVector3D anchorJ{0.0f, 0.0f, 0.0f};
+        std::vector<QVector3D> clampPoints;
+        float radiusMm = 3.0f;
+        bool bendWarning = false;
+        bool isAncf = false;
+        bool selected = false;
+        bool toleranceEnvelope = false;
+    bool isBranch = false;
+    bool freeI = false;
+    bool freeJ = false;
+        QString entityCollection;
+        int entityId = -1;
+    };
+
+    struct PulleySheaveGlyph3D
+    {
+        QVector3D center{0.0f, 0.0f, 0.0f};
+        QVector3D axis{0.0f, 0.0f, 1.0f};
+        float radiusMm = 10.0f;
+        int wrapSide = 1;
+        QVector3D reactionForceN{0.0f, 0.0f, 0.0f};
+    };
+
+    // 滑轮拉索三维可视化图元（三维带槽轮盘 + 轴销 + 绕绳包角段 + 滑轮轴承反力矢量）
+    struct PulleyCableGlyph3D
+    {
+        QVector3D anchorI{0.0f, 0.0f, 0.0f};
+        QVector3D anchorJ{0.0f, 0.0f, 0.0f};
+        std::vector<PulleySheaveGlyph3D> pulleys;
+        std::vector<QVector3D> cablePathPoints;
+        float cableRadiusMm = 2.0f;
+        bool isSlack = false;
+        bool selected = false;
         QString entityCollection;
         int entityId = -1;
     };
@@ -188,10 +235,22 @@ namespace MxRender
         }
     };
 
+    // 可视化只接收已换算的读数与世界坐标，不持有求解器或工程对象。
+    struct MeasurementLabel {
+        QString text;
+        bool anchored=false, span=false;
+        QVector3D a,b;
+        bool force=false, directionOnly=false;
+        QVector3D forceN;
+        QString reading;       // 保留完整的数值及单位，长名称可单独省略。
+        double rulerValue=0.;  // 当前显示单位的未取整读数，允许有向距离为负。
+    };
+
     // 前后处理大一统动态场景叠加态（挂载于 SceneSelectionState，零侵入前处理渲染）
     struct UnifiedPostRenderState
     {
         bool postAnimationActive = false;
+        MxGeo::BBox3D playbackBounds;
 
         // 刚体实例 O(1) 动态位姿覆盖表 (nodeId -> T_post_world)；零顶点重传！
         std::unordered_map<uint32_t, QMatrix4x4> postNodeWorldMatrices;
@@ -212,10 +271,13 @@ namespace MxRender
         std::vector<HelicalSpring3D>     springs;
         std::vector<ForceVectorGlyph3D>  forceVectors;
         std::vector<SpanOverlayGlyph3D>  spanGlyphs;
+        std::vector<CableRouteGlyph3D>   cableRoutes;
+        std::vector<PulleyCableGlyph3D>  pulleyCables;
         std::vector<TrajectoryTrail3D>   trajectories;
 
         // 间隙与干涉可视化叠层（穿透红区网格、三维红框与可选防遮挡引导标注）
         ClearanceVisualOverlay clearanceOverlay;
+        std::vector<MeasurementLabel> measurementLabels;
 
         // 左上角科学色标图例与时间步 HUD
         ContourLegendHudState legendHud;
@@ -223,6 +285,7 @@ namespace MxRender
         void clearPostResults()
         {
             postAnimationActive = false;
+            playbackBounds={};
             showMultibodySymbols = true;
             postNodeWorldMatrices.clear();
             postNodeOpacityOverrides.clear();
@@ -230,6 +293,7 @@ namespace MxRender
             deformedFlexBatches.clear();
             trajectories.clear();
             clearanceOverlay.clear();
+            measurementLabels.clear();
             legendHud.visible = false;
         }
     };
@@ -253,14 +317,16 @@ namespace MxRender
             float sectionOffset,
             bool generateWireframe,
             std::vector<MxGeo::RenderSolidVertex>& outSolidTris,
-            std::vector<MxGeo::RenderEdgeVertex>& outWireLines);
+            std::vector<MxGeo::RenderEdgeVertex>& outWireLines,
+            bool suppressInternalWireframe = false, QColor uniformSurface = QColor());
 
         // 将三维运动副、弹簧阻尼器、耦合齿轮齿条、驱动、载荷衬套、重力箭头与运动轨迹烘焙为叠加层三角面与抗锯齿线段
         static void buildMultibodySymbolPrimitives(
             const UnifiedPostRenderState& state,
             std::vector<MxGeo::RenderSolidVertex>& outSolidTris,
             std::vector<MxGeo::RenderEdgeVertex>& outEdgeLines,
-            const QVector3D& cameraEyeWorld = QVector3D(250.0f, -250.0f, 220.0f));
+            const QVector3D& cameraEyeWorld = QVector3D(250.0f, -250.0f, 220.0f),
+            std::vector<MxGeo::RenderSolidVertex>* cableSurfaces = nullptr);
 
         // 渲染高清抗锯齿科学色标图例卡片 QImage (RGBA8888)，直传 D3D11 HUD 纹理层
         static QImage renderLegendHudImage(const ContourLegendHudState& hud,

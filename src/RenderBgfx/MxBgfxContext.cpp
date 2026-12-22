@@ -1,6 +1,7 @@
 #include "MeshKernel/MxMeshEngine.h"
 #include "RenderBgfx/MxBgfxContext.h"
 #include "RenderBgfx/MxBgfxViewport.h"
+#include "MxRulerLayout.h"
 #include "RenderBgfx/MxTransformGizmo.h"
 #include "Sketch/MxSketchDocument.h"
 
@@ -50,8 +51,9 @@ namespace MxRender
 
         void computeCoordTriadMetrics(int vpW, int vpH, int& outX, int& outY, int& outSize)
         {
-            outSize = std::clamp(static_cast<int>(std::lround(std::min(vpW, vpH) * 0.135)), 84, 240);
-            const int margin = std::clamp(static_cast<int>(std::lround(std::min(vpW, vpH) * 0.016)), 10, 32);
+            // 与桌面标准视口相同的轴标占位。绘制与命中共用尺寸，分屏时才收缩。
+            outSize = std::clamp(std::min(vpW, vpH) / 2, 84, 126);
+            const int margin = 3;
             outX = margin;
             outY = vpH - outSize - margin;
         }
@@ -64,9 +66,10 @@ namespace MxRender
             triadBox.expand(QVector3D(-1.65f, -1.65f, -1.65f));
             triadBox.expand(QVector3D( 1.65f,  1.65f,  1.65f));
             triadCam.updateSceneBounds(triadBox);
-            triadCam.setTarget(QVector3D(0.18f, 0.18f, 0.18f));
+            triadCam.setTarget(QVector3D());
             triadCam.setOrientation(mainCam.orientation());
             triadCam.setDistance(5.0f);
+            triadCam.setOrthoHalfHeight(1.57f);
             return triadCam;
         }
 
@@ -414,6 +417,13 @@ namespace MxRender
         return true;
     }
 
+    void MxBgfxContext::clearPreviewSurface()
+    {
+        if(bgfx::isValid(m_previewVb)){bgfx::destroy(m_previewVb);m_previewVb=BGFX_INVALID_HANDLE;}
+        if(bgfx::isValid(m_previewIb)){bgfx::destroy(m_previewIb);m_previewIb=BGFX_INVALID_HANDLE;}
+        m_surfaceSource.reset();
+    }
+
     void MxBgfxContext::shutdown()
     {
         if (!m_initialized)
@@ -427,6 +437,7 @@ namespace MxRender
         }
         m_viewports.clear();
 
+        clearPreviewSurface();
         clearProtoGpuCache();
         destroyPickTargets();
 
@@ -709,6 +720,8 @@ namespace MxRender
         const auto& pv = selection.sketchPreview;
         const auto& fp = selection.featurePreview;
         const bool has3DPill = fp.active && fp.showDirectionArrow && !fp.handleLabel.isEmpty() && fp.arrowDirection.lengthSquared() > 1.0e-6f;
+        const bool hasMeasurements=selection.postState && selection.postState->postAnimationActive
+            && !selection.postState->measurementLabels.empty() && !sk;
         const bool hasClearanceCallout = selection.postState
             && selection.postState->clearanceOverlay.active
             && selection.postState->clearanceOverlay.showCalloutHud
@@ -717,7 +730,7 @@ namespace MxRender
             ? selection.boxSelectRectPhysical.normalized().intersected(QRect(0, 0, vpWidth, vpHeight))
             : QRect();
         const bool hasBoxRect = boxRect.width() >= 2 && boxRect.height() >= 2;
-        if (!m_initialized || (!sk && !has3DPill && !hasBoxRect && !hasClearanceCallout) || vpWidth < 64 || vpHeight < 64)
+        if (!m_initialized || (!sk && !has3DPill && !hasBoxRect && !hasClearanceCallout && !hasMeasurements) || vpWidth < 64 || vpHeight < 64)
             return false;
 
         struct PillEntry
@@ -999,6 +1012,88 @@ namespace MxRender
             }
         }
 
+        // 结果读数走同一套纹理标注管线，离屏截图和双视口按各自相机重新投影。
+        struct Leader { QPoint a,b,join; bool span,force,clipped; QPointF offset; };
+        std::vector<Leader> leaders;
+        QVector<MxRulerLayout::Graduation> rulerMarks;
+        QFont measurementFont(uiFam);
+        if(hasMeasurements) {
+            measurementFont.setPixelSize(std::max(1,qRound(MxFunctions::UiMetrics::bodyFontSize()*uiScale)));
+            const QFontMetrics metrics(measurementFont);
+            const int gap=std::max(3,int(4*uiScale)),h=metrics.height()+2*gap;
+            const int edge=std::max(8,int(10*uiScale));
+            const int rail=std::min(int(vpWidth*.24),int(210*uiScale));
+            const QRect safe(edge,edge,vpWidth-2*edge,vpHeight-2*edge);
+            int nextY=edge;
+            for(const auto& m:selection.postState->measurementLabels) {
+                if(m.text.isEmpty()) continue;
+                QPointF a,b;
+                auto project=[&](const QVector3D& world,QPointF& pt) {
+                    return renderCam.worldToScreen(world,vpWidth,vpHeight,pt,nullptr,m_homogeneousDepth)
+                        && std::isfinite(pt.x()) && std::isfinite(pt.y())
+                        && std::abs(pt.x())<1.e6 && std::abs(pt.y())<1.e6;
+                };
+                const bool visibleA=m.anchored && project(m.a,a) && safe.contains(a.toPoint());
+                const bool visibleB=m.anchored && m.span && project(m.b,b) && safe.contains(b.toPoint());
+                const bool anchor=visibleA || visibleB;
+                const bool span=visibleA && visibleB && QLineF(a,b).length()>2.*uiScale;
+                // 端点出界时只标在仍可见的一端，不能用截短的尺寸线暗示距离变小。
+                if(!visibleA && visibleB)a=b;
+                bool arrow=anchor && m.force && project(m.b,b),clipped=false;
+                if(arrow) {
+                    const auto delta=b-a;
+                    const auto len=QLineF(a,b).length();
+                    if(len<.0001)arrow=false;
+                    else if(m.directionOnly)b=a+delta*(64.*uiScale/len);
+                    if(arrow && !safe.contains(b.toPoint())) {
+                        // 越界只裁切，不伪造比例。箭头尖端在视口外时只画杆。
+                        clipped=true;
+                        const auto v=b-a;
+                        double t=1.;
+                        if(v.x()!=0.)t=std::min(t,((v.x()>0?safe.right():safe.left())-a.x())/v.x());
+                        if(v.y()!=0.)t=std::min(t,((v.y()>0?safe.bottom():safe.top())-a.y())/v.y());
+                        b=a+v*std::max(0.,t);
+                    }
+                }
+                if(!span && !arrow) b=a;
+                QPoint pin=((a+b)*.5).toPoint();
+                const auto name=m.text.left(m.text.size()-m.reading.size()).trimmed();
+                const auto text=MxRulerLayout::caption(metrics,name,m.reading,std::min(safe.width()-4*gap,int(410*uiScale)));
+                if(text.isEmpty())continue;
+                const int w=std::min(safe.width(),metrics.horizontalAdvance(text)+4*gap);
+                if(w<=0 || h>safe.height()) continue;
+                int x=anchor ? pin.x()+edge*3 : std::max(edge,vpWidth-edge-w-rail);
+                if(anchor && x+w>safe.right()) x=pin.x()-edge*3-w;
+                x=std::clamp(x,edge,std::max(edge,safe.right()-w));
+                int y=std::clamp(anchor?pin.y()-h-edge:nextY,edge,std::max(edge,safe.bottom()-h));
+                QRect rect(x,y,w,h);
+                auto fits=[&](const QRect& r) {
+                    if(!safe.contains(r) || (clrCallout.active && clrCallout.cardRect.intersects(r))) return false;
+                    for(const auto& e:items) if(e.rect.adjusted(-gap,-gap,gap,gap).intersects(r)) return false;
+                    return true;
+                };
+                QPointF offset;
+                if(span) {
+                    const auto placed=MxRulerLayout::place(a,b,rect.size(),safe,uiScale,
+                        [&](const QRectF& candidate){return fits(candidate.toRect());});
+                    if(!placed.box.isEmpty()) {
+                        rect=placed.box.toRect();
+                        offset=placed.offset;
+                    }
+                }
+                for(int k=1;k<=2*(safe.height()/h+1) && !fits(rect);++k)
+                    rect.moveTop(y+(k%2?1:-1)*((k+1)/2)*(h+gap));
+                if(!fits(rect)) continue;
+                items.push_back({rect,text,7,m.force});
+                if(span) {
+                    rulerMarks+=MxRulerLayout::graduations(a,b,offset,m.rulerValue,uiScale,metrics,
+                        [&](double t,QPointF& point){return project(m.a+(m.b-m.a)*float(t),point);});
+                }
+                if(anchor) leaders.push_back({a.toPoint(),b.toPoint(),rect.center(),span,arrow,clipped,offset});
+                else nextY=rect.bottom()+gap+1;
+            }
+        }
+
         if (items.empty() && !hasBoxRect && !clrCallout.active)
             return false;
 
@@ -1022,6 +1117,15 @@ namespace MxRender
                 static_cast<int>(std::lround(clrCallout.anchorPx.y())) - ar,
                 ar * 2, ar * 2));
         }
+        for(const auto& line:leaders) {
+            for(const auto point:{line.a,line.b}) {
+                dirtyRect=dirtyRect.united(QRect(point,QSize(1,1)));
+                const auto dim=point+line.offset.toPoint();
+                const int d=int(17*uiScale);
+                dirtyRect=dirtyRect.united(QRect(dim-QPoint(d,d),QSize(d*2+1,d*2+1)));
+            }
+        }
+        for(const auto& tick:rulerMarks)if(!tick.box.isEmpty())dirtyRect=dirtyRect.united(tick.box.toAlignedRect());
         const int pad = static_cast<int>(std::lround(8.0f * uiScale));
         dirtyRect.adjust(-pad, -pad, pad, pad);
         dirtyRect = dirtyRect.intersected(QRect(0, 0, vpWidth, vpHeight));
@@ -1068,6 +1172,20 @@ namespace MxRender
             mixPod(it.text.constData(), static_cast<std::size_t>(it.text.size()) * sizeof(QChar));
         }
 
+        for(const auto& line:leaders) {
+            const int ends[]={line.a.x(),line.a.y(),line.b.x(),line.b.y(),line.join.x(),line.join.y(),line.span?1:0,line.force?1:0,line.clipped?1:0,int(line.offset.x()*100),int(line.offset.y()*100)};
+            mixPod(ends,sizeof(ends));
+        }
+        if(hasMeasurements) {
+            const auto px=measurementFont.pixelSize();
+            mixPod(&px,sizeof(px));
+            for(const auto& tick:rulerMarks) {
+                const auto& l=tick.mark;
+                const double xy[]={l.x1(),l.y1(),l.x2(),l.y2(),tick.box.x(),tick.box.y()};
+                mixPod(xy,sizeof(xy));
+                mixPod(tick.number.constData(),size_t(tick.number.size())*sizeof(QChar));
+            }
+        }
         if (bgfx::isValid(m_canvasAnnotTex) && m_canvasAnnotHash == h64 && m_canvasAnnotRect == dirtyRect)
             return true;
 
@@ -1083,6 +1201,89 @@ namespace MxRender
             const qreal rDim   = 5.0 * uiScale;
             const qreal rBadge = 4.0 * uiScale;
 
+            p.save();
+            for(const auto& line:leaders) {
+                const QColor ink=line.force?(darkTheme?QColor(255,181,87):QColor(188,72,12))
+                                           :(darkTheme?QColor(69,206,249):QColor(1,110,160));
+                const double radius=2.3*uiScale;
+                const auto a=QPointF(line.a)+line.offset,b=QPointF(line.b)+line.offset;
+                const auto len=QLineF(a,b).length();
+                const QColor halo=darkTheme?QColor(12,28,36,200):QColor(255,255,255,220);
+                p.setPen(QPen(halo,3.4*uiScale));
+                p.drawLine((a+b)*.5,QPointF(line.join));
+                if(line.span || line.force) {
+                    p.drawLine(a,b);
+                    if(!line.offset.isNull()) {
+                        p.drawLine(QPointF(line.a),a);
+                        p.drawLine(QPointF(line.b),b);
+                    }
+                }
+                p.setBrush(ink);
+                p.setPen(QPen(ink,1.2*uiScale));
+                p.drawLine((a+b)*.5,QPointF(line.join));
+                if(line.force && len>1.*uiScale) {
+                    const auto u=(b-a)/len;
+                    const QPointF n(-u.y(),u.x());
+                    const auto size=std::min<double>(10.*uiScale,.6*len);
+                    p.drawEllipse(a,radius,radius);
+                    p.setPen(QPen(ink,2.4*uiScale,Qt::SolidLine,Qt::FlatCap));
+                    p.drawLine(a,line.clipped?b:b-u*(size*.65));
+                    if(!line.clipped) {
+                        p.setPen(Qt::NoPen);
+                        QPolygonF arrow;
+                        arrow<<b<<b-u*size+n*(.42*size)<<b-u*size-n*(.42*size);
+                        p.drawPolygon(arrow);
+                    }
+                } else if(line.span && len>2.*uiScale) {
+                    const auto u=(b-a)/len;
+                    const QPointF n(-u.y(),u.x());
+                    const bool outside=len<28.*uiScale;
+                    const double size=7.5*uiScale;
+                    for(int k=0;k<2;++k) {
+                        const QPointF foot=k?b:a;
+                        const QPointF dir=u*((k?-1.:1.)*(outside?-1.:1.));
+                        if(!line.offset.isNull()) {
+                            const auto v=line.offset/34.;
+                            const auto anchor=k?line.b:line.a;
+                            p.setPen(QPen(ink,.9*uiScale));
+                            p.drawLine(QPointF(anchor)+v*3,foot+v*5);
+                            p.drawEllipse(QPointF(anchor),radius,radius);
+                        }
+                        p.setPen(Qt::NoPen);
+                        QPolygonF arrow;
+                        arrow<<foot<<foot+dir*size+n*(.32*size)<<foot+dir*size-n*(.32*size);
+                        p.drawPolygon(arrow);
+                    }
+                    p.setPen(QPen(halo,3.3*uiScale));
+                    if(outside) {
+                        p.drawLine(a-u*(size*1.7),a-u*size);
+                        p.drawLine(b+u*size,b+u*(size*1.7));
+                    }
+                    p.setPen(QPen(ink,1.5*uiScale));
+                    p.drawLine(outside?a-u*(size*1.7):a, outside?b+u*(size*1.7):b);
+                } else {
+                    p.drawEllipse(QPointF(line.a),radius,radius);
+                }
+            }
+            if(!rulerMarks.isEmpty()) {
+                const auto ink=darkTheme?QColor(69,206,249):QColor(1,110,160);
+                const auto halo=darkTheme?QColor(12,28,36,220):QColor(255,255,255,226);
+                p.setFont(measurementFont);
+                QVector<QRectF> numbers;
+                for(const auto& tick:rulerMarks) {
+                    p.setPen(QPen(halo,3.*uiScale));
+                    p.drawLine(tick.mark);
+                    p.setPen(QPen(ink,1.2*uiScale));
+                    p.drawLine(tick.mark);
+                    if(tick.number.isEmpty() || !dirtyRect.contains(tick.box.toAlignedRect()))continue;
+                    if(std::any_of(items.begin(),items.end(),[&](const auto& entry){return tick.box.intersects(entry.rect);}) ||
+                       std::any_of(numbers.begin(),numbers.end(),[&](const auto& box){return tick.box.intersects(box);}))continue;
+                    numbers.append(tick.box);
+                    p.fillRect(tick.box,halo);
+                    p.drawText(tick.box,Qt::AlignCenter,tick.number);
+                }
+            }
+            p.restore();
             for (const auto& it : items)
             {
                 const QRectF rf(it.rect);
@@ -1092,6 +1293,14 @@ namespace MxRender
 
                 switch (it.style)
                 {
+                case 7: // 运动测量读数，使用参数面板正文字体。
+                    bg=darkTheme?QColor(15,23,42,242):QColor(255,255,255,246);
+                    border=it.highlighted?(darkTheme?QColor(255,181,87):QColor(188,72,12)):
+                                           (darkTheme?QColor(69,206,249):QColor(1,110,160));
+                    fg=darkTheme?QColor(240,249,255):(it.highlighted?QColor(151,61,13):QColor(12,74,110));
+                    penW=uiScale;
+                    p.setFont(measurementFont);
+                    break;
                 case 0: // 用户锁定硬驱动尺寸（工业高对比钴蓝胶丸）
                     bg     = darkTheme ? QColor(15, 23, 42, 242)   : QColor(255, 255, 255, 246);
                     border = darkTheme ? QColor(56, 189, 248, 245) : QColor(2, 132, 199, 240);
@@ -1413,6 +1622,8 @@ namespace MxRender
         // 彻底消除模型缩小时远距深度精度坍塌及背面/内腔边线穿透显示！
         const MxGeo::BBox3D modelOnlyBounds = doc.computeSceneWorldBounds(settings.explosionFactor);
         MxGeo::BBox3D clipBounds = modelOnlyBounds;
+        for (const auto& s : selection.modelSymbols)
+            if (!selection.symbolPreviewed(s)) clipBounds.expandBox(s.bounds, s.pose);
         if (selection.postState && (selection.postState->postAnimationActive || !selection.postState->deformedFlexBatches.empty()))
         {
             if (modelOnlyBounds.isValid())
@@ -1486,6 +1697,11 @@ namespace MxRender
         {
             clipBounds.expand(selection.activeMeasurement.worldPointA);
             clipBounds.expand(selection.activeMeasurement.worldPointB);
+        }
+        if(m_surfaceSource.expired() && bgfx::isValid(m_previewVb))clearPreviewSurface();
+        if(selection.featurePreview.active && selection.featurePreview.indexedSurface) {
+            clipBounds.expand(selection.featurePreview.indexedSurface->minimum);
+            clipBounds.expand(selection.featurePreview.indexedSurface->maximum);
         }
         if (selection.featurePreview.active && !selection.featurePreview.solidTris.empty())
         {
@@ -1622,9 +1838,9 @@ namespace MxRender
         const bgfx::ViewId vHudLegend   = static_cast<bgfx::ViewId>(baseViewId + 7);
         const bgfx::ViewId vCanvasAnnot = static_cast<bgfx::ViewId>(baseViewId + 8);
 
-        // 1. 按当前 UiPalette 主题设定视口渐变天空色（1:1 还原 MxSim 清爽工程冰蓝渐变背景）
-        float skyTop[4]    = {0.812f, 0.878f, 0.945f, 1.0f}; // #CFE0F1
-        float skyBottom[4] = {0.933f, 0.957f, 0.982f, 1.0f}; // #EEF4FA
+        // 浅色视口与 MxMotion 的默认背景一致。深色和护眼主题仍使用各自的调色板。
+        float skyTop[4]    = {229.f/255.f, 236.f/255.f, 240.f/255.f, 1.0f};
+        float skyBottom[4] = {229.f/255.f, 236.f/255.f, 240.f/255.f, 1.0f};
         uint32_t edgeLineRgb[3] = {22, 32, 46};
         float edgeAlpha = 0.90f;
         const auto curTheme = MxFunctions::UiPalette::theme();
@@ -1665,6 +1881,7 @@ namespace MxRender
         std::unordered_set<uint64_t> activeFemSigs;
         std::vector<MxGeo::RenderSolidVertex> femSolidTris;
         std::vector<MxGeo::RenderSolidVertex> mbSymbolSolidTris;
+        std::vector<MxGeo::RenderSolidVertex> cableSolidTris;
         std::vector<MxGeo::RenderEdgeVertex>  mbSymbolWireLines;
         std::vector<MxGeo::RenderEdgeVertex>  femWireLines;
         std::vector<MxGeo::RenderEdgeVertex>  rbeRibbonLines;
@@ -1959,7 +2176,7 @@ namespace MxRender
             if (!sketchEditingNow)
             {
                 MxPostOverlayBuilder::buildMultibodySymbolPrimitives(
-                    *selection.postState, mbSymbolSolidTris, mbSymbolWireLines, eyePos);
+                    *selection.postState, mbSymbolSolidTris, mbSymbolWireLines, eyePos, &cableSolidTris);
             }
         }
 
@@ -2159,37 +2376,41 @@ namespace MxRender
                              | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA);
                 bgfx::submit(vOpaque, m_progSolidInstanced);
             }
-            if (!femSolidTris.empty())
+            const auto drawSurfaces = [&](const std::vector<MxGeo::RenderSolidVertex>& vertices,
+                                          float mode, float clip)
             {
+                if (vertices.empty()) return;
                 QMatrix4x4 ident;
                 const float white[4]    = {1.0f, 1.0f, 1.0f, 1.0f};
-                const float camFlags[4] = {shaderEyePos.x(), shaderEyePos.y(), shaderEyePos.z(), femShaderMode};
-                // buildViewportMeshPrimitives 已精确完成整单元锯齿剖切，此处禁用逐像素裁剪以完整保留剖断面立体四面体棱锥！
-                const float noSec[4]    = {0.0f, 0.42f, 0.0f, 0.12f};
+                const float camFlags[4] = {shaderEyePos.x(), shaderEyePos.y(), shaderEyePos.z(), mode};
+                const float secStyle[4] = {clip, 0.42f, 0.0f, 0.12f};
                 const float femHl[4]    = {0.0f, 0.0f, 0.0f, femPxScale};
 
                 constexpr uint32_t kTriChunkVerts = 54000; // 3 的整数倍
-                for (uint32_t offset = 0; offset < static_cast<uint32_t>(femSolidTris.size()); offset += kTriChunkVerts)
+                for (uint32_t offset = 0; offset < static_cast<uint32_t>(vertices.size()); offset += kTriChunkVerts)
                 {
-                    const uint32_t cnt = std::min(kTriChunkVerts, static_cast<uint32_t>(femSolidTris.size()) - offset);
+                    const uint32_t cnt = std::min(kTriChunkVerts, static_cast<uint32_t>(vertices.size()) - offset);
                     if (bgfx::getAvailTransientVertexBuffer(cnt, m_solidLayout) < cnt)
                         break;
                     bgfx::TransientVertexBuffer tvb{};
                     bgfx::allocTransientVertexBuffer(&tvb, cnt, m_solidLayout);
-                    std::memcpy(tvb.data, femSolidTris.data() + offset, cnt * sizeof(MxGeo::RenderSolidVertex));
+                    std::memcpy(tvb.data, vertices.data() + offset, cnt * sizeof(MxGeo::RenderSolidVertex));
 
                     bgfx::setTransform(ident.constData());
                     bgfx::setVertexBuffer(0, &tvb, 0, cnt);
                     bgfx::setUniform(m_uBaseColor, white);
                     bgfx::setUniform(m_uCameraAndFlags, camFlags);
                     bgfx::setUniform(m_uSectionPlane, sectionPlaneVec);
-                    bgfx::setUniform(m_uSectionStyle, noSec);
+                    bgfx::setUniform(m_uSectionStyle, secStyle);
                     bgfx::setUniform(m_uHighlightColor, femHl);
                     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z
                                  | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA);
                     bgfx::submit(vOpaque, m_progSolid);
                 }
-            }
+            };
+            // 网格已按单元处理剖面。线缆使用实体受光和当前剖切面。
+            drawSurfaces(femSolidTris, femShaderMode, 0.0f);
+            drawSurfaces(cableSolidTris, settings.displayMode == DisplayMode::HiddenLineDash ? 1.0f : 0.0f, sectionOn);
             // 0.6 精确子曲面/整件悬停与多选高亮覆盖：
             //     对已显示有限元网格的部件，直接复用其 FemProtoGpuCache 同源顶点缓冲与网格边着色模式（零弦差深度冲突、完整保留单元棱线！）
             auto drawFaceHighlight = [&](const MxGeo::SmartPickHit& hit, const float hlCol[4], float mixRatio) {
@@ -2338,6 +2559,56 @@ namespace MxRender
                 const float hoverCyan[4] = {0.14f, 0.78f, 0.98f, 1.0f};
                 drawFaceHighlight(selection.hoveredHit, hoverCyan, 0.52f);
             }
+        }
+
+        // 持久网格与实体共享深度，仅选中轮廓进入上层符号通道。
+        std::vector<MxGeo::RenderEdgeVertex> selectedOutlines;
+        for (const auto& s : selection.modelSymbols) {
+            if (selection.symbolPreviewed(s)) continue;
+            const bool selected = selection.symbolSelected(s);
+            auto appendEdges = [&](const auto& lines, bool highlight) {
+                auto& dst = highlight ? selectedOutlines : femWireLines;
+                for (auto v : lines) {
+                    const auto pt = s.pose.map(QVector3D(v.px,v.py,v.pz));
+                    v.px=pt.x();v.py=pt.y();v.pz=pt.z();
+                    if (highlight) v.abgr=0xffca6e13u;
+                    dst.push_back(v);
+                }
+            };
+            if (selected && selection.showSelectedSurfaceGrid) appendEdges(s.grid,false);
+            appendEdges(s.outline,selected);
+            const uint32_t nv=uint32_t(s.vertices.size()),ni=uint32_t(s.indices.size());
+            if (!ni || bgfx::getAvailTransientVertexBuffer(nv,m_solidLayout)<nv ||
+                bgfx::getAvailTransientIndexBuffer(ni)<ni) continue;
+            bgfx::TransientVertexBuffer vb{};
+            bgfx::TransientIndexBuffer ib{};
+            bgfx::allocTransientVertexBuffer(&vb,nv,m_solidLayout);
+            bgfx::allocTransientIndexBuffer(&ib,ni);
+            std::memcpy(vb.data,s.vertices.data(),nv*sizeof(MxGeo::RenderSolidVertex));
+            std::memcpy(ib.data,s.indices.data(),ni*sizeof(uint16_t));
+            const float base[4]={113.f/255,146.f/255,151.f/255,1.f};
+            const float active[4]={96.f/255,165.f/255,199.f/255,1.f};
+            const float camera[4]={shaderEyePos.x(),shaderEyePos.y(),shaderEyePos.z(),0.f};
+            const float section[4]={sectionOn,.42f,0.f,.35f};
+            const float none[4]={};
+            // CAD 顶面与采样道面可完全共面。仅在面片提交时朝视点微移，
+            // 深度偏置小于边线的偏置，既保留轮廓也不改变模型坐标与拾取。
+            const float pull = std::min(.75f * safeClipBias / std::max(ndcPerWorldUnit * homScale,1.e-12f),
+                                        modelRadius * .00025f);
+            QMatrix4x4 surfaceTransform;
+            surfaceTransform.translate(-renderCam.forwardDir() * pull);
+            surfaceTransform *= s.pose;
+            bgfx::setTransform(surfaceTransform.constData());
+            bgfx::setVertexBuffer(0,&vb);
+            bgfx::setIndexBuffer(&ib);
+            bgfx::setUniform(m_uBaseColor,selected?active:base);
+            bgfx::setUniform(m_uCameraAndFlags,camera);
+            bgfx::setUniform(m_uSectionPlane,sectionPlaneVec);
+            bgfx::setUniform(m_uSectionStyle,section);
+            bgfx::setUniform(m_uHighlightColor,none);
+            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z
+                         | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA);
+            bgfx::submit(vOpaque,m_progSolid);
         }
 
         // ================= View 1: Z-Biased B-Rep 拓扑边线 + HLR 消隐虚线 + 智能推理轴心叠加 =================
@@ -3088,7 +3359,7 @@ namespace MxRender
         // ================= View 4: 2D/3D 草图封闭域着色与尺寸约束标注 + 空间测距标尺 + 3D Transform Gizmo =================
         {
             std::vector<MxGeo::RenderSolidVertex> gizmoTris;
-            std::vector<MxGeo::RenderEdgeVertex>  gizmoLines;
+            std::vector<MxGeo::RenderEdgeVertex> gizmoLines=std::move(selectedOutlines);
             std::vector<MxGeo::RenderSolidVertex> sketchShadedTris;
 
             const float ssaaScaleForSk = (baseViewId >= 200) ? 2.0f : 1.0f;
@@ -3625,7 +3896,7 @@ namespace MxRender
                 || !selection.transientPointMarkers.empty()
                 || selection.hasActivePickerPoint
                 || showOrbitPivotGlyph
-                || (selection.featurePreview.active && !selection.featurePreview.solidTris.empty()))
+                || selection.featurePreview.hasSurface())
             {
                 bgfx::setViewFrameBuffer(vGizmo, targets.targetFb);
                 bgfx::setViewRect(vGizmo, 0, 0, vpW, vpH);
@@ -3736,7 +4007,7 @@ namespace MxRender
                 }
 
                 // 提交 NX 风格实时半透明特征预览实体（0=新建/合并翡翠青，1=减去切除珊瑚红，2=相交琥珀金）
-                if (selection.featurePreview.active && !selection.featurePreview.solidTris.empty())
+                if (selection.featurePreview.hasSurface())
                 {
                     const auto& pTris = selection.featurePreview.solidTris;
                     const int st = selection.featurePreview.booleanPreviewStyle;
@@ -3753,7 +4024,37 @@ namespace MxRender
                         previewHl[0]   = 0.96f; previewHl[1]   = 0.62f; previewHl[2]   = 0.08f;
                     }
                     const float camFlags[4] = {eyePos.x(), eyePos.y(), eyePos.z(), 0.0f};
+                    if(st==3 || st==4) {
+                        previewBase[0]=0.09f;previewBase[1]=0.58f;previewBase[2]=0.80f;previewBase[3]=0.34f;
+                        previewHl[0]=0.05f;previewHl[1]=0.46f;previewHl[2]=0.80f;
+                    }
                     const float pvSec[4]    = {0.0f, 0.40f, 0.55f, 0.25f};
+                    if(const auto surface=selection.featurePreview.indexedSurface) {
+                        if(m_surfaceSource.lock()!=surface) {
+                            clearPreviewSurface();
+                            m_previewVb=bgfx::createVertexBuffer(bgfx::copy(surface->vertices.data(),
+                                uint32_t(surface->vertices.size()*sizeof(MxGeo::RenderSolidVertex))),m_solidLayout);
+                            m_previewIb=bgfx::createIndexBuffer(bgfx::copy(surface->indices.data(),
+                                uint32_t(surface->indices.size()*sizeof(uint32_t))),BGFX_BUFFER_INDEX32);
+                            m_surfaceSource=surface;
+                        }
+                        if(bgfx::isValid(m_previewVb) && bgfx::isValid(m_previewIb)) {
+                            previewBase[0]=.10f;previewBase[1]=.47f;previewBase[2]=.78f;
+                            previewBase[3]=st==5?1.f:.28f;
+                            previewHl[0]=.10f;previewHl[1]=.47f;previewHl[2]=.78f;
+                            bgfx::setTransform(ident.constData());
+                            bgfx::setVertexBuffer(0,m_previewVb);
+                            bgfx::setIndexBuffer(m_previewIb);
+                            bgfx::setUniform(m_uBaseColor,previewBase);
+                            bgfx::setUniform(m_uCameraAndFlags,camFlags);
+                            bgfx::setUniform(m_uSectionPlane,sectionPlaneVec);
+                            bgfx::setUniform(m_uSectionStyle,pvSec);
+                            bgfx::setUniform(m_uHighlightColor,previewHl);
+                            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA
+                                | BGFX_STATE_DEPTH_TEST_LEQUAL | (st==5?BGFX_STATE_WRITE_Z:BGFX_STATE_BLEND_ALPHA));
+                            bgfx::submit(vGizmo,m_progSolid);
+                        }
+                    }
                     constexpr uint32_t kPvChunk = 54000;
                     for (uint32_t off = 0; off < static_cast<uint32_t>(pTris.size()); off += kPvChunk)
                     {
@@ -3958,11 +4259,16 @@ namespace MxRender
             bgfx::submit(vViewCube, m_progHudLogo);
         }
 
-        // ================= View 6: 左下角 MxSim 原版可点击交互式三维 X/Y/Z 坐标轴与等轴测青色球 =================
+        // ================= View 6: 左下角交互式坐标轴与等轴测中心球 =================
         if (settings.showCoordTriad && vpW > 160 && vpH > 160)
         {
             int trXi = 0, trYi = 0, triadSizeI = 96;
-            computeCoordTriadMetrics(vpW, vpH, trXi, trYi, triadSizeI);
+            // 离屏导出采用双倍采样。保持轴标和屏幕拾取共用同一逻辑尺寸。
+            const int renderScale = baseViewId >= 200 ? 2 : 1;
+            computeCoordTriadMetrics(vpW/renderScale, vpH/renderScale, trXi, trYi, triadSizeI);
+            trXi *= renderScale;
+            trYi *= renderScale;
+            triadSizeI *= renderScale;
             const int16_t trX = static_cast<int16_t>(trXi);
             const int16_t trY = static_cast<int16_t>(trYi);
             const uint16_t trS = static_cast<uint16_t>(triadSizeI);
@@ -3978,39 +4284,24 @@ namespace MxRender
             bgfx::setViewTransform(vTriad, trView.constData(), trProj.constData());
 
             const TriadHitZone hov = settings.hoveredTriadZone;
-            const uint32_t colX    = (hov == TriadHitZone::PosX) ? packAbgrColor(255, 96, 86, 255)  : packAbgrColor(220, 62, 54, 255);
-            const uint32_t colY    = (hov == TriadHitZone::PosY) ? packAbgrColor(76, 214, 106, 255) : packAbgrColor(48, 168, 78, 255);
-            const uint32_t colZ    = (hov == TriadHitZone::PosZ) ? packAbgrColor(82, 158, 255, 255) : packAbgrColor(42, 118, 222, 255);
-            const uint32_t colNegX = (hov == TriadHitZone::NegX) ? packAbgrColor(255, 118, 108, 255) : packAbgrColor(208, 108, 102, 235);
-            const uint32_t colNegY = (hov == TriadHitZone::NegY) ? packAbgrColor(96, 224, 126, 255) : packAbgrColor(102, 178, 120, 235);
-            const uint32_t colNegZ = (hov == TriadHitZone::NegZ) ? packAbgrColor(112, 176, 255, 255) : packAbgrColor(102, 146, 212, 235);
-            const uint32_t colIso  = (hov == TriadHitZone::Isometric) ? packAbgrColor(64, 226, 238, 255) : packAbgrColor(32, 168, 184, 255);
-            const uint32_t colHub  = packAbgrColor(186, 196, 210, 255);
-
+            const uint32_t colX = (hov == TriadHitZone::PosX) ? packAbgrColor(255, 126, 92, 255) : packAbgrColor(247, 27, 26, 255);
+            const uint32_t colY = (hov == TriadHitZone::PosY) ? packAbgrColor(82, 225, 99, 255) : packAbgrColor(0, 182, 19, 255);
+            const uint32_t colZ = (hov == TriadHitZone::PosZ) ? packAbgrColor(65, 125, 255, 255) : packAbgrColor(24, 33, 218, 255);
+            const uint32_t colIso = (hov == TriadHitZone::Isometric) ? packAbgrColor(67, 232, 235, 255) : packAbgrColor(0, 197, 196, 255);
             std::vector<MxGeo::RenderSolidVertex> triadTris;
-            triadTris.reserve(4200);
-            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(1, 0, 0), 0.86f,
-                                 (hov == TriadHitZone::PosX) ? 0.046f : 0.038f, 0.27f,
-                                 (hov == TriadHitZone::PosX) ? 0.115f : 0.098f, colX);
-            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(0, 1, 0), 0.86f,
-                                 (hov == TriadHitZone::PosY) ? 0.046f : 0.038f, 0.27f,
-                                 (hov == TriadHitZone::PosY) ? 0.115f : 0.098f, colY);
-            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(0, 0, 1), 0.86f,
-                                 (hov == TriadHitZone::PosZ) ? 0.046f : 0.038f, 0.27f,
-                                 (hov == TriadHitZone::PosZ) ? 0.115f : 0.098f, colZ);
+            triadTris.reserve(2500);
+            // 轴向投影与主相机一致。只显示三个正轴，反向通过 Ctrl 加单击访问。
+            const auto axisArrow = [&](const QVector3D& dir, TriadHitZone zone, uint32_t color) {
+                if (std::abs(QVector3D::dotProduct(dir,triadCam.forwardDir())) > 0.972f) return;
+                appendSolidConeArrow(triadTris, {}, dir, .78f, hov == zone ? .046f : .033f,
+                                     .33f, hov == zone ? .128f : .104f, color);
+            };
+            axisArrow({1,0,0},TriadHitZone::PosX,colX);
+            axisArrow({0,1,0},TriadHitZone::PosY,colY);
+            axisArrow({0,0,1},TriadHitZone::PosZ,colZ);
+            appendSolidSphere(triadTris, {}, hov == TriadHitZone::Isometric ? .195f : .166f, colIso, 16, 24);
 
-            // 原点球 + 等轴测青色交互圆球 (0.46, 0.46, 0.46) + 负向 -X/-Y/-Z 反向视角圆球
-            appendSolidSphere(triadTris, QVector3D(0.0f, 0.0f, 0.0f), 0.075f, colHub, 10, 14);
-            appendSolidSphere(triadTris, QVector3D(0.46f, 0.46f, 0.46f),
-                              (hov == TriadHitZone::Isometric) ? 0.160f : 0.136f, colIso, 14, 20);
-            appendSolidSphere(triadTris, QVector3D(-0.36f, 0.0f, 0.0f),
-                              (hov == TriadHitZone::NegX) ? 0.105f : 0.082f, colNegX, 10, 14);
-            appendSolidSphere(triadTris, QVector3D(0.0f, -0.36f, 0.0f),
-                              (hov == TriadHitZone::NegY) ? 0.105f : 0.082f, colNegY, 10, 14);
-            appendSolidSphere(triadTris, QVector3D(0.0f, 0.0f, -0.36f),
-                              (hov == TriadHitZone::NegZ) ? 0.105f : 0.082f, colNegZ, 10, 14);
-
-            // 朝向屏幕的粗体实心无衬线 X / Y / Z 字母笔画（替代原 1px 细铁丝线，1:1 对齐原版左下角粗体坐标轴标识）
+            // 字母在屏幕上保持正立。
             const QVector3D camR = triadCam.rightDir().normalized();
             const QVector3D camU = triadCam.upDir().normalized();
             const QVector3D faceN = (-triadCam.forwardDir()).normalized();
@@ -4043,23 +4334,23 @@ namespace MxRender
                 pushTri(a0, a1, b1);
             };
 
-            const float ls = 0.145f;
-            const float hw = 0.032f;
-            {
+            const float ls = 0.174f;
+            const float hw = 0.016f;
+            if (std::abs(faceN.x()) <= .972f) {
                 const QVector3D cx(1.37f, 0.0f, 0.0f);
                 appendBillboardGlyphStroke(cx - camR * (ls * 0.88f) - camU * ls,
                                            cx + camR * (ls * 0.88f) + camU * ls, hw, colX);
                 appendBillboardGlyphStroke(cx - camR * (ls * 0.88f) + camU * ls,
                                            cx + camR * (ls * 0.88f) - camU * ls, hw, colX);
             }
-            {
+            if (std::abs(faceN.y()) <= .972f) {
                 const QVector3D cy(0.0f, 1.37f, 0.0f);
                 const QVector3D midY = cy - camU * (ls * 0.08f);
                 appendBillboardGlyphStroke(cy - camR * (ls * 0.88f) + camU * ls, midY, hw, colY);
                 appendBillboardGlyphStroke(cy + camR * (ls * 0.88f) + camU * ls, midY, hw, colY);
                 appendBillboardGlyphStroke(midY, cy - camU * (ls * 1.08f), hw, colY);
             }
-            {
+            if (std::abs(faceN.z()) <= .972f) {
                 const QVector3D cz(0.0f, 0.0f, 1.37f);
                 const QVector3D tl = cz - camR * (ls * 0.86f) + camU * ls;
                 const QVector3D tr = cz + camR * (ls * 0.86f) + camU * ls;
@@ -4094,33 +4385,6 @@ namespace MxRender
                 bgfx::submit(vTriad, m_progSolid);
             }
 
-            // 负向轴细连杆
-            std::vector<MxGeo::RenderEdgeVertex> triadLines;
-            appendLineSeg(triadLines, QVector3D(0, 0, 0), QVector3D(-0.36f, 0, 0), colNegX);
-            appendLineSeg(triadLines, QVector3D(0, 0, 0), QVector3D(0, -0.36f, 0), colNegY);
-            appendLineSeg(triadLines, QVector3D(0, 0, 0), QVector3D(0, 0, -0.36f), colNegZ);
-
-            const uint32_t nTrLine = static_cast<uint32_t>(triadLines.size());
-            if (nTrLine > 0 && bgfx::getAvailTransientVertexBuffer(nTrLine, m_edgeLayout) >= nTrLine)
-            {
-                bgfx::TransientVertexBuffer tvb{};
-                bgfx::allocTransientVertexBuffer(&tvb, nTrLine, m_edgeLayout);
-                std::memcpy(tvb.data, triadLines.data(), nTrLine * sizeof(MxGeo::RenderEdgeVertex));
-                QMatrix4x4 ident;
-                const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-                const float edgeP[4] = {0.002f, 0.0f, 1.0f, 0.0f};
-                const float noSec[4] = {0.0f, 0.4f, 0.0f, 0.2f};
-                bgfx::setTransform(ident.constData());
-                bgfx::setVertexBuffer(0, &tvb, 0, nTrLine);
-                bgfx::setUniform(m_uBaseColor, white);
-                bgfx::setUniform(m_uEdgeParams, edgeP);
-                bgfx::setUniform(m_uEdgeScreenOffset, zeroEdgeOffset);
-                bgfx::setUniform(m_uSectionPlane, sectionPlaneVec);
-                bgfx::setUniform(m_uSectionStyle, noSec);
-                bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
-                             | BGFX_STATE_DEPTH_TEST_LEQUAL | BGFX_STATE_PT_LINES | BGFX_STATE_BLEND_ALPHA);
-                bgfx::submit(vTriad, m_progEdge);
-            }
         }
 
         // ================= View 7: 左上角前后处理统一科学色标图例（含后处理动应力云图与前处理有限元网格质量云图） =================
@@ -4874,14 +5138,11 @@ namespace MxRender
             float tolFactor;
         };
 
-        const std::array<Candidate, 7> cands = {{
-            {TriadHitZone::Isometric, QVector3D(0.46f, 0.46f, 0.46f), QVector3D(0.46f, 0.46f, 0.46f), 0.14f},
-            {TriadHitZone::PosX,      QVector3D(0.28f, 0.0f, 0.0f),   QVector3D(1.38f, 0.0f, 0.0f),   0.12f},
-            {TriadHitZone::PosY,      QVector3D(0.0f, 0.28f, 0.0f),   QVector3D(0.0f, 1.38f, 0.0f),   0.12f},
-            {TriadHitZone::PosZ,      QVector3D(0.0f, 0.0f, 0.28f),   QVector3D(0.0f, 0.0f, 1.38f),   0.12f},
-            {TriadHitZone::NegX,      QVector3D(-0.36f, 0.0f, 0.0f),  QVector3D(-0.36f, 0.0f, 0.0f),  0.11f},
-            {TriadHitZone::NegY,      QVector3D(0.0f, -0.36f, 0.0f),  QVector3D(0.0f, -0.36f, 0.0f),  0.11f},
-            {TriadHitZone::NegZ,      QVector3D(0.0f, 0.0f, -0.36f),  QVector3D(0.0f, 0.0f, -0.36f),  0.11f}
+        const std::array<Candidate, 4> cands = {{
+            {TriadHitZone::Isometric, {}, {}, .073f},
+            {TriadHitZone::PosX, {0.28f,0,0}, {1.38f,0,0}, .06f},
+            {TriadHitZone::PosY, {0,0.28f,0}, {0,1.38f,0}, .06f},
+            {TriadHitZone::PosZ, {0,0,0.28f}, {0,0,1.38f}, .06f}
         }};
 
         TriadHitZone bestZone = TriadHitZone::None;
@@ -4896,7 +5157,9 @@ namespace MxRender
             if (!triadCam.worldToScreen(c.anchorB, trSize, trSize, spB, &ndcB, m_homogeneousDepth))
                 continue;
 
-            const float tolPx = std::max(8.0f, static_cast<float>(trSize) * c.tolFactor);
+            if (c.zone != TriadHitZone::Isometric &&
+                std::abs(QVector3D::dotProduct(c.anchorB.normalized(),triadCam.forwardDir())) > .972f) continue;
+            const float tolPx = std::max(7.0f, static_cast<float>(trSize) * c.tolFactor);
             const float d2 = pointToSegDist2(localX, localY, spA, spB);
             if (d2 <= tolPx * tolPx)
             {

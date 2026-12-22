@@ -284,3 +284,9 @@ img {
   text-align: center;
   white-space: nowrap;
 }
+
+/* 单端引线的安装、受载与释放为同一练习，避免开头几行分散在两页。 */
+h3:has(> a#trial-lead), h4:has(> a#trial-lead) {
+  break-before: page;
+  margin-top: 0;
+}

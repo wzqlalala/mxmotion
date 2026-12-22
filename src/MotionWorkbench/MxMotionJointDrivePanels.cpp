@@ -1,4 +1,7 @@
+#include "NativeJointFriction.h"
+#include "NativePhysicalInput.h"
 #include "MotionWorkbench/MxMotionPanelHelpers.h"
+#include "MxMotionCadPicking.h"
 
 #include "mFramelessDialog.h"
 
@@ -84,7 +87,7 @@ namespace MxMotionUi
         auto* cmbActionBody = new MxMotionBodyPickerWidget(
             this, BodyPickerRole::ActionPrimary, QStringLiteral("未选择"),
             row.value(QStringLiteral("actionBodyId")).toInt(-1), false, foldAction);
-        foldAction->addRow(QStringLiteral("动作体 1:"), cmbActionBody);
+        foldAction->addRow(cmbActionBody->withRowLabel(QStringLiteral("动作体 1:")));
 
         auto* cmbOriginMode = new QComboBox(foldAction);
         cmbOriginMode->addItem(QStringLiteral("圆心/回转轴心"), 0);
@@ -133,7 +136,7 @@ namespace MxMotionUi
             this, BodyPickerRole::BaseSecondary, QStringLiteral("大地"),
             row.value(QStringLiteral("baseBodyId")).toInt(-1), false, foldBase);
         MxMotionBodyPickerWidget::pairActionAndBase(cmbActionBody, cmbBaseBody);
-        foldBase->addRow(QStringLiteral("基本体 2:"), cmbBaseBody);
+        foldBase->addRow(cmbBaseBody->withRowLabel(QStringLiteral("基本体 2:")));
 
         auto* dirUnivSpinB = new MxUi::MxDirectionPickerWidget(QStringLiteral("自旋矢量"), false, QString(), QString(), foldBase);
         dirUnivSpinB->setObjectColorBlock(MxUi::MxDirectionPickerWidget::CBGreen);
@@ -213,7 +216,7 @@ namespace MxMotionUi
         foldScrew->addRow(QStringLiteral("螺纹导程:"), leLead);
         panel->addSection(foldScrew);
 
-        // 9) 摩擦（默认展开，仅旋转/移动/柱面/万向节/球面副显示）
+        // 9) 摩擦（默认展开，旋转/移动/柱面副可用）
         auto* foldFric = new MechMainWindow::FoldSection(QStringLiteral("摩擦"), panel->bodyWidget());
         const QJsonObject fricObj = row.value(QStringLiteral("friction")).toObject();
         auto* chkFriction = new QCheckBox(QStringLiteral("启用摩擦"), foldFric);
@@ -225,6 +228,27 @@ namespace MxMotionUi
         foldFric->addRow(QStringLiteral("静摩擦系数:"), leMuStatic);
         foldFric->addRow(QStringLiteral("动摩擦系数:"), leMuDyn);
         foldFric->addRow(QStringLiteral("摩擦半径:"),   leFricRad);
+        const auto visc=MotionOcc::jointDamping(row);
+        auto* leTransition=new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndPositive,foldFric);
+        leTransition->setUnit("mm/s");
+        leTransition->setValue(fricObj.value("transitionSpeed").toDouble(1.));
+        auto* leViscTrans=makeCalcEdit(visc.translation,"N·s/mm",true,foldFric);
+        auto* leViscRot=makeCalcEdit(visc.rotation,"N·mm·s/rad",true,foldFric);
+        chkFriction->setObjectName("mxJointFrictionEnabled");
+        leMuStatic->setObjectName("mxJointStaticFriction");
+        leMuDyn->setObjectName("mxJointKineticFriction");
+        leFricRad->setObjectName("mxJointFrictionRadius");
+        leTransition->setObjectName("mxJointTransitionSpeed");
+        leViscTrans->setObjectName("mxJointTranslationDamping");
+        leViscRot->setObjectName("mxJointRotationDamping");
+        leMuStatic->setToolTip("静摩擦约束需选用投影逐次超松弛求解器和线性化隐式欧拉。其他组合使用连续滑动摩擦。");
+        leFricRad->setToolTip("用于将摩擦力换算为绕基本体局部 Z 轴的摩擦力矩。");
+        leTransition->setToolTip("干摩擦从低速过渡到滑动时的特征速度。转动按摩擦半径处的线速度计算。使用静摩擦约束时不生效。");
+        leViscTrans->setToolTip("轴向相对速度每增加 1 mm/s，黏性阻力增加的牛顿数。");
+        leViscRot->setToolTip("相对角速度每增加 1 rad/s，黏性阻力矩增加的牛顿毫米数。");
+        foldFric->addRow("过渡速度:",leTransition);
+        foldFric->addRow("平动阻尼:",leViscTrans);
+        foldFric->addRow("转动阻尼:",leViscRot);
         panel->addSection(foldFric);
 
         // 10) 限位（默认展开，仅旋转副/移动副显示；上下限缓冲区、刚度、阻尼全部独立成行）
@@ -262,15 +286,6 @@ namespace MxMotionUi
         foldLimit->addRow(QStringLiteral("上限阻尼:"),   leHighC);
         panel->addSection(foldLimit);
 
-        // 11) 黏性摩擦（appendMotionEngineExtensions("joints") 扩展分组：仅旋转/移动/柱面副）
-        auto* foldVisc = new MechMainWindow::FoldSection(QStringLiteral("黏性摩擦"), panel->bodyWidget());
-        const double initVisc = fricObj.contains(QStringLiteral("viscousDamping"))
-            ? fricObj.value(QStringLiteral("viscousDamping")).toDouble(0.0)
-            : row.value(QStringLiteral("viscousDamping")).toDouble(0.0);
-        auto* leViscDamp = makeCalcEdit(initVisc, QStringLiteral("N·mm·s/rad"), true, foldVisc);
-        foldVisc->addRow(QStringLiteral("黏性阻尼:"), leViscDamp);
-        panel->addSection(foldVisc);
-
         auto setAlarmText = attachDynamicAlarmSection(panel);
 
         auto refreshJoint3DHighlights = [=] {
@@ -298,7 +313,6 @@ namespace MxMotionUi
             const bool isTrans    = (jt == QLatin1String("Translational"));
             const bool isRev      = (jt == QLatin1String("Revolute"));
             const bool isCyl      = (jt == QLatin1String("Cylindrical"));
-            const bool isSph      = (jt == QLatin1String("Spherical"));
 
             foldAction->setRowVisible(cmbOriginMode, !isCurvCurv);
             ptOrigin->setVisible(!isCurvCurv);
@@ -319,13 +333,21 @@ namespace MxMotionUi
             foldCcBase->setVisible(isCurvCurv);
             foldScrew->setVisible(isScrew);
 
-            const bool hasFric = (isRev || isTrans || isCyl || isUniv || isSph);
+            const bool hasFric=isRev || isTrans || isCyl;
             foldFric->setVisible(hasFric);
-            foldFric->setRowVisible(leFricRad, !isTrans);
-            const bool fricOn = chkFriction->isChecked();
+            foldFric->setRowVisible(chkFriction,hasFric);
+            foldFric->setRowVisible(leMuStatic,hasFric);
+            foldFric->setRowVisible(leMuDyn,hasFric);
+            foldFric->setRowVisible(leFricRad,isRev || isCyl);
+            const bool fricOn=hasFric && chkFriction->isChecked();
             leMuStatic->setEnabled(fricOn);
             leMuDyn->setEnabled(fricOn);
             leFricRad->setEnabled(fricOn);
+            leTransition->setEnabled(fricOn);
+            foldFric->setRowVisible(leViscTrans,isTrans || isCyl);
+            foldFric->setRowVisible(leViscRot,isRev || isCyl);
+            leViscTrans->setEnabled(fricOn && (isTrans || isCyl));
+            leViscRot->setEnabled(fricOn && (isRev || isCyl));
             foldFric->refreshLayout();
 
             const bool hasLim = (isRev || isTrans);
@@ -351,10 +373,6 @@ namespace MxMotionUi
             for (auto* w : {leLowCush, leHighCush, leLowK, leHighK, leLowC, leHighC})
                 w->setEnabled(limOn);
 
-            const bool hasVisc = (isRev || isTrans || isCyl);
-            foldVisc->setVisible(hasVisc);
-            leViscDamp->setUnit(isTrans ? QStringLiteral("N·s/mm") : QStringLiteral("N·mm·s/rad"));
-            leViscDamp->setEnabled(fricOn);
         };
 
         auto commitJointLive = [=] {
@@ -386,6 +404,18 @@ namespace MxMotionUi
             updated[QStringLiteral("originSnapMode")] = cmbOriginMode->currentIndex();
             updated[QStringLiteral("origin")]         = makeVec3Json(ptOrigin->coordinate());
             updated[QStringLiteral("axis")]           = makeVec3Json(primaryAxis);
+            rememberPickedPoint(updated,"origin",m_host.assemblyDoc,m_motionDoc,ptOrigin,primaryAxis);
+            if (jt=="PointOnSurface") rememberPickedFeatures(updated,"surfaceFaceIds",m_host.assemblyDoc,m_motionDoc,pickSurface);
+            if (jt=="PointOnCurve") rememberPickedFeatures(updated,"curveEdgeIds",m_host.assemblyDoc,m_motionDoc,pickCurve);
+            if (jt=="CurveOnCurve") {
+                rememberPickedFeatures(updated,"curveEdgeIds",m_host.assemblyDoc,m_motionDoc,pickCcAct);
+                rememberPickedFeatures(updated,"curveJEdgeIds",m_host.assemblyDoc,m_motionDoc,pickCcBase);
+            }
+            auto refs=updated.value("cadReferences").toObject();
+            if (jt!="PointOnSurface") refs.remove("surfaceFaceIds");
+            if (jt!="PointOnCurve" && jt!="CurveOnCurve") refs.remove("curveEdgeIds");
+            if (jt!="CurveOnCurve") refs.remove("curveJEdgeIds");
+            if (refs.isEmpty()) updated.remove("cadReferences"); else updated["cadReferences"]=refs;
             updated[QStringLiteral("secondAxis")]     = makeVec3Json(secondAxis);
             if (jt == QLatin1String("Universal"))
             {
@@ -394,16 +424,21 @@ namespace MxMotionUi
             }
             updated[QStringLiteral("lead")]           = leLead->value();
             updated[QStringLiteral("allowSliding")]   = chkAllowSliding->isChecked();
-            updated[QStringLiteral("viscousDamping")] = leViscDamp->value();
-            updated[QStringLiteral("friction")] = QJsonObject{
-                {QStringLiteral("id"),                 jointId},
-                {QStringLiteral("name"),               QStringLiteral("摩擦_%1").arg(jointId + 1)},
-                {QStringLiteral("enabled"),            chkFriction->isChecked()},
-                {QStringLiteral("staticCoefficient"),  leMuStatic->value()},
-                {QStringLiteral("kineticCoefficient"), leMuDyn->value()},
-                {QStringLiteral("effectiveRadius"),    leFricRad->value()},
-                {QStringLiteral("viscousDamping"),     leViscDamp->value()}
+            auto friction=updated.value("friction").toObject();
+            if (!friction.contains("id")) friction["id"]=jointId;
+            if (!friction.contains("name")) friction["name"]=QStringLiteral("摩擦_%1").arg(jointId+1);
+            friction["enabled"]=chkFriction->isChecked() && (jt=="Revolute" || jt=="Translational" || jt=="Cylindrical");
+            const auto storeValue=[](QJsonObject& dst,const QString& key,double value) {
+                const auto old=dst.value(key);
+                if (!old.isDouble() || !qFuzzyCompare(old.toDouble(),value)) dst[key]=value;
             };
+            storeValue(friction,"staticCoefficient",leMuStatic->value());
+            storeValue(friction,"kineticCoefficient",leMuDyn->value());
+            storeValue(friction,"effectiveRadius",leFricRad->value());
+            storeValue(friction,"transitionSpeed",leTransition->value());
+            storeValue(friction,"translationDamping",leViscTrans->value());
+            storeValue(friction,"rotationDamping",leViscRot->value());
+            updated["friction"]=friction;
             updated[QStringLiteral("limit")] = QJsonObject{
                 {QStringLiteral("id"),             jointId},
                 {QStringLiteral("name"),           QStringLiteral("限位_%1").arg(jointId + 1)},
@@ -521,7 +556,7 @@ namespace MxMotionUi
                 commitJointLive();
             });
         }
-        for (auto* ed : {leMuStatic, leMuDyn, leFricRad, leLimLow, leLimHigh, leLowCush, leHighCush, leLowK, leHighK, leLowC, leHighC, leViscDamp})
+        for (auto* ed : {leMuStatic, leMuDyn, leFricRad, leLimLow, leLimHigh, leLowCush, leHighCush, leLowK, leHighK, leLowC, leHighC, leTransition, leViscTrans, leViscRot})
             connect(ed, &QLineEdit::editingFinished, panel, commitJointLive);
 
         panel->setTeardownCallback([this, panel] {
@@ -849,6 +884,7 @@ namespace MxMotionUi
         auto* leConstVal = makeCalcEdit(isPureNumber ? parsedNum : row.value(QStringLiteral("constantValue")).toDouble(0.0),
                                         QString(), false, foldExcite);
         auto* exprBuilder = new MxUi::MxExprBuilderWidget(initExpr, foldExcite);
+        attachModelFunctionEditor(exprBuilder, false, true);
 
         // 函数模板子面板（正弦/余弦/斜坡/阶跃/多项式）
         auto* tplHost = new QWidget(foldExcite);
@@ -885,7 +921,7 @@ namespace MxMotionUi
 
         auto* lblTplFormula = new QLabel(tplHost);
         lblTplFormula->setWordWrap(true);
-        lblTplFormula->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblTplFormula->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
         tplLay->addWidget(lblTplFormula);
 
         auto* btnPreviewTpl = new QPushButton(QStringLiteral("预览曲线"), tplHost);
@@ -903,7 +939,7 @@ namespace MxMotionUi
                                     row.value(QStringLiteral("tableY")).toArray(),
                                     {0.0, 0.5, 1.0}, {0.0, 90.0, 180.0});
         auto* lblTblStatus = new QLabel(tblHost);
-        lblTblStatus->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::successHex()));
+        lblTblStatus->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::successHex()));
         auto* btnPreviewTbl = new QPushButton(QStringLiteral("预览曲线"), tblHost);
         btnPreviewTbl->setFixedHeight(24);
         btnPreviewTbl->setToolTip(QStringLiteral("在底部函数与曲线停靠窗中预览当前离散采样驱动波形"));
@@ -958,12 +994,12 @@ namespace MxMotionUi
             if (xs.size() < 2)
             {
                 lblTblStatus->setText(QStringLiteral("表格至少需要 2 行有效时间采样点"));
-                lblTblStatus->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::errorHex()));
+                lblTblStatus->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::errorHex()));
                 return xs.isEmpty() ? QStringLiteral("0.0") : QString::number(ys.front(), 'g', 10);
             }
             lblTblStatus->setText(QStringLiteral("表格有效：%1 行，区间 [%2, %3] s")
                 .arg(xs.size()).arg(xs.front(), 0, 'g', 4).arg(xs.back(), 0, 'g', 4));
-            lblTblStatus->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::successHex()));
+            lblTblStatus->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::successHex()));
 
             QString expr = QString::number(ys.back(), 'g', 10);
             for (int i = xs.size() - 2; i >= 0; --i)
@@ -1040,6 +1076,7 @@ namespace MxMotionUi
             const bool isRot = (cmbMotionDir->currentData().toString() == QLatin1String("Rotation"));
             leConstVal->setUnit(unit);
             exprBuilder->setUnitText(unit);
+            tblCurve->setHeaders("时间 t / s","激励值 / "+unit);
 
             const int tk = cmbTplKind->currentData().toInt();
             auto cfgRow = [&](int idx, bool vis, const QString& lbl, const QString& u) {
@@ -1122,7 +1159,7 @@ namespace MxMotionUi
             updated[QStringLiteral("powerLimit")]    = lePowerLim->value();
             updated[QStringLiteral("noLoadSpeed")]   = leNoLoadSpd->value();
             if (im == QLatin1String("Table"))
-                tblCurve->writeToJsonArrays(updated, QStringLiteral("tableX"), QStringLiteral("tableY"));
+                if(!tblCurve->writeToJsonArrays(updated,"tableX","tableY")) return;
 
             setAlarmText(computeEntityValidationIssue(QStringLiteral("drives"), updated));
             if (targetJoint < 0)
@@ -1314,7 +1351,10 @@ namespace MxMotionUi
 
             auto* lbl = new QLabel(QString::fromLatin1(kPoseLabels[i]), rw);
             lbl->setMinimumWidth(42);
-            auto* ed = new QLineEdit(defEx, rw);
+            auto* ed = new QLineEdit(rw);
+            ed->setMaxLength(2*1024*1024);
+            ed->setText(defEx);
+            ed->setCursorPosition(0);
             ed->setObjectName(QStringLiteral("mxBodyDriveChannelEdit_%1").arg(key));
             ed->setMinimumWidth(40);
             ed->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
@@ -1345,6 +1385,12 @@ namespace MxMotionUi
             setPanelTransientMarkers({MxRender::TransientPointMarker3D{ptOrigin->coordinate(), QColor(255, 128, 0), 4.8f}});
         };
 
+        auto channelUnit=[cmbMode](int axis) {
+            const auto mode=cmbMode->currentData().toString();
+            const bool angle=mode.startsWith("Rotation") || (mode=="Pose" && axis>=3);
+            return QString(angle?"°":"mm")+(mode.endsWith("Speed")?"/s":"");
+        };
+
         auto syncBodyDriveUi = [=] {
             const QString bMode = cmbMode->currentData().toString();
             const bool isPose = (bMode == QLatin1String("Pose"));
@@ -1358,9 +1404,16 @@ namespace MxMotionUi
             foldExcite->setTitle(isPose
                 ? QStringLiteral("六自由度位姿激励 · XYZ 平动与 ABC 转动")
                 : QStringLiteral("单轴驱动激励"));
-            (*channelUis)[0].label->setText(isPose ? QStringLiteral("X:") : (cmbMode->currentText() + QStringLiteral(":")));
-            for (int i = 1; i < 6; ++i)
-                (*channelUis)[i].rowHost->setVisible(isPose);
+            for(int i=0;i<6;++i) {
+                auto& field=(*channelUis)[i];
+                const auto label=isPose?QString::fromLatin1(kPoseKeys[i]):cmbMode->currentText();
+                field.label->setText(label+" "+channelUnit(i));
+                field.rowHost->setVisible(i==0 || isPose);
+                const bool table=!field.tableX.isEmpty();
+                field.exprEdit->setReadOnly(table);
+                field.exprEdit->setToolTip(table?QString("当前使用 %1 点时间表，点击函数按钮切换。").arg(field.tableX.size()):
+                    QString("规定运动仅使用时间和全局参数，输出单位为 %1。").arg(channelUnit(i)));
+            }
             foldExcite->refreshLayout();
         };
 
@@ -1377,6 +1430,7 @@ namespace MxMotionUi
             updated[QStringLiteral("targetBodyId")]    = comboInt(cmbTargetBody, -1);
             updated[QStringLiteral("referenceBodyId")] = comboInt(cmbRefBody, -1);
             updated[QStringLiteral("origin")]          = makeVec3Json(ptOrigin->coordinate());
+            rememberPickedPoint(updated,"origin",m_host.assemblyDoc,m_motionDoc,ptOrigin);
             updated[QStringLiteral("axis")]            = makeVec3Json(dirAxis->direction());
             updated[QStringLiteral("guide")]           = chkGuide->isChecked();
             updated[QStringLiteral("frameAngles")]     = makeVec3Json(leAngA->value(), leAngB->value(), leAngC->value());
@@ -1396,7 +1450,16 @@ namespace MxMotionUi
                 ch[key] = cObj;
             }
             updated[QStringLiteral("channels")] = ch;
-            setAlarmText(computeEntityValidationIssue(QStringLiteral("bodyDrives"), updated));
+            auto issue=computeEntityValidationIssue(QStringLiteral("bodyDrives"),updated);
+            for(int i=0;issue.isEmpty() && i<(bMode=="Pose"?6:1);++i) {
+                const auto& field=(*channelUis)[i];
+                const auto expr=field.exprEdit->text();
+                if(field.tableX.isEmpty() && MotionOcc::usesPhysicalInput(expr) &&
+                    !MotionOcc::checkPhysicalInput(expr,channelUnit(i),m_motionDoc,&issue,nullptr,false)) {
+                    issue=field.label->text()+" · "+issue;
+                }
+            }
+            setAlarmText(issue);
             if (comboInt(cmbTargetBody, -1) < 0)
                 return;
             upsertMotionEntityLive(QStringLiteral("bodyDrives"), updated);
@@ -1407,17 +1470,18 @@ namespace MxMotionUi
             connect((*channelUis)[i].exprEdit, &QLineEdit::editingFinished, panel, commitBodyDriveLive);
             connect((*channelUis)[i].fnBtn, &QToolButton::clicked, panel, [=] {
                 MechMainWindow::mFramelessDialog dlg(m_host.mainWindow);
-                dlg.setWindowTitle(QStringLiteral("编辑时间函数与采样表"));
-                dlg.resize(540, 440);
+                dlg.setObjectName("mxBodyTrajectory");
+                dlg.setWindowTitle("规定运动 · "+(*channelUis)[i].label->text());
+                dlg.resize(540,440);
                 auto* content = new QWidget(&dlg);
                 auto* lay = new QVBoxLayout(content);
                 lay->setContentsMargins(10, 8, 10, 10);
                 lay->setSpacing(6);
 
                 auto* tabs = new QTabWidget(content);
-                auto* exprW = new MxUi::MxExprBuilderWidget((*channelUis)[i].exprEdit->text(), tabs,
-                                                            (i < 3) ? QStringLiteral("mm") : QStringLiteral("°"));
-                auto* tblW = new MxTwoColumnCurveWidget(QStringLiteral("时间 t / s"), QStringLiteral("驱动量"), tabs);
+                auto* exprW=new MxUi::MxExprBuilderWidget((*channelUis)[i].exprEdit->text(),tabs,channelUnit(i));
+                attachModelFunctionEditor(exprW,false,true);
+                auto* tblW = new MxTwoColumnCurveWidget(QStringLiteral("时间 t / s"), "驱动量 / "+channelUnit(i), tabs);
                 tblW->setFromJsonArrays((*channelUis)[i].tableX, (*channelUis)[i].tableY, {0.0, 0.5, 1.0}, {0.0, 15.0, 30.0});
                 tabs->addTab(exprW, QStringLiteral("函数表达式"));
                 tabs->addTab(tblW,  QStringLiteral("离散采样查表"));
@@ -1438,7 +1502,15 @@ namespace MxMotionUi
                 lay->addLayout(btnRow);
                 dlg.setContentWidget(content);
 
-                connect(bOk,  &QPushButton::clicked, &dlg, &QDialog::accept);
+                bOk->setObjectName("mxAcceptTrajectory");
+                connect(bOk,&QPushButton::clicked,&dlg,[=,&dlg] {
+                    if(tabs->currentIndex()==1 && !tblW->valid()) return;
+                    if(tabs->currentIndex()==0 && !exprW->isValidSyntax()) {
+                        exprW->setFocus();
+                        return;
+                    }
+                    dlg.accept();
+                });
                 connect(bCan, &QPushButton::clicked, &dlg, &QDialog::reject);
                 if (dlg.exec() == QDialog::Accepted)
                 {
@@ -1455,6 +1527,7 @@ namespace MxMotionUi
                         (*channelUis)[i].tableY = QJsonArray{};
                         (*channelUis)[i].exprEdit->setText(exprW->expression());
                     }
+                    syncBodyDriveUi();
                     commitBodyDriveLive();
                 }
             });

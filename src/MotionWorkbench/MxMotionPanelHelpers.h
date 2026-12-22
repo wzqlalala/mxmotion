@@ -364,6 +364,15 @@ namespace MxMotionUi::Detail
                 pv->update();
             };
             lay->addWidget(pv);
+            m_error=new QLabel(this);
+            m_error->setObjectName("mxCurveTableIssue");
+            m_error->setWordWrap(true);
+            m_error->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            m_error->setMinimumHeight(m_error->fontMetrics().lineSpacing()*3+3);
+            m_error->setStyleSheet("color:"+MxFunctions::UiPalette::errorHex());
+            m_error->setTextFormat(Qt::PlainText);
+            m_error->hide();
+            lay->addWidget(m_error);
 
             QObject::connect(m_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem*) {
                 if (m_suppress) return;
@@ -379,8 +388,8 @@ namespace MxMotionUi::Detail
             m_table->setRowCount(n);
             for (int i = 0; i < n; ++i)
             {
-                m_table->setItem(i, 0, new QTableWidgetItem(QString::number(xs[i], 'g', 10)));
-                m_table->setItem(i, 1, new QTableWidgetItem(QString::number(ys[i], 'g', 10)));
+                m_table->setItem(i, 0, new QTableWidgetItem(QString::number(xs[i], 'g', QLocale::FloatingPointShortest)));
+                m_table->setItem(i, 1, new QTableWidgetItem(QString::number(ys[i], 'g', QLocale::FloatingPointShortest)));
             }
             m_suppress = false;
             refreshMiniPreview();
@@ -408,39 +417,36 @@ namespace MxMotionUi::Detail
             setPoints(xs, ys);
         }
 
-        void points(QVector<double>& outXs, QVector<double>& outYs) const
+        bool points(QVector<double>& outXs, QVector<double>& outYs) const
         {
-            QVector<QPair<double, double>> pairs;
-            for (int r = 0; r < m_table->rowCount(); ++r)
-            {
-                if (!m_table->item(r, 0) || !m_table->item(r, 1))
-                    continue;
-                double x = 0.0, y = 0.0;
-                if (MxMotionExt::evalMotionCalcText(m_table->item(r, 0)->text(), x) &&
-                    MxMotionExt::evalMotionCalcText(m_table->item(r, 1)->text(), y))
-                {
-                    pairs.push_back(qMakePair(x, y));
-                }
-            }
-            std::sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            outXs.clear();
-            outYs.clear();
-            for (const auto& pr : pairs)
-            {
-                outXs.push_back(pr.first);
-                outYs.push_back(pr.second);
-            }
+            QString error;
+            return MxMotionExt::readCurveCells(m_table,outXs,outYs,error);
         }
 
-        void writeToJsonArrays(QJsonObject& dst, const QString& keyX, const QString& keyY) const
+        bool valid() const
+        {
+            QVector<double> x,y;
+            return points(x,y);
+        }
+
+        void setHeaders(const QString& x,const QString& y)
+        {
+            if(m_colX==x && m_colY==y) return;
+            m_colX=x; m_colY=y;
+            MxMotionExt::setCurveHeaders(m_table,x,y);
+            refreshMiniPreview();
+        }
+
+        bool writeToJsonArrays(QJsonObject& dst, const QString& keyX, const QString& keyY) const
         {
             QVector<double> xs, ys;
-            points(xs, ys);
+            if(!points(xs, ys)) return false;
             QJsonArray xa, ya;
             for (double v : xs) xa.append(v);
             for (double v : ys) ya.append(v);
             dst[keyX] = xa;
             dst[keyY] = ya;
+            return true;
         }
 
         QTableWidget* tableWidget() const { return m_table; }
@@ -450,10 +456,15 @@ namespace MxMotionUi::Detail
         {
             if (!m_updatePreviewFn) return;
             QVector<double> xs, ys;
-            points(xs, ys);
+            QString error;
+            const bool valid=MxMotionExt::readCurveCells(m_table,xs,ys,error);
+            m_error->setText(valid?QString():error+" 当前修改未写入。");
+            m_error->setVisible(!valid);
+            m_preview->setVisible(valid);
             m_updatePreviewFn(xs, ys);
         }
 
+        QLabel* m_error = nullptr;
         QString m_colX, m_colY;
         QTableWidget* m_table = nullptr;
         QWidget* m_preview = nullptr;

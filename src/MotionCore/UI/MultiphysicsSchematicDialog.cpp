@@ -152,8 +152,11 @@ QString formatTelemetryBadge(const RigidResult* res, const QString& col, int id,
         if (ok1) return QStringLiteral("%1 L/min · Δ%2 MPa").arg(q, 0, 'f', 1).arg(dp, 0, 'f', 2);
     } else if (col == "hydraulicCylinders") {
         const double s = sampleChannel(res, col, id, QStringLiteral("Stroke"), frameIdx, &ok1);
+        bool hasSpeed=false;
+        const auto speed=sampleChannel(res,col,id,"Velocity",frameIdx,&hasSpeed);
+        const auto direction=!hasSpeed?QString():speed>1.e-6?QString("伸出 "):speed< -1.e-6?QString("回缩 "):QString("保持 ");
         const double f = sampleChannel(res, col, id, QStringLiteral("Force"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 mm · %2 N").arg(s, 0, 'f', 1).arg(f, 0, 'f', 0);
+        if (ok1) return direction+QStringLiteral("%1 mm · %2 N").arg(s, 0, 'f', 1).arg(f, 0, 'f', 0);
     } else if (col == "hydraulicMotors") {
         const double n = sampleChannel(res, col, id, QStringLiteral("Speed"), frameIdx, &ok1);
         const double t = sampleChannel(res, col, id, QStringLiteral("Torque"), frameIdx, &ok2);
@@ -172,8 +175,11 @@ QString formatTelemetryBadge(const RigidResult* res, const QString& col, int id,
         if (ok1) return QStringLiteral("%1 rpm · %2 A").arg(n, 0, 'f', 1).arg(i, 0, 'f', 1);
     } else if (col == "ehaActuators" || col == "emaActuators") {
         const double s = sampleChannel(res, col, id, QStringLiteral("Stroke"), frameIdx, &ok1);
+        bool hasSpeed=false;
+        const auto speed=sampleChannel(res,col,id,"Velocity",frameIdx,&hasSpeed);
+        const auto direction=!hasSpeed?QString():speed>1.e-6?QString("伸出 "):speed< -1.e-6?QString("回缩 "):QString("保持 ");
         const double i = sampleChannel(res, col, id, QStringLiteral("Current"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 mm · %2 A").arg(s, 0, 'f', 1).arg(i, 0, 'f', 1);
+        if (ok1) return direction+QStringLiteral("%1 mm · %2 A").arg(s, 0, 'f', 1).arg(i, 0, 'f', 1);
     }
     return {};
 }

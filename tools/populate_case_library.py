@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 import re
 import shutil
 import zipfile
@@ -80,6 +83,173 @@ def copy_industrial_case(src_folder_name: str, rel_dst: str, fallback_title: str
         write_readme(dst_dir, fallback_title, f"打开本目录下的 `.motion.json` 即可自动加载配套三维几何与仿真工况。")
 
 
+def _rot_z_around_pivot(pt: dict[str, float], deg: float, py: float = 112.5) -> dict[str, float]:
+    rad = math.radians(deg)
+    c, s = math.cos(rad), math.sin(rad)
+    dx = float(pt["x"])
+    dy = float(pt["y"]) - py
+    dz = float(pt["z"])
+    return {
+        "x": round(c * dx - s * dy, 4),
+        "y": round(s * dx + c * dy + py, 4),
+        "z": round(dz, 4),
+    }
+
+
+def _rot_inertia_tensor_z(inertia: list[float], deg: float) -> list[float]:
+    rad = math.radians(deg)
+    c, s = math.cos(rad), math.sin(rad)
+    ixx, iyy, izz, ixy, ixz, iyz = (float(v) for v in inertia)
+    m = (
+        (ixx, ixy, ixz),
+        (ixy, iyy, iyz),
+        (ixz, iyz, izz),
+    )
+    r = (
+        (c, -s, 0.0),
+        (s, c, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+    rt = (
+        (c, s, 0.0),
+        (-s, c, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+    rm = [[sum(r[i][k] * m[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    out = [[sum(rm[i][k] * rt[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    return [
+        round(out[0][0], 4),
+        round(out[1][1], 4),
+        round(out[2][2], 4),
+        round(out[0][1], 4),
+        round(out[0][2], 4),
+        round(out[1][2], 4),
+    ]
+
+
+def apply_surgical_wrist_open_clamp_fix(case_dir: Path) -> None:
+    """将微创手术抓钳修正为对称预张开 ±14° 初始装配态，并配置先协同闭合夹持靶组织、再俯仰提拉的零穿透行程。"""
+    step_path = case_dir / "openrst-surgical-wrist.step"
+    json_path = case_dir / "surgical_wrist_tendon.motion.json"
+    if not step_path.exists() or not json_path.exists():
+        raise FileNotFoundError(f"缺少微创手术器械案例文件: {case_dir}")
+
+    deg_a = 14.0
+    deg_b = -14.0
+    pivot_y = 112.5
+
+    rad_a = math.radians(deg_a)
+    rad_b = math.radians(deg_b)
+    tx_a = pivot_y * math.sin(rad_a)
+    ty_a = pivot_y * (1.0 - math.cos(rad_a))
+    tx_b = pivot_y * math.sin(rad_b)
+    ty_b = pivot_y * (1.0 - math.cos(rad_b))
+
+    step_text = step_path.read_text(encoding="utf-8")
+    target_block_re = re.compile(
+        r"#23 = AXIS2_PLACEMENT_3D\('',#24,#25,#26\);\r?\n"
+        r"#24 = CARTESIAN_POINT\('',\(0\.,0\.,0\.\)\);\r?\n"
+        r"#25 = DIRECTION\('',\(0\.,0\.,1\.\)\);\r?\n"
+        r"#26 = DIRECTION\('',\(1\.,0\.,0\.\)\);\r?\n"
+        r"#27 = AXIS2_PLACEMENT_3D\('',#28,#29,#30\);\r?\n"
+        r"#28 = CARTESIAN_POINT\('',\(0\.,0\.,0\.\)\);\r?\n"
+        r"#29 = DIRECTION\('',\(0\.,0\.,1\.\)\);\r?\n"
+        r"#30 = DIRECTION\('',\(1\.,0\.,0\.\)\);"
+    )
+    if not target_block_re.search(step_text):
+        raise RuntimeError(f"未在 {step_path} 中找到预期的 #23/#27 抓钳装配变换块")
+
+    nl = "\r\n" if "\r\n" in step_text[:400] else "\n"
+    replacement_block = nl.join(
+        [
+            "#23 = AXIS2_PLACEMENT_3D('',#24,#25,#26);",
+            f"#24 = CARTESIAN_POINT('',({tx_a:.12f},{ty_a:.12f},0.));",
+            "#25 = DIRECTION('',(0.,0.,1.));",
+            f"#26 = DIRECTION('',({math.cos(rad_a):.12f},{math.sin(rad_a):.12f},0.));",
+            "#27 = AXIS2_PLACEMENT_3D('',#28,#29,#30);",
+            f"#28 = CARTESIAN_POINT('',({tx_b:.12f},{ty_b:.12f},0.));",
+            "#29 = DIRECTION('',(0.,0.,1.));",
+            f"#30 = DIRECTION('',({math.cos(rad_b):.12f},{math.sin(rad_b):.12f},0.));",
+        ]
+    )
+    patched_step = target_block_re.sub(replacement_block, step_text, count=1)
+    step_bytes = patched_step.encode("utf-8")
+    step_path.write_bytes(step_bytes)
+    new_sha256 = hashlib.sha256(step_bytes).hexdigest()
+
+    doc = json.loads(json_path.read_text(encoding="utf-8"))
+    doc["geometryExchange"]["sha256"] = new_sha256
+    md = doc["motionData"]
+
+    for body in md.get("bodies", []):
+        bid = body.get("id")
+        if bid == 2:
+            body["centerOfMass"] = _rot_z_around_pivot(body["centerOfMass"], deg_a, pivot_y)
+            body["inertia"] = _rot_inertia_tensor_z(body["inertia"], deg_a)
+        elif bid == 3:
+            body["centerOfMass"] = _rot_z_around_pivot(body["centerOfMass"], deg_b, pivot_y)
+            body["inertia"] = _rot_inertia_tensor_z(body["inertia"], deg_b)
+
+    for joint in md.get("joints", []):
+        jid = joint.get("id")
+        if jid in (1, 2):
+            upper_lim = 10.8 if jid == 1 else 9.6
+            joint["limit"] = {
+                "enabled": True,
+                "penaltyOnly": True,
+                "lowerEnabled": True,
+                "lowerValue": -4.0,
+                "lowerCushion": 1.0,
+                "lowerStiffness": 600.0,
+                "lowerDamping": 15.0,
+                "upperEnabled": True,
+                "upperValue": upper_lim,
+                "upperCushion": 0.8,
+                "upperStiffness": 800.0,
+                "upperDamping": 20.0,
+            }
+
+    for drv in md.get("drives", []):
+        did = drv.get("id")
+        if did == 0:
+            drv["expression"] = (
+                "22.0 * POW(MIN(MAX((time - 0.36) / 0.60, 0.0), 1.0), 3) * "
+                "(10.0 - 15.0 * MIN(MAX((time - 0.36) / 0.60, 0.0), 1.0) + "
+                "6.0 * POW(MIN(MAX((time - 0.36) / 0.60, 0.0), 1.0), 2))"
+            )
+        elif did == 1:
+            drv["expression"] = (
+                "10.35 * POW(MIN(time / 0.48, 1.0), 3) * "
+                "(10.0 - 15.0 * MIN(time / 0.48, 1.0) + "
+                "6.0 * POW(MIN(time / 0.48, 1.0), 2))"
+            )
+        elif did == 2:
+            drv["expression"] = (
+                "9.15 * POW(MIN(time / 0.48, 1.0), 3) * "
+                "(10.0 - 15.0 * MIN(time / 0.48, 1.0) + "
+                "6.0 * POW(MIN(time / 0.48, 1.0), 2))"
+            )
+
+    for pc in md.get("pulleyCables", []):
+        pid = pc.get("id")
+        if pid == 0 and pc.get("bodyJId") == 2:
+            pc["localJ"] = _rot_z_around_pivot(pc["localJ"], deg_a, pivot_y)
+            pc["preloadForce"] = 30.0
+            pc["stiffness"] = 10.0
+        elif pid == 1 and pc.get("bodyJId") == 3:
+            pc["localJ"] = _rot_z_around_pivot(pc["localJ"], deg_b, pivot_y)
+            pc["preloadForce"] = 18.0
+            pc["stiffness"] = 10.0
+
+    json_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_readme(
+        case_dir,
+        "微创手术机械臂多滑轮腱绳腕关节与柔性开窗抓钳算例",
+        "- **真实工程装配**：微创外科腕式末端执行器多体装配，含导引轴承滑轮、俯仰腕叉、双开窗锯齿抓钳与硅胶靶组织共 18 个实体零件，初始双钳呈对称预张开姿态。\n"
+        "- **核心物理特性**：2 组拮抗 Capstan 摩擦微滑轮腱绳、1 根外挂随动冲洗射频微导管；双钳先在 0–0.48 s 协同闭合稳固夹持靶组织且全程零穿透，随后腕关节在 0.36–0.96 s 俯仰提拉 22° 并驱动微导管产生大挠度动态弯曲应力。",
+    )
+
+
 def populate_all() -> None:
     CASE_LIB_ROOT.mkdir(parents=True, exist_ok=True)
 
@@ -127,6 +297,11 @@ def populate_all() -> None:
         "03_挖掘装载机铲斗36件反转四杆防死点寻优",
         "01_基础机构与精密传动/04_挖掘装载机铲斗反转四杆防死点寻优",
         "挖掘装载机铲斗反转四杆防死点寻优",
+    )
+    copy_industrial_case(
+        "19_四卷筒平面索驱并联机器人多滑轮与脐带线缆",
+        "01_基础机构与精密传动/05_四卷筒平面索驱并联机器人多滑轮与脐带线缆",
+        "四卷筒索驱平台与随动脐带",
     )
 
     # ================= 02_碰撞接触与缓冲动力学 =================
@@ -183,6 +358,28 @@ def populate_all() -> None:
         "- 模型文件：`micro_motor_precision_gearbox.motion.json`、`micro_motor_precision_gearbox.stp` 与 `micro_motor_servo_1d.fmu`。\n"
         "- 考察要点：残余矢量模态补偿、工作点状态空间线性化、频域强迫振动 Bode 图与隔振刚度阻尼参数寻优。",
     )
+    aero_src = REPO_ROOT.parent / "mxmotion" / "航天算例" / "两级折展天线刚柔线缆耦合"
+    aero_dst = CASE_LIB_ROOT / "03_刚柔耦合与动态应力/05_两级折展天线抗弯馈电线缆与滑轮同步拉索"
+    if aero_src.exists():
+        if aero_dst.exists():
+            shutil.rmtree(aero_dst)
+        aero_dst.mkdir(parents=True, exist_ok=True)
+        for fn in ("antenna-deploy-cables.motion.json", "sar-deployable-antenna-truss.step"):
+            if (aero_src / fn).exists():
+                shutil.copy2(aero_src / fn, aero_dst / fn)
+        if (aero_src / "算例说明.md").exists():
+            (aero_dst / "案例说明.md").write_text(
+                scrub_text((aero_src / "算例说明.md").read_text(encoding="utf-8", errors="replace")),
+                encoding="utf-8",
+            )
+    copy_industrial_case(
+        "18_微创手术器械多滑轮腱绳与柔性抓钳",
+        "03_刚柔耦合与动态应力/06_微创手术器械多滑轮腱绳与柔性抓钳",
+        "微创手术器械多滑轮腱绳与柔性抓钳",
+    )
+    apply_surgical_wrist_open_clamp_fix(
+        CASE_LIB_ROOT / "03_刚柔耦合与动态应力/06_微创手术器械多滑轮腱绳与柔性抓钳"
+    )
 
     # ================= 04_机电液多物理场协同 =================
     unpack_zip_case(
@@ -220,7 +417,7 @@ def populate_all() -> None:
     (CASE_LIB_ROOT / "案例库目录说明.txt").write_text(
         "MxSim.Motion 内置工程案例库\n"
         "============================\n"
-        "本目录按工程领域收录 4 大类共 16 套典型三维几何、多体动力学、刚柔耦合与机电液协同仿真案例：\n"
+        "本目录按工程领域收录 4 大类共 19 套典型三维几何、多体动力学、刚柔耦合与机电液协同仿真案例：\n"
         "  01_基础机构与精密传动\n"
         "  02_碰撞接触与缓冲动力学\n"
         "  03_刚柔耦合与动态应力\n"

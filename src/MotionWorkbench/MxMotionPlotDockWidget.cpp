@@ -1,4 +1,15 @@
+#include "MxMotionResultLabels.h"
+#include "MotionResultIdentity.h"
+#include "MotionCurveTicks.h"
+#include "MotionTimeSeries.h"
+#include "MotionSeriesSpectrum.h"
+#include <QSaveFile>
+#include "MotionCurveSelector.h"
+#include <QCompleter>
+#include <QLineEdit>
+#include <QTimer>
 #include "MotionWorkbench/MxMotionPlotDockWidget.h"
+#include "MotionCableHistory.h"
 
 #include "UiMetrics.h"
 #include "UiPalette.h"
@@ -9,6 +20,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
@@ -32,6 +44,47 @@ namespace MxMotionUi
 {
     namespace
     {
+        // 通道和处理方式成组。空间不足时把操作与读数放到下一行，保留下拉按钮的可点区域。
+        class CurveToolRows final : public QBoxLayout
+        {
+        public:
+            QHBoxLayout* channels = new QHBoxLayout;
+            QHBoxLayout* commands = new QHBoxLayout;
+
+            explicit CurveToolRows(QWidget* parent) : QBoxLayout(LeftToRight)
+            {
+                setSpacing(5);
+                channels->setSpacing(5);
+                commands->setSpacing(5);
+                addLayout(channels,1);
+                addLayout(commands,1);
+                parent->installEventFilter(this);
+            }
+
+            QSize minimumSize() const override
+            {
+                auto size=QBoxLayout::minimumSize();
+                size.setWidth(std::max(channels->minimumSize().width(),commands->minimumSize().width()));
+                return size;
+            }
+
+        protected:
+            bool eventFilter(QObject* obj,QEvent* event) override
+            {
+                if (event->type()==QEvent::Resize || event->type()==QEvent::LayoutRequest || event->type()==QEvent::Show) {
+                    auto* panel=qobject_cast<QWidget*>(obj);
+                    if (!panel || !panel->layout()) return false;
+                    const int available=panel->contentsRect().width()-panel->layout()->contentsMargins().left()
+                        -panel->layout()->contentsMargins().right();
+                    const int needed=channels->minimumSize().width()+commands->minimumSize().width()+spacing()
+                        +panel->fontMetrics().horizontalAdvance(QStringLiteral("峰值 123.456"));
+                    const auto next=!channels->isEmpty() && available<needed?TopToBottom:LeftToRight;
+                    if (direction()!=next) setDirection(next);
+                }
+                return QBoxLayout::eventFilter(obj,event);
+            }
+        };
+
         constexpr double kPi = 3.14159265358979323846;
 
         static const QColor kCurvePalette[8] = {
@@ -45,18 +98,6 @@ namespace MxMotionUi
             QColor(102, 158, 22)
         };
 
-        QString formatAxisNumber(double v)
-        {
-            const double av = std::abs(v);
-            if (av < 1.0e-12)
-                return QStringLiteral("0");
-            if (av >= 1.0e4 || av < 1.0e-2)
-                return QString::number(v, 'e', 1);
-            if (av >= 100.0)
-                return QString::number(v, 'f', 1);
-            return QString::number(v, 'f', 2);
-        }
-
         QVector3D rotateVecByQuat(const MotionOcc::Quaterniond& q, const QVector3D& v)
         {
             const QQuaternion qq(static_cast<float>(q[0]),
@@ -66,165 +107,11 @@ namespace MxMotionUi
             return qq.rotatedVector(v);
         }
 
-        double interpLinearSorted(const QVector<double>& xs, const QVector<double>& ys, double xQuery)
+        bool stateOrdinate(const QVector<PlotSeriesData>& series)
         {
-            const int n = std::min(xs.size(), ys.size());
-            if (n <= 0)
-                return 0.0;
-            if (n == 1 || xQuery <= xs.front())
-                return ys.front();
-            if (xQuery >= xs.back())
-                return ys.back();
-            auto it = std::lower_bound(xs.begin(), xs.begin() + n, xQuery);
-            int idx = static_cast<int>(it - xs.begin());
-            if (idx <= 0)
-                return ys.front();
-            if (idx >= n)
-                return ys.back();
-            const double x0 = xs[idx - 1];
-            const double x1 = xs[idx];
-            const double span = x1 - x0;
-            if (std::abs(span) < 1.0e-15)
-                return ys[idx];
-            const double u = (xQuery - x0) / span;
-            return ys[idx - 1] + u * (ys[idx] - ys[idx - 1]);
-        }
-
-        // 支持任意窗函数的单边相干幅值谱与功率谱密度 (PSD) 计算
-        void computeWindowedSpectrum(const QVector<double>& inT,
-                                     const QVector<double>& inY,
-                                     FftWindowKind winKind,
-                                     QVector<double>& outFreqHz,
-                                     QVector<double>& outAmp,
-                                     QVector<double>& outDb,
-                                     QVector<double>& outPsd)
-        {
-            outFreqHz.clear();
-            outAmp.clear();
-            outDb.clear();
-            outPsd.clear();
-            const int rawN = std::min(inT.size(), inY.size());
-            if (rawN < 4)
-                return;
-
-            const double t0 = inT.front();
-            const double t1 = inT.back();
-            if (t1 <= t0 + 1.0e-12)
-                return;
-
-            const int N = std::clamp(rawN, 8, 2048);
-            const double dt = (t1 - t0) / static_cast<double>(N - 1);
-            const double fs = 1.0 / dt;
-
-            QVector<double> yEq(N, 0.0);
-            double meanVal = 0.0;
-            for (int i = 0; i < N; ++i)
-            {
-                yEq[i] = interpLinearSorted(inT, inY, t0 + i * dt);
-                meanVal += yEq[i];
-            }
-            meanVal /= static_cast<double>(N);
-
-            QVector<double> w(N, 1.0);
-            double sumW = 0.0;
-            double sumW2 = 0.0;
-            for (int i = 0; i < N; ++i)
-            {
-                const double phase = (2.0 * kPi * i) / static_cast<double>(std::max(1, N - 1));
-                double wi = 1.0;
-                switch (winKind)
-                {
-                case FftWindowKind::Hann:
-                    wi = 0.5 * (1.0 - std::cos(phase));
-                    break;
-                case FftWindowKind::Hamming:
-                    wi = 0.54 - 0.46 * std::cos(phase);
-                    break;
-                case FftWindowKind::Blackman:
-                    wi = 0.42 - 0.50 * std::cos(phase) + 0.08 * std::cos(2.0 * phase);
-                    break;
-                case FftWindowKind::Rectangular:
-                default:
-                    wi = 1.0;
-                    break;
-                }
-                w[i] = wi;
-                sumW += wi;
-                sumW2 += wi * wi;
-            }
-            if (sumW < 1.0e-12) sumW = 1.0;
-            if (sumW2 < 1.0e-12) sumW2 = 1.0;
-
-            const int nBins = N / 2 + 1;
-            outFreqHz.reserve(nBins);
-            outAmp.reserve(nBins);
-            outDb.reserve(nBins);
-            outPsd.reserve(nBins);
-
-            for (int k = 0; k < nBins; ++k)
-            {
-                double re = 0.0;
-                double im = 0.0;
-                const double wBase = -2.0 * kPi * static_cast<double>(k) / static_cast<double>(N);
-                for (int n = 0; n < N; ++n)
-                {
-                    const double sample = (yEq[n] - meanVal) * w[n];
-                    const double ang = wBase * static_cast<double>(n);
-                    re += sample * std::cos(ang);
-                    im += sample * std::sin(ang);
-                }
-                const double mag2 = re * re + im * im;
-                const double mag = std::sqrt(mag2);
-                const double singleSideFactor = (k == 0 || (N % 2 == 0 && k == N / 2)) ? 1.0 : 2.0;
-                const double amp = singleSideFactor * mag / sumW;
-                const double psd = singleSideFactor * mag2 / (fs * sumW2);
-                const double db = 20.0 * std::log10(std::max(1.0e-9, amp));
-
-                outFreqHz.push_back(static_cast<double>(k) * fs / static_cast<double>(N));
-                outAmp.push_back(amp);
-                outDb.push_back(db);
-                outPsd.push_back(psd);
-            }
-        }
-
-        // 二阶巴特沃斯零相位双向低通滤波 (filtfilt)
-        QVector<double> applyZeroPhaseButterworthLowPass(const QVector<double>& inT,
-                                                         const QVector<double>& inY,
-                                                         double cutoffHz)
-        {
-            const int n = std::min(inT.size(), inY.size());
-            if (n < 5 || cutoffHz <= 0.0)
-                return inY;
-            const double dt = (inT.back() - inT.front()) / static_cast<double>(n - 1);
-            if (dt <= 1.0e-12)
-                return inY;
-            const double fs = 1.0 / dt;
-            const double fc = std::clamp(cutoffHz, 1.0e-4, 0.48 * fs);
-            const double ita = 1.0 / std::tan(kPi * fc / fs);
-            const double q = std::sqrt(2.0);
-            const double b0 = 1.0 / (1.0 + q * ita + ita * ita);
-            const double b1 = 2.0 * b0;
-            const double b2 = b0;
-            const double a1 = -2.0 * (ita * ita - 1.0) * b0;
-            const double a2 = (1.0 - q * ita + ita * ita) * b0;
-
-            auto runBiquad = [&](const QVector<double>& src) -> QVector<double> {
-                QVector<double> dst(n, 0.0);
-                dst[0] = src[0];
-                dst[1] = src[1];
-                for (int i = 2; i < n; ++i)
-                {
-                    dst[i] = b0 * src[i] + b1 * src[i - 1] + b2 * src[i - 2]
-                           - a1 * dst[i - 1] - a2 * dst[i - 2];
-                }
-                return dst;
-            };
-
-            QVector<double> fwd = runBiquad(inY);
-            std::reverse(fwd.begin(), fwd.end());
-            QVector<double> rev = runBiquad(fwd);
-            std::reverse(rev.begin(), rev.end());
-            return rev;
+            return !series.isEmpty() && std::all_of(series.cbegin(),series.cend(),[](const auto& s){
+                return s.discrete && !s.xy;
+            });
         }
     } // namespace
 
@@ -240,7 +127,7 @@ namespace MxMotionUi
 
     QRect MxScientificPlotCanvas::computePlotRect() const
     {
-        const int leftPad = 80;
+        const int leftPad = m_axisGutter;
         const int rightPad = 24;
         const int topPad = 14;
         const int bottomPad = 45;
@@ -288,6 +175,21 @@ namespace MxMotionUi
         }
     }
 
+    namespace
+    {
+    bool validView(double x0, double x1, double y0, double y1)
+    {
+        return x1 > x0 && y1 > y0 && std::isfinite(x1 - x0) && std::isfinite(y1 - y0);
+    }
+
+    double axisValue(double lo,double hi,double fraction)
+    {
+        if (fraction == 0.) return lo;
+        if (fraction == 1.) return hi;
+        return std::isfinite(hi-lo) ? lo+fraction*(hi-lo) : (1.-fraction)*lo+fraction*hi;
+    }
+    }
+
     void MxScientificPlotCanvas::computeAutoBounds(double& outXMin, double& outXMax, double& outYMin, double& outYMax) const
     {
         outXMin = std::numeric_limits<double>::max();
@@ -308,25 +210,22 @@ namespace MxMotionUi
                 outYMax = std::max(outYMax, s.y[i]);
             }
         }
-        if (outXMin >= outXMax) { outXMin = 0.0; outXMax = 1.0; }
-        if (outYMin > outYMax)  { outYMin = -1.0; outYMax = 1.0; }
-        if (std::abs(outYMax - outYMin) < 1.0e-9)
-        {
-            const double pad = std::max(1.0, std::abs(outYMax) * 0.1);
-            outYMin -= pad;
-            outYMax += pad;
-        }
+        if (outXMin > outXMax) { outXMin = 0.0; outXMax = 1.0; }
+        MotionCurveTicks::expandConstant(outXMin,outXMax);
+        if (outYMin > outYMax) { outYMin = -1.; outYMax = 1.; }
+        else if (stateOrdinate(m_series)) MotionCurveTicks::stateBounds(outYMin,outYMax);
+        else if (outYMin == outYMax) MotionCurveTicks::expandConstant(outYMin,outYMax);
         else
         {
             const double pad = (outYMax - outYMin) * 0.08;
-            outYMin -= pad;
-            outYMax += pad;
+            if (std::isfinite(outYMin-pad)) outYMin -= pad;
+            if (std::isfinite(outYMax+pad)) outYMax += pad;
         }
     }
 
     void MxScientificPlotCanvas::activeBounds(double& outXMin, double& outXMax, double& outYMin, double& outYMax) const
     {
-        if (m_hasCustomView && m_viewXMax > m_viewXMin + 1.0e-12 && m_viewYMax > m_viewYMin + 1.0e-12)
+        if (m_hasCustomView && validView(m_viewXMin,m_viewXMax,m_viewYMin,m_viewYMax))
         {
             outXMin = m_viewXMin;
             outXMax = m_viewXMax;
@@ -347,7 +246,7 @@ namespace MxMotionUi
         if (xMax <= xMin)
             return;
         const double ratio = std::clamp(static_cast<double>(px - plotRect.left()) / static_cast<double>(std::max(1, plotRect.width())), 0.0, 1.0);
-        emit cursorScrubRequested(xMin + ratio * (xMax - xMin));
+        emit cursorScrubRequested(axisValue(xMin,xMax,ratio));
     }
 
     void MxScientificPlotCanvas::mousePressEvent(QMouseEvent* ev)
@@ -398,8 +297,11 @@ namespace MxMotionUi
             m_panLastPos = ev->pos();
             const double dx = -static_cast<double>(delta.x()) / std::max(1, plotRect.width()) * (m_viewXMax - m_viewXMin);
             const double dy =  static_cast<double>(delta.y()) / std::max(1, plotRect.height()) * (m_viewYMax - m_viewYMin);
-            m_viewXMin += dx; m_viewXMax += dx;
-            m_viewYMin += dy; m_viewYMax += dy;
+            if (validView(m_viewXMin+dx,m_viewXMax+dx,m_viewYMin+dy,m_viewYMax+dy))
+            {
+                m_viewXMin += dx; m_viewXMax += dx;
+                m_viewYMin += dy; m_viewYMax += dy;
+            }
             update();
             return;
         }
@@ -420,12 +322,12 @@ namespace MxMotionUi
             {
                 double xMin = 0.0, xMax = 1.0, yMin = 0.0, yMax = 1.0;
                 activeBounds(xMin, xMax, yMin, yMax);
-                const double nx0 = xMin + (static_cast<double>(sel.left() - plotRect.left()) / plotRect.width()) * (xMax - xMin);
-                const double nx1 = xMin + (static_cast<double>(sel.right() - plotRect.left()) / plotRect.width()) * (xMax - xMin);
-                const double ny1 = yMax - (static_cast<double>(sel.top() - plotRect.top()) / plotRect.height()) * (yMax - yMin);
-                const double ny0 = yMax - (static_cast<double>(sel.bottom() - plotRect.top()) / plotRect.height()) * (yMax - yMin);
-                if (nx1 > nx0 + 1.0e-12 && ny1 > ny0 + 1.0e-12)
-                {
+                const double nx0 = axisValue(xMin,xMax,double(sel.left()-plotRect.left())/plotRect.width());
+                const double nx1 = axisValue(xMin,xMax,double(sel.right()-plotRect.left())/plotRect.width());
+                const double ny0 = axisValue(yMin,yMax,double(plotRect.bottom()-sel.bottom())/plotRect.height());
+                const double ny1 = axisValue(yMin,yMax,double(plotRect.bottom()-sel.top())/plotRect.height());
+                if (validView(nx0,nx1,ny0,ny1))
+            {
                     m_viewXMin = nx0; m_viewXMax = nx1;
                     m_viewYMin = ny0; m_viewYMax = ny1;
                     m_hasCustomView = true;
@@ -465,19 +367,18 @@ namespace MxMotionUi
         double xMin = 0.0, xMax = 1.0, yMin = 0.0, yMax = 1.0;
         activeBounds(xMin, xMax, yMin, yMax);
 
-        const double factor = (ev->angleDelta().y() > 0) ? 0.82 : 1.22;
+        if (ev->angleDelta().y()==0) { ev->ignore(); return; }
+        const double factor = (ev->angleDelta().y() > 0) ? 0.82 : 1.0/0.82;
         const double rx = std::clamp((ev->position().x() - plotRect.left()) / std::max(1, plotRect.width()), 0.0, 1.0);
         const double ry = std::clamp((plotRect.bottom() - ev->position().y()) / std::max(1, plotRect.height()), 0.0, 1.0);
-        const double anchorX = xMin + rx * (xMax - xMin);
-        const double anchorY = yMin + ry * (yMax - yMin);
-
-        const double newSpanX = std::max(1.0e-9, (xMax - xMin) * factor);
-        const double newSpanY = std::max(1.0e-9, (yMax - yMin) * factor);
-        m_viewXMin = anchorX - rx * newSpanX;
-        m_viewXMax = m_viewXMin + newSpanX;
-        m_viewYMin = anchorY - ry * newSpanY;
-        m_viewYMax = m_viewYMin + newSpanY;
-        m_hasCustomView = true;
+        const double nx0 = axisValue(xMin,xMax,rx*(1.-factor));
+        const double nx1 = axisValue(xMin,xMax,rx+(1.-rx)*factor);
+        const double ny0 = axisValue(yMin,yMax,ry*(1.-factor));
+        const double ny1 = axisValue(yMin,yMax,ry+(1.-ry)*factor);
+        if (!validView(nx0,nx1,ny0,ny1)) { ev->accept(); return; }
+        m_viewXMin = nx0; m_viewXMax = nx1;
+        m_viewYMin = ny0; m_viewYMax = ny1;
+    m_hasCustomView = true;
         emit viewZoomChanged(true);
         update();
         ev->accept();
@@ -504,11 +405,6 @@ namespace MxMotionUi
 
         p.fillRect(rect(), bgCol);
 
-        const QRect plotRect = computePlotRect();
-        p.fillRect(plotRect, plotBg);
-        p.setPen(QPen(axisCol, 1.0));
-        p.drawRect(plotRect);
-
         // 1:1 对齐原版 mCurveWindow.cpp:376 QFont(UiMetrics::uiFontFamily(), 10) (~13px 清晰黑字刻度)
         QFont tickFont(MxFunctions::UiMetrics::uiFontFamily());
         tickFont.setPixelSize(13);
@@ -525,6 +421,22 @@ namespace MxMotionUi
 
         p.setFont(tickFont);
 
+        double xMin = 0.0, xMax = 1.0, yMin = -1.0, yMax = 1.0;
+        activeBounds(xMin, xMax, yMin, yMax);
+        const auto yTicks = stateOrdinate(m_series) ?
+            MotionCurveTicks::stateAxis(yMin,yMax,computePlotRect().height(),p.fontMetrics().height()+4.) :
+            MotionCurveTicks::vertical(yMin,yMax,computePlotRect().height(),
+                                                       qMax(32.,p.fontMetrics().height()*3.6));
+        // 预留常规科学计数法的宽度。缩放过程中不因少了一位小数而平移横轴。
+        const int normalWidth = qMax(80,p.fontMetrics().horizontalAdvance(QStringLiteral("-0.00e-00"))+32);
+        m_axisGutter = m_hasCustomView ? qMax(m_axisGutter,normalWidth) : normalWidth;
+        for (const auto& tick : yTicks)
+            m_axisGutter = qMax(m_axisGutter,p.fontMetrics().horizontalAdvance(tick.label)+32);
+        const QRect plotRect = computePlotRect();
+        p.fillRect(plotRect, plotBg);
+        p.setPen(QPen(axisCol, 1.0));
+        p.drawRect(plotRect);
+
         if (m_series.isEmpty() || m_series.front().x.isEmpty())
         {
             p.setPen(dark ? QColor(148, 163, 184) : QColor(112, 126, 144));
@@ -534,14 +446,11 @@ namespace MxMotionUi
             return;
         }
 
-        double xMin = 0.0, xMax = 1.0, yMin = -1.0, yMax = 1.0;
-        activeBounds(xMin, xMax, yMin, yMax);
-
-        const int xTicks = 5;
-        const int yTicks = 4;
-        for (int i = 0; i <= xTicks; ++i)
+        const auto xTicks = MotionCurveTicks::horizontal(xMin,xMax,plotRect.width(),
+            plotRect.left()-18,width()-plotRect.right()-2,p.fontMetrics());
+        for (const auto& tick : xTicks)
         {
-            const double fx = static_cast<double>(i) / static_cast<double>(xTicks);
+            const double fx = tick.position;
             const int px = plotRect.left() + static_cast<int>(std::lround(fx * plotRect.width()));
             p.setPen(QPen(gridCol, 1.0, Qt::DotLine));
             p.drawLine(px, plotRect.top(), px, plotRect.bottom());
@@ -549,13 +458,13 @@ namespace MxMotionUi
             p.drawLine(px, plotRect.bottom(), px, plotRect.bottom() + 4);
 
             p.setPen(textCol);
-            const double xv = xMin + fx * (xMax - xMin);
-            p.drawText(QRect(px - 40, plotRect.bottom() + 5, 80, 18), Qt::AlignCenter, formatAxisNumber(xv));
+            p.drawText(QRectF(plotRect.left()+tick.left,plotRect.bottom()+5,tick.width,18),
+                       Qt::AlignCenter,tick.label);
         }
 
-        for (int j = 0; j <= yTicks; ++j)
+        for (const auto& tick : yTicks)
         {
-            const double fy = static_cast<double>(j) / static_cast<double>(yTicks);
+            const double fy = tick.position;
             const int py = plotRect.bottom() - static_cast<int>(std::lround(fy * plotRect.height()));
             p.setPen(QPen(gridCol, 1.0, Qt::DotLine));
             p.drawLine(plotRect.left(), py, plotRect.right(), py);
@@ -563,8 +472,7 @@ namespace MxMotionUi
             p.drawLine(plotRect.left() - 4, py, plotRect.left(), py);
 
             p.setPen(textCol);
-            const double yv = yMin + fy * (yMax - yMin);
-            p.drawText(QRect(18, py - 10, plotRect.left() - 24, 20), Qt::AlignRight | Qt::AlignVCenter, formatAxisNumber(yv));
+            p.drawText(QRect(24,py-10,plotRect.left()-30,20),Qt::AlignRight|Qt::AlignVCenter,tick.label);
         }
 
         if (yMin < 0.0 && yMax > 0.0)
@@ -581,12 +489,13 @@ namespace MxMotionUi
         for (const auto& s : m_series)
         {
             const int n = std::min(s.x.size(), s.y.size());
-            if (n < 2)
+            if (n == 0)
                 continue;
             QPainterPath path;
             bool started = false;
             int peakIdx = -1;
-            double peakAbs = -1.0;
+            // 分贝谱的最小值可能是零信号的显示下限。峰值用有符号的最大值。
+            double peakScore = std::numeric_limits<double>::lowest();
 
             for (int i = 0; i < n; ++i)
             {
@@ -595,16 +504,28 @@ namespace MxMotionUi
                     started = false;
                     continue;
                 }
-                const double fx = (s.x[i] - xMin) / (xMax - xMin);
-                const double fy = (s.y[i] - yMin) / (yMax - yMin);
+                const double fx = MotionCurveTicks::fraction(s.x[i],xMin,xMax);
+                const double fy = MotionCurveTicks::fraction(s.y[i],yMin,yMax);
                 const QPointF pt(plotRect.left() + fx * plotRect.width(),
                                  plotRect.bottom() - fy * plotRect.height());
                 if (!started) { path.moveTo(pt); started = true; }
-                else          { path.lineTo(pt); }
+                else {
+                    if (s.discrete && !s.xy) path.lineTo(pt.x(),path.currentPosition().y());
+                    path.lineTo(pt);
+                }
+                // 缺测两侧只有一个样本时也需可见，不作跨区间连线。
+                const bool alone=(!i || !std::isfinite(s.y[i-1]) || !std::isfinite(s.x[i-1])) &&
+                                 (i+1==n || !std::isfinite(s.y[i+1]) || !std::isfinite(s.x[i+1]));
+                if (alone) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(s.color);
+                    p.drawEllipse(pt,2.6,2.6);
+                }
 
-                if (std::abs(s.y[i]) > peakAbs)
+                const double score=s.unit=="dB"?s.y[i]:std::abs(s.y[i]);
+                if (!s.discrete && score > peakScore)
                 {
-                    peakAbs = std::abs(s.y[i]);
+                    peakScore = score;
                     peakIdx = i;
                 }
             }
@@ -615,8 +536,8 @@ namespace MxMotionUi
 
             if ((m_showPeakPins || s.showPeakPin) && peakIdx >= 0 && m_series.size() <= 4)
             {
-                const double fx = (s.x[peakIdx] - xMin) / (xMax - xMin);
-                const double fy = (s.y[peakIdx] - yMin) / (yMax - yMin);
+                const double fx = MotionCurveTicks::fraction(s.x[peakIdx],xMin,xMax);
+                const double fy = MotionCurveTicks::fraction(s.y[peakIdx],yMin,yMax);
                 const QPointF pkPt(plotRect.left() + fx * plotRect.width(),
                                    plotRect.bottom() - fy * plotRect.height());
                 p.setBrush(s.color);
@@ -628,18 +549,18 @@ namespace MxMotionUi
         // 同步三维动画回放红线游标
         if (m_showCursor && m_cursorX >= xMin && m_cursorX <= xMax)
         {
-            const double fx = (m_cursorX - xMin) / (xMax - xMin);
+            const double fx = MotionCurveTicks::fraction(m_cursorX,xMin,xMax);
             const int cx = plotRect.left() + static_cast<int>(std::lround(fx * plotRect.width()));
             p.setPen(QPen(QColor(232, 54, 68), 1.6));
             p.drawLine(cx, plotRect.top(), cx, plotRect.bottom());
 
             for (const auto& s : m_series)
             {
-                const int n0 = std::min(s.x.size(), s.y.size());
-                if (n0 >= 2 && s.x.front() <= s.x.back())
+                if (s.ordered && !s.xy)
                 {
-                    const double yVal = interpLinearSorted(s.x, s.y, m_cursorX);
-                    const double fy = (yVal - yMin) / (yMax - yMin);
+                    const double yVal = CurveSampler::valueAt(s.x,s.y,m_cursorX,s.discrete);
+                    if (!std::isfinite(yVal)) continue;
+                    const double fy = MotionCurveTicks::fraction(yVal,yMin,yMax);
                     const QPointF dot(cx, plotRect.bottom() - fy * plotRect.height());
                     p.setBrush(s.color);
                     p.setPen(QPen(Qt::white, 1.2));
@@ -664,34 +585,32 @@ namespace MxMotionUi
             p.drawLine(m_hoverPos.x(), plotRect.top(), m_hoverPos.x(), plotRect.bottom());
             p.drawLine(plotRect.left(), m_hoverPos.y(), plotRect.right(), m_hoverPos.y());
 
-            const double hoverX = xMin + (static_cast<double>(m_hoverPos.x() - plotRect.left()) / plotRect.width()) * (xMax - xMin);
+            const double hoverX = axisValue(xMin,xMax,double(m_hoverPos.x()-plotRect.left())/plotRect.width());
             QStringList tipLines;
-            tipLines << QStringLiteral("X = %1").arg(hoverX, 0, 'g', 5);
+            const double hoverY = axisValue(yMin,yMax,double(plotRect.bottom()-m_hoverPos.y())/plotRect.height());
             const int maxReadouts = std::min<int>(m_series.size(), 5);
             for (int si = 0; si < maxReadouts; ++si)
             {
                 const auto& s = m_series[si];
-                const int ns = std::min(s.x.size(), s.y.size());
-                if (ns < 1) continue;
-                int bestIdx = 0;
-                double bestDx = std::numeric_limits<double>::max();
-                for (int k = 0; k < ns; ++k)
-                {
-                    const double dx = std::abs(s.x[k] - hoverX);
-                    if (dx < bestDx) { bestDx = dx; bestIdx = k; }
-                }
-                const double fx = (s.x[bestIdx] - xMin) / (xMax - xMin);
-                const double fy = (s.y[bestIdx] - yMin) / (yMax - yMin);
+                const int bestIdx = CurveSampler::nearest(s,hoverX,hoverY,plotRect.width()/(xMax-xMin),
+                                                           plotRect.height()/(yMax-yMin));
+                if (bestIdx < 0) continue;
+                const double fx = MotionCurveTicks::fraction(s.x[bestIdx],xMin,xMax);
+                const double fy = MotionCurveTicks::fraction(s.y[bestIdx],yMin,yMax);
                 const QPointF pt(plotRect.left() + fx * plotRect.width(),
                                  plotRect.bottom() - fy * plotRect.height());
                 p.setBrush(s.color);
                 p.setPen(QPen(Qt::white, 1.0));
                 p.drawEllipse(pt, 3.2, 3.2);
 
-                const QString shortName = p.fontMetrics().elidedText(s.title, Qt::ElideRight, 155);
-                tipLines << QStringLiteral("%1: %2").arg(shortName).arg(s.y[bestIdx], 0, 'g', 5);
+                const auto value = s.discrete ? MotionCurveTicks::stateLabel(s.y[bestIdx])
+                                              : QString::number(s.y[bestIdx],'g',9);
+                const auto pair = QStringLiteral("  (%1, %2)").arg(s.x[bestIdx],0,'g',9).arg(value);
+                const int available = qBound(0,width()-24-p.fontMetrics().horizontalAdvance(pair),155);
+                tipLines << p.fontMetrics().elidedText(s.title,Qt::ElideMiddle,available) + pair;
             }
 
+            if (tipLines.isEmpty()) tipLines << QStringLiteral("当前范围无采样点");
             int maxW = 0;
             for (const QString& ln : tipLines)
                 maxW = std::max(maxW, p.fontMetrics().horizontalAdvance(ln));
@@ -703,7 +622,7 @@ namespace MxMotionUi
             if (bx + boxW > plotRect.right() - 4) bx = m_hoverPos.x() - boxW - 12;
             if (by + boxH > plotRect.bottom() - 4) by = m_hoverPos.y() - boxH - 12;
 
-            const QRect card(bx, by, boxW, boxH);
+            const QRect card(std::max(0,bx),std::max(0,by),boxW,boxH);
             p.setPen(QPen(gridCol, 1.0));
             p.setBrush(dark ? QColor(20, 26, 36, 228) : QColor(255, 255, 255, 236));
             p.drawRoundedRect(card, 4, 4);
@@ -714,28 +633,34 @@ namespace MxMotionUi
         }
         p.restore();
 
-        // 右上角多曲线图例条（12px 规范 UI 字体）
-        p.setFont(legendFont);
-        int lx = plotRect.right() - 10;
-        for (int si = m_series.size() - 1; si >= 0; --si)
-        {
-            const QString t = p.fontMetrics().elidedText(m_series[si].title, Qt::ElideRight, 180);
-            const int tw = p.fontMetrics().horizontalAdvance(t);
-            lx -= (tw + 22);
-            if (lx < plotRect.left() + 8)
-                break;
-            p.setPen(QPen(m_series[si].color, 2.3, m_series[si].dashed ? Qt::DashLine : Qt::SolidLine));
-            p.drawLine(lx, plotRect.top() + 12, lx + 14, plotRect.top() + 12);
-            p.setPen(textCol);
-            p.drawText(lx + 18, plotRect.top() + 16, t);
-            lx -= 12;
-        }
-
-        // X 轴标题与左侧竖排旋转 Y 轴标题（13px DemiBold 黑字，对齐原版 QwtPlot 坐标轴标题）
+        // 图例和横轴标题共用绘图区下方的独立一行，缩放时不遮盖曲线或读数卡片。
         p.setFont(axisTitleFont);
         p.setPen(textCol);
-        p.drawText(QRect(plotRect.left(), plotRect.bottom() + 23, plotRect.width(), 18),
-                   Qt::AlignCenter, m_xTitle);
+        const int footerY = plotRect.bottom()+24;
+        const int titleWidth = qMin(plotRect.width()/3,p.fontMetrics().horizontalAdvance(m_xTitle)+6);
+        p.drawText(QRect(plotRect.left(),footerY,titleWidth,18),Qt::AlignLeft|Qt::AlignVCenter,
+                   p.fontMetrics().elidedText(m_xTitle,Qt::ElideMiddle,titleWidth));
+        p.setFont(legendFont);
+        const int available = qMax(0,plotRect.width()-titleWidth-8);
+        const int total = m_series.size();
+        int shown = qMin(total,available/94);
+        const int more = shown < total ? p.fontMetrics().horizontalAdvance(QString("+%1").arg(total))+12 : 0;
+        if (shown == 0 && available-more >= 52) shown = 1;
+        const int slotWidth = shown ? qMin(230,(available-more)/shown) : 0;
+        for (int i=0; i<shown; ++i) {
+            const auto& series = m_series[i];
+            const int lx = plotRect.right()-more-(shown-i)*slotWidth;
+            p.setPen(QPen(series.color,2.3,series.dashed ? Qt::DashLine : Qt::SolidLine));
+            p.drawLine(lx,footerY+9,lx+14,footerY+9);
+            p.setPen(textCol);
+            const auto text = p.fontMetrics().elidedText(series.title,Qt::ElideMiddle,slotWidth-24);
+            p.drawText(QRect(lx+19,footerY,slotWidth-23,18),Qt::AlignLeft|Qt::AlignVCenter,text);
+        }
+        if (shown < total && available >= more)
+            p.drawText(QRect(plotRect.right()-more,footerY,more,18),Qt::AlignRight|Qt::AlignVCenter,
+                       QString("+%1").arg(total-shown));
+
+        p.setFont(axisTitleFont);
 
         if (!m_yTitle.trimmed().isEmpty())
         {
@@ -759,24 +684,45 @@ namespace MxMotionUi
         rootLay->setContentsMargins(8, 4, 8, 4);
         rootLay->setSpacing(4);
 
-        auto* topBar = new QHBoxLayout();
-        topBar->setSpacing(5);
+        auto* topBar = new CurveToolRows(this);
 
-        auto* chLbl = new QLabel(QStringLiteral("通道:"), this);
-        m_channelCombo = new QComboBox(this);
+        auto* chLbl = new QLabel(QStringLiteral("通道"), this);
+        m_channelCombo = new CurveCombo(this);
+        m_channelCombo->setObjectName(QStringLiteral("motionQuickCurveChannelCombo"));
+        m_channelCombo->setEditable(true);
+        m_channelCombo->setInsertPolicy(QComboBox::NoInsert);
+        m_channelCombo->setToolTip(QStringLiteral("输入对象名、物理量或分量查找通道。可在曲线配置中分级选择。"));
+        m_channelCombo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+        m_channelCombo->completer()->setFilterMode(Qt::MatchContains);
+        m_channelCombo->completer()->setMaxVisibleItems(8);
+        m_channelCombo->completer()->setCompletionMode(QCompleter::PopupCompletion);
+        connect(m_channelCombo->lineEdit(), &QLineEdit::editingFinished, this, [this] {
+            QTimer::singleShot(0, this, [this] {
+                auto* edit = m_channelCombo->lineEdit();
+                if (!edit || m_channelCombo->completer()->popup()->isVisible())
+                    return;
+                edit->setText(m_channelCombo->itemText(m_channelCombo->currentIndex()));
+                edit->setCursorPosition(0);
+            });
+        });
         m_channelCombo->setMinimumWidth(180);
-        m_channelCombo->setMaximumWidth(310);
+        m_channelCombo->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        chLbl->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred);
         m_channelCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 
         const QString compactBtnCss = QStringLiteral("QPushButton { min-width: 0px; padding: 0 8px; }");
 
         m_btnAddOverlay = new QPushButton(QStringLiteral("+ 叠加"), this);
+        m_btnAddOverlay->setObjectName("motionQuickCurveOverlay");
         m_btnAddOverlay->setToolTip(QStringLiteral("将当前下拉框选中的响应通道叠加至同屏对比"));
-        m_btnAddOverlay->setFixedHeight(23);
+        m_btnAddOverlay->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
         m_btnAddOverlay->setStyleSheet(compactBtnCss);
 
-        m_modeCombo = new QComboBox(this);
-        m_modeCombo->setFixedHeight(23);
+        m_modeCombo = new CurveCombo(this);
+        m_modeCombo->setObjectName("motionQuickCurveMode");
+        m_modeCombo->setMinimumWidth(QFontMetrics(m_modeCombo->font()).horizontalAdvance(QStringLiteral("功率谱密度 PSD")) +
+                                     MxFunctions::UiMetrics::controlHeight() + 8);
+        m_modeCombo->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
         m_modeCombo->addItem(QStringLiteral("时程响应"),           static_cast<int>(SignalProcessMode::TimeDomain));
         m_modeCombo->addItem(QStringLiteral("FFT 幅值谱"),         static_cast<int>(SignalProcessMode::FftAmplitude));
         m_modeCombo->addItem(QStringLiteral("FFT 分贝谱 dB"),     static_cast<int>(SignalProcessMode::FftDb));
@@ -785,41 +731,45 @@ namespace MxMotionUi
         m_modeCombo->addItem(QStringLiteral("二阶导数 d²y/dt²"),   static_cast<int>(SignalProcessMode::SecondDerivative));
         m_modeCombo->addItem(QStringLiteral("累积积分 ∫y dt"),     static_cast<int>(SignalProcessMode::CumulativeIntegral));
         m_modeCombo->addItem(QStringLiteral("巴特沃斯低通滤波"),   static_cast<int>(SignalProcessMode::LowPassButterworth));
-        m_modeCombo->addItem(QStringLiteral("滑动平均平滑"),       static_cast<int>(SignalProcessMode::MovingAverage));
+        m_modeCombo->addItem(QStringLiteral("移动平均"),       static_cast<int>(SignalProcessMode::MovingAverage));
 
         m_btnResetZoom = new QPushButton(QStringLiteral("重置视图"), this);
         m_btnResetZoom->setToolTip(QStringLiteral("恢复曲线自动全幅缩放，支持滚轮缩放、Shift+左键框选放大、右键拖拽平移与双击复位"));
-        m_btnResetZoom->setFixedHeight(23);
+        m_btnResetZoom->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
         m_btnResetZoom->setStyleSheet(compactBtnCss);
         m_btnResetZoom->setEnabled(false);
 
         m_btnConfigPanel = new QPushButton(QStringLiteral("曲线配置…"), this);
         m_btnConfigPanel->setToolTip(QStringLiteral("打开结果响应曲线、信号处理、滤波与试验数据对比配置面板"));
-        m_btnConfigPanel->setFixedHeight(23);
+        m_btnConfigPanel->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
         m_btnConfigPanel->setStyleSheet(compactBtnCss);
 
         m_btnExportCsv = new QPushButton(QStringLiteral("导出 CSV"), this);
         m_btnExportCsv->setToolTip(QStringLiteral("将当前绘图窗中的全部可见曲线数据导出为 UTF-8 BOM CSV 文件"));
-        m_btnExportCsv->setFixedHeight(23);
+        m_btnExportCsv->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
         m_btnExportCsv->setStyleSheet(compactBtnCss);
 
         m_btnExportImg = new QPushButton(QStringLiteral("导出图表"), this);
         m_btnExportImg->setToolTip(QStringLiteral("导出出版级 PNG / SVG 矢量图 / PDF 曲线图表"));
-        m_btnExportImg->setFixedHeight(23);
+        m_btnExportImg->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
         m_btnExportImg->setStyleSheet(compactBtnCss);
 
         m_statsLabel = new QLabel(QStringLiteral("就绪"), this);
+        m_statsLabel->setObjectName("mxCurveReadout");
+        m_statsLabel->setMinimumWidth(0);
+        m_statsLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
-        topBar->addWidget(chLbl);
-        topBar->addWidget(m_channelCombo, 1);
-        topBar->addWidget(m_btnAddOverlay);
-        topBar->addWidget(m_modeCombo);
-        topBar->addWidget(m_btnResetZoom);
-        topBar->addWidget(m_btnConfigPanel);
-        topBar->addWidget(m_btnExportCsv);
-        topBar->addWidget(m_btnExportImg);
-        topBar->addSpacing(6);
-        topBar->addWidget(m_statsLabel, 1);
+        m_channelCaption=chLbl;
+        topBar->channels->addWidget(chLbl);
+        topBar->channels->addWidget(m_channelCombo, 1);
+        topBar->channels->addWidget(m_btnAddOverlay);
+        topBar->channels->addWidget(m_modeCombo);
+        topBar->commands->addWidget(m_btnResetZoom);
+        topBar->commands->addWidget(m_btnConfigPanel);
+        topBar->commands->addWidget(m_btnExportCsv);
+        topBar->commands->addWidget(m_btnExportImg);
+        topBar->commands->addSpacing(6);
+        topBar->commands->addWidget(m_statsLabel, 1);
 
         m_canvas = new MxScientificPlotCanvas(this);
         rootLay->addLayout(topBar);
@@ -848,9 +798,7 @@ namespace MxMotionUi
         });
 
         connect(m_modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
-            m_processMode = static_cast<SignalProcessMode>(m_modeCombo->currentData().toInt());
-            m_canvas->resetZoomView();
-            rebuildActivePlot();
+            setSignalProcessMode(static_cast<SignalProcessMode>(m_modeCombo->currentData().toInt()));
         });
 
         connect(m_btnResetZoom, &QPushButton::clicked, m_canvas, &MxScientificPlotCanvas::resetZoomView);
@@ -873,22 +821,56 @@ namespace MxMotionUi
         });
 
         connect(m_canvas, &MxScientificPlotCanvas::cursorScrubRequested, this, [this](double xVal) {
-            if (m_processMode == SignalProcessMode::TimeDomain && m_xAxisChannelIdx < 0)
+            if (hasCableHistory() || (m_processMode == SignalProcessMode::TimeDomain && m_xAxisChannelIdx < 0))
                 emit timeScrubRequested(xVal);
         });
     }
 
+    void MxMotionPlotDockWidget::resetHistoryControls()
+    {
+        for (QWidget* w:QList<QWidget*>{m_channelCaption,m_channelCombo,m_btnAddOverlay,m_modeCombo,m_btnConfigPanel})
+            w->setVisible(!hasCableHistory());
+        m_canvas->resetZoomView();
+    }
+
+    bool MxMotionPlotDockWidget::displayCableHistory(const MxMotionExt::CableHistory* lines)
+    {
+        if (lines && !lines->valid()) return false;
+        if (!lines && !hasCableHistory()) return true;
+        m_inspection.clear();
+        if (lines) for (int i=0;i<lines->titles.size();++i) {
+            PlotSeriesData item;
+            item.x=lines->times[i];item.y=lines->values[i];item.ordered=true;
+            item.title=lines->titles[i];item.unit=lines->unit;item.color=lines->colors[i];
+            m_inspection.append(std::move(item));
+        }
+        resetHistoryControls();
+        rebuildActivePlot();
+        return true;
+    }
+
     void MxMotionPlotDockWidget::clearPlot()
     {
+        if (hasCableHistory()) {m_inspection.clear();resetHistoryControls();}
+        m_displayScenarioId=-1;
+        m_recordedStep=0.;
+        m_processingIssue.clear();
+        m_targetIsState=false;
+        m_targetStateText.clear();
+        m_displayRun.clear();
         m_channels.clear();
         m_overlays.clear();
         m_renderedSeries.clear();
         m_allStats.clear();
+        m_analysisTargetUid = -1;
+        m_lastStats = {};
+        m_lastFft = {};
         m_lastTestComp = {};
         m_channelCombo->clear();
         m_canvas->resetZoomView();
         m_canvas->setSeries({}, QStringLiteral("时间 / s"), QStringLiteral("幅值"));
         m_statsLabel->setText(QStringLiteral("暂无曲线数据"));
+        m_statsLabel->setToolTip({});
         emit curvesUpdated();
     }
 
@@ -899,9 +881,17 @@ namespace MxMotionUi
         const QVector<double>& hotspotTimes,
         const QVector<double>& hotspotValues)
     {
+        if (hasCableHistory()) {m_inspection.clear();resetHistoryControls();}
+        m_displayScenarioId=result.scenarioId;
+        // 只使用本次求解的设置。可编辑方案、平均帧间隔和试验时标均不能替代。
+        m_recordedStep=m_namedDoc ? m_namedDoc->entity("scenarios",result.scenarioId).value("stepSize").toDouble() : 0.;
+        if (!std::isfinite(m_recordedStep) || m_recordedStep<=0.) m_recordedStep=0.;
+        m_displayRun=result.runId;
         m_channels.clear();
         m_overlays.clear();
         m_xAxisChannelIdx = -1;
+        m_analysisTargetUid = -1;
+        m_targetSpectrum = false;
         m_lastTestComp = {};
         QSignalBlocker blk(m_channelCombo);
         m_channelCombo->clear();
@@ -912,12 +902,12 @@ namespace MxMotionUi
         auto lookupEntityName = [this](const QString& col, int id, const QString& fallbackPrefix) -> QString {
             if (m_namedDoc)
             {
-                const QJsonObject o = m_namedDoc->entity(col, id);
+                const QJsonObject o = MotionOcc::resultEntity(*m_namedDoc,m_displayScenarioId,col,id);
                 const QString n = o.value(QStringLiteral("name")).toString().trimmed();
                 if (!n.isEmpty())
                     return n;
             }
-            return QStringLiteral("%1 #%2").arg(fallbackPrefix).arg(id + 1);
+            return QStringLiteral("%1 #%2").arg(fallbackPrefix).arg(col=="actions" ? id : id + 1);
         };
 
         auto pushChannel = [&](const QString& domKey,
@@ -929,12 +919,13 @@ namespace MxMotionUi
                                const QString& unit,
                                const QVector<double>& tVec,
                                const QVector<double>& yVec,
-                               const QColor& col = QColor()) {
+                               const QColor& col = QColor(),const QString& source={}) {
             if (tVec.size() < 2 || tVec.size() != yVec.size())
                 return;
             DiscoveredChannelInfo info;
             info.flatIndex     = m_channels.size();
             info.domainKey     = domKey;
+            info.sourceType    = source.isEmpty() ? domKey : source;
             info.domainLabel   = domLbl;
             info.entityId      = entId;
             info.entityLabel   = entLbl;
@@ -970,76 +961,30 @@ namespace MxMotionUi
         }
 
         // 1. 提取底层原生结果通道（运动副 I/J 端约束反力/反力矩、驱动力、弹簧力、接触力、传感器、PID 控制器、机电液压力流量电流等）
-        static const QMap<QString, QPair<QString, QString>> kDomainMap{
-            {QStringLiteral("bodies"),              {QStringLiteral("bodies"),       QStringLiteral("运动体")}},
-            {QStringLiteral("joints"),              {QStringLiteral("joints"),       QStringLiteral("运动副")}},
-            {QStringLiteral("couplings"),           {QStringLiteral("joints"),       QStringLiteral("耦合副")}},
-            {QStringLiteral("drives"),              {QStringLiteral("drives"),       QStringLiteral("驱动")}},
-            {QStringLiteral("bodyDrives"),          {QStringLiteral("drives"),       QStringLiteral("运动体驱动")}},
-            {QStringLiteral("springs"),             {QStringLiteral("springs"),      QStringLiteral("弹簧")}},
-            {QStringLiteral("tensionCables"),       {QStringLiteral("springs"),      QStringLiteral("绳索滑轮")}},
-            {QStringLiteral("softStops"),           {QStringLiteral("springs"),      QStringLiteral("单向软限位")}},
-            {QStringLiteral("vectorForces"),        {QStringLiteral("forces"),       QStringLiteral("力元")}},
-            {QStringLiteral("scalarForces"),        {QStringLiteral("forces"),       QStringLiteral("单向力")}},
-            {QStringLiteral("scalarTorques"),       {QStringLiteral("forces"),       QStringLiteral("单向力矩")}},
-            {QStringLiteral("threePointForces"),    {QStringLiteral("forces"),       QStringLiteral("三点力")}},
-            {QStringLiteral("threePointTorques"),   {QStringLiteral("forces"),       QStringLiteral("三点力矩")}},
-            {QStringLiteral("contacts"),            {QStringLiteral("contacts"),     QStringLiteral("接触对")}},
-            {QStringLiteral("autoFlexBodies"),      {QStringLiteral("flex"),         QStringLiteral("自动柔性体")}},
-            {QStringLiteral("importedMnfBodies"),   {QStringLiteral("flex"),         QStringLiteral("模态柔性体")}},
-            {QStringLiteral("markers"),             {QStringLiteral("markers"),      QStringLiteral("标记点")}},
-            {QStringLiteral("sensors"),             {QStringLiteral("control"),      QStringLiteral("传感器")}},
-            {QStringLiteral("controllers"),         {QStringLiteral("control"),      QStringLiteral("PID控制器")}},
-            {QStringLiteral("controlInputs"),       {QStringLiteral("control"),      QStringLiteral("控制输入")}},
-            {QStringLiteral("hydraulicCylinders"),  {QStringLiteral("multiphysics"), QStringLiteral("液压缸")}},
-            {QStringLiteral("hydraulicMotors"),     {QStringLiteral("multiphysics"), QStringLiteral("液压马达")}},
-            {QStringLiteral("hydraulicNodes"),      {QStringLiteral("multiphysics"), QStringLiteral("液压节点")}},
-            {QStringLiteral("hydraulicComponents"), {QStringLiteral("multiphysics"), QStringLiteral("液压元件")}},
-            {QStringLiteral("electricMotors"),      {QStringLiteral("multiphysics"), QStringLiteral("伺服电机")}},
-            {QStringLiteral("inverters"),           {QStringLiteral("multiphysics"), QStringLiteral("伺服逆变器")}},
-            {QStringLiteral("powerSupplies"),       {QStringLiteral("multiphysics"), QStringLiteral("直流电源")}},
-            {QStringLiteral("ehaActuators"),        {QStringLiteral("multiphysics"), QStringLiteral("电液EHA")}},
-            {QStringLiteral("emaActuators"),        {QStringLiteral("multiphysics"), QStringLiteral("机电EMA")}}
+        const auto& kDomainMap=resultDomainNames();
+        // 旧曲线键后缀 _J 代表动作端。原始反力/力矩作用于基本体 J，关于 J 点。
+        // 只使用本批结果的同一运动副和同一时间网格，不用当前编辑状态反推旧位置。
+        using Raw=MotionOcc::ResultChannel;
+        struct JointData {
+            const Raw *i=nullptr,*j=nullptr,*force=nullptr;
+            bool ambiguous=false;
         };
-        static const QMap<QString, QString> kVarNames{
-            {QStringLiteral("Position"),            QStringLiteral("质心位置")},
-            {QStringLiteral("Displacement"),        QStringLiteral("质心位移")},
-            {QStringLiteral("Rotation"),            QStringLiteral("姿态欧拉角")},
-            {QStringLiteral("Velocity"),            QStringLiteral("线速度")},
-            {QStringLiteral("Acceleration"),        QStringLiteral("线加速度")},
-            {QStringLiteral("AngularVelocity"),     QStringLiteral("角速度")},
-            {QStringLiteral("AngularAcceleration"), QStringLiteral("角加速度")},
-            {QStringLiteral("Coordinate"),          QStringLiteral("广义位移/转角")},
-            {QStringLiteral("Speed"),               QStringLiteral("广义速度")},
-            {QStringLiteral("ReactionForce"),       QStringLiteral("全局系基本体反力")},
-            {QStringLiteral("ReactionTorque"),      QStringLiteral("全局系基本体反力矩")},
-            {QStringLiteral("JointReactionForce"),  QStringLiteral("副参考系动作体反力")},
-            {QStringLiteral("JointReactionTorque"), QStringLiteral("副参考系动作体反力矩")},
-            {QStringLiteral("ActuationForce"),      QStringLiteral("驱动力")},
-            {QStringLiteral("ActuationTorque"),     QStringLiteral("驱动力矩")},
-            {QStringLiteral("ImposedValue"),        QStringLiteral("给定驱动量")},
-            {QStringLiteral("SpringForce"),         QStringLiteral("弹簧恢复力")},
-            {QStringLiteral("Deformation"),         QStringLiteral("变形量")},
-            {QStringLiteral("Magnitude"),           QStringLiteral("力元幅值")},
-            {QStringLiteral("Engaged"),             QStringLiteral("限位接触标志")},
-            {QStringLiteral("NormalForce"),         QStringLiteral("接触法向力")},
-            {QStringLiteral("FrictionForce"),       QStringLiteral("接触切向摩擦力")},
-            {QStringLiteral("Pressure"),            QStringLiteral("腔室压力")},
-            {QStringLiteral("FlowRate"),            QStringLiteral("体积流量")},
-            {QStringLiteral("CylinderForce"),       QStringLiteral("液压缸推力")},
-            {QStringLiteral("Target"),              QStringLiteral("设定目标")},
-            {QStringLiteral("Feedback"),            QStringLiteral("测量反馈")},
-            {QStringLiteral("Error"),               QStringLiteral("控制跟踪误差")},
-            {QStringLiteral("Output"),              QStringLiteral("控制输出")},
-            {QStringLiteral("KineticEnergy"),       QStringLiteral("总动能")},
-            {QStringLiteral("PotentialEnergy"),     QStringLiteral("重力势能变化")}
-        };
+        QHash<int,JointData> jointData;
+        for (const auto& v:result.channels) {
+            if (v.sourceType!="joints" || (v.variable!="Position" && v.variable!="PositionJ"
+                                          && v.variable!="ReactionForce")) continue;
+            auto& set=jointData[v.sourceId];
+            auto& slot=v.variable=="Position"?set.i:(v.variable=="PositionJ"?set.j:set.force);
+            if (slot) set.ambiguous=true;
+            slot=&v;
+        }
+
 
         for (const auto& ch : result.channels)
         {
             const int comps = std::max(1, ch.components);
             const int nFrames = static_cast<int>(ch.values.size()) / comps;
-            if (nFrames < 2 || nFrames > frameTimes.size())
+            if (nFrames < 2 || nFrames > frameTimes.size() || ch.components<1 || ch.values.size()%std::size_t(comps)!=0)
                 continue;
 
             QVector<double> tSub(nFrames);
@@ -1048,7 +993,7 @@ namespace MxMotionUi
 
             const auto domPair = kDomainMap.value(ch.sourceType, {ch.sourceType, ch.sourceType});
             const QString entName = lookupEntityName(ch.sourceType, ch.sourceId, domPair.second);
-            const QString baseVar = kVarNames.value(ch.variable, ch.variable);
+            const QString baseVar = resultVariableLabel(ch.sourceType,ch.variable);
 
             for (int c = 0; c < comps; ++c)
             {
@@ -1066,10 +1011,10 @@ namespace MxMotionUi
                 for (int f = 0; f < nFrames; ++f)
                     yVec[f] = ch.values[static_cast<std::size_t>(f * comps + c)];
                 pushChannel(domPair.first, domPair.second, ch.sourceId, entName,
-                            ch.variable + compSuffix, baseVar + compSuffix, ch.unit, tSub, yVec);
+                            ch.variable + compSuffix, baseVar + compSuffix, ch.unit, tSub, yVec,QColor(),ch.sourceType);
             }
 
-            // 对三维矢量反力/反力矩自动补齐合成幅值与 J 端反作用力幅值
+            // 补齐三维矢量幅值及运动副动作端的全局分量
             if (comps == 3)
             {
                 QVector<double> magVec(nFrames);
@@ -1081,104 +1026,51 @@ namespace MxMotionUi
                     magVec[f] = std::sqrt(vx * vx + vy * vy + vz * vz);
                 }
                 pushChannel(domPair.first, domPair.second, ch.sourceId, entName,
-                            ch.variable + QStringLiteral(".Mag"), baseVar + QStringLiteral("幅值"), ch.unit, tSub, magVec);
+                            ch.variable + QStringLiteral(".Mag"), baseVar + QStringLiteral("幅值"), ch.unit, tSub, magVec,QColor(),ch.sourceType);
 
                 if (ch.sourceType == QLatin1String("joints") &&
                     (ch.variable == QLatin1String("ReactionForce") || ch.variable == QLatin1String("ReactionTorque")))
                 {
-                    const QString jVarName = (ch.variable == QLatin1String("ReactionForce"))
-                        ? QStringLiteral("全局系动作体反力")
-                        : QStringLiteral("全局系动作体反力矩");
-                    for (int c = 0; c < 3; ++c)
-                    {
-                        const char* axes[3] = {".X", ".Y", ".Z"};
-                        QVector<double> jComp(nFrames);
-                        for (int f = 0; f < nFrames; ++f)
-                            jComp[f] = -ch.values[static_cast<std::size_t>(f * 3 + c)];
-                        pushChannel(domPair.first, domPair.second, ch.sourceId, entName,
-                                    ch.variable + QStringLiteral("_J") + QString::fromLatin1(axes[c]),
-                                    jVarName + QString::fromLatin1(axes[c]), ch.unit, tSub, jComp);
+                    const bool moment=ch.variable=="ReactionTorque";
+                    const auto d=jointData.value(ch.sourceId);
+                    const auto matching=[&](const Raw* c,const QString& unit) {
+                        return c && c->components==3 && c->unit==unit && c->values.size()==ch.values.size();
+                    };
+                    // 缺少任一力臂输入时不提供换点后的力矩，原始 J 端数据仍可查看。
+                    if (moment && (d.ambiguous || ch.unit!=QStringLiteral("N·mm") || !matching(d.i,"mm") ||
+                                   !matching(d.j,"mm") || !matching(d.force,"N"))) continue;
+                    QVector<double> onI[3];
+                    for (auto& column:onI) column.resize(nFrames);
+                    QVector<double> magnitude(nFrames);
+                    bool finite=true;
+                    for (int f=0;f<nFrames && finite;++f) {
+                        const auto base=std::size_t(f)*3;
+                        for (int c=0;c<3;++c) {
+                            double value=-ch.values[base+c];
+                            if (moment) {
+                                // M_I = -M_J + (p_I-p_J) × F_J，单位 N·mm。
+                                const auto a=base+(c+1)%3,b=base+(c+2)%3;
+                                value+=(d.i->values[a]-d.j->values[a])*d.force->values[b]
+                                      -(d.i->values[b]-d.j->values[b])*d.force->values[a];
+                            }
+                            onI[c][f]=value;
+                        }
+                        magnitude[f]=std::hypot(onI[0][f],onI[1][f],onI[2][f]);
+                        finite=std::isfinite(magnitude[f]);
+                    }
+                    if (!finite) continue;
+                    const auto label=moment?QStringLiteral("全局系动作体反力矩"):QStringLiteral("全局系动作体反力");
+                    constexpr const char* axes[]={".X",".Y",".Z",".Mag"};
+                    for (int c=0;c<4;++c) {
+                        const auto suffix=QString::fromLatin1(axes[c]);
+                        pushChannel(domPair.first,domPair.second,ch.sourceId,entName,
+                                    ch.variable+"_J"+suffix,label+(c==3?QStringLiteral("幅值"):suffix),
+                                    ch.unit,tSub,c==3?magnitude:onI[c],QColor(),ch.sourceType);
                     }
                 }
             }
 
-            // 对关节驱动自动计算瞬时输出机械功率 P = T·ω 或 P = F·v (W)，支持三维驱动力矩/驱动力矢量沿运动副轴向投影
-            if (ch.sourceType == QLatin1String("drives") && m_namedDoc && !result.frames.empty() &&
-                (comps == 1 || comps == 3))
-            {
-                const QJsonObject drvObj = m_namedDoc->entity(QStringLiteral("drives"), ch.sourceId);
-                const int targetJid = drvObj.value(QStringLiteral("targetJointId")).toInt(-1);
-                const QString mType = drvObj.value(QStringLiteral("motionType")).toString(QStringLiteral("Rotation"));
-                const bool isMatchingEffortChan =
-                    (mType == QLatin1String("Rotation") && ch.variable == QLatin1String("ActuationTorque")) ||
-                    (mType != QLatin1String("Rotation") && ch.variable == QLatin1String("ActuationForce"));
-                if (targetJid >= 0 && isMatchingEffortChan)
-                {
-                    const QJsonObject jObj = m_namedDoc->entity(QStringLiteral("joints"), targetJid);
-                    const QJsonObject axObj = jObj.value(QStringLiteral("axis")).toObject();
-                    QVector3D axis0(float(axObj.value(QStringLiteral("x")).toDouble(0.0)),
-                                    float(axObj.value(QStringLiteral("y")).toDouble(0.0)),
-                                    float(axObj.value(QStringLiteral("z")).toDouble(1.0)));
-                    if (axis0.lengthSquared() < 1.0e-8f) axis0 = QVector3D(0, 0, 1);
-                    axis0.normalize();
-                    const int baseBid = jObj.value(QStringLiteral("baseBodyId")).toInt(-1);
-
-                    QVector<double> pwrW(nFrames, 0.0);
-                    bool foundJ = false;
-                    for (int f = 0; f < nFrames && f < static_cast<int>(result.frames.size()); ++f)
-                    {
-                        const auto& fr = result.frames[static_cast<std::size_t>(f)];
-                        QVector3D axisW = axis0;
-                        if (baseBid >= 0)
-                        {
-                            for (const auto& bs : fr.bodies)
-                            {
-                                if (bs.bodyId == baseBid)
-                                {
-                                    QQuaternion qb(float(bs.rotation[0]), float(bs.rotation[1]),
-                                                   float(bs.rotation[2]), float(bs.rotation[3]));
-                                    if (qb.lengthSquared() > 1.0e-6f)
-                                        axisW = qb.normalized().rotatedVector(axis0).normalized();
-                                    break;
-                                }
-                            }
-                        }
-
-                        double axialEffort = 0.0;
-                        if (comps == 1)
-                        {
-                            axialEffort = ch.values[static_cast<std::size_t>(f)];
-                        }
-                        else
-                        {
-                            const QVector3D effVec(float(ch.values[static_cast<std::size_t>(f * 3 + 0)]),
-                                                   float(ch.values[static_cast<std::size_t>(f * 3 + 1)]),
-                                                   float(ch.values[static_cast<std::size_t>(f * 3 + 2)]));
-                            axialEffort = static_cast<double>(QVector3D::dotProduct(effVec, axisW));
-                        }
-
-                        for (const auto& js : fr.joints)
-                        {
-                            if (js.jointId == targetJid)
-                            {
-                                foundJ = true;
-                                // 旋转驱动: T [N·mm] * omega [deg/s * pi/180] * 1e-3 = W；平移驱动: F [N] * v [mm/s] * 1e-3 = W
-                                const double rateSi = (mType == QLatin1String("Rotation"))
-                                    ? (js.speed * kPi / 180.0)
-                                    : js.speed;
-                                pwrW[f] = axialEffort * rateSi * 1.0e-3;
-                                break;
-                            }
-                        }
-                    }
-                    if (foundJ)
-                    {
-                        pushChannel(QStringLiteral("drives"), QStringLiteral("驱动"), ch.sourceId, entName,
-                                    QStringLiteral("MechanicalPower"), QStringLiteral("驱动瞬时功率"),
-                                    QStringLiteral("W"), tSub, pwrW);
-                    }
-                }
-            }
+            // 两类驱动都从求解结果读取机械输出功率，避免用当前装配轴重算历史数据。
         }
 
         // 2. 提取运动副广义位移与速度时程
@@ -1193,16 +1085,25 @@ namespace MxMotionUi
                 spdY.reserve(frameTimes.size());
                 for (const auto& f : result.frames)
                 {
-                    if (j < f.joints.size())
+                    if (j < f.joints.size() && f.joints[j].jointId==jid)
                     {
                         posY.push_back(f.joints[j].position);
                         spdY.push_back(f.joints[j].speed);
                     }
                 }
+                QString coordinateUnit, rateUnit;
+                for (const auto& channel : result.channels) {
+                    if (channel.sourceType != "joints" || channel.sourceId != jid) continue;
+                    if (channel.variable == "Coordinate") coordinateUnit = channel.unit;
+                    if (channel.variable == "Rate") rateUnit = channel.unit;
+                }
+                const auto type = m_namedDoc ? m_namedDoc->entity(QStringLiteral("joints"),jid).value("jointType").toString()
+                                             : QString();
+                const auto units = CurveSampler::jointUnits(coordinateUnit,rateUnit,type);
                 pushChannel(QStringLiteral("joints"), QStringLiteral("运动副"), jid, jName,
-                            QStringLiteral("JointCoord"), QStringLiteral("广义位移/转角"), QStringLiteral("deg/mm"), frameTimes, posY);
+                            QStringLiteral("JointCoord"), QStringLiteral("广义位移/转角"), units.position, frameTimes, posY);
                 pushChannel(QStringLiteral("joints"), QStringLiteral("运动副"), jid, jName,
-                            QStringLiteral("JointSpeed"), QStringLiteral("广义速度"), QStringLiteral("deg/s"), frameTimes, spdY);
+                            QStringLiteral("JointSpeed"), QStringLiteral("广义速度"), units.speed, frameTimes, spdY);
             }
 
             // 3. 提取活动运动体完整 X/Y/Z/幅值 位移、速度、加速度、角速度及平动+转动动能与重力势能时程
@@ -1231,6 +1132,10 @@ namespace MxMotionUi
             for (std::size_t b = 0; b < result.frames.front().bodies.size(); ++b)
             {
                 const int bid = result.frames.front().bodies[b].bodyId;
+                // 不把缺帧或对象次序变化误解为原对象瞬时跳变。
+                if (std::any_of(result.frames.cbegin(),result.frames.cend(),[&](const auto& f) {
+                    return b>=f.bodies.size() || f.bodies[b].bodyId!=bid;
+                })) continue;
                 const auto p0 = result.frames.front().bodies[b].positionMm;
                 const QString bName = lookupEntityName(QStringLiteral("bodies"), bid, QStringLiteral("运动体"));
 
@@ -1261,18 +1166,14 @@ namespace MxMotionUi
                 if (isFixedBody && maxMove <= 1.0e-6 && maxAngVel <= 1.0e-6)
                     continue;
 
-                // 二阶中心差分求质心线加速度
-                QVector<double> ax(nF, 0.0), ay(nF, 0.0), az(nF, 0.0), aMag(nF, 0.0);
-                for (int f = 0; f < nF; ++f)
-                {
-                    const int i0 = std::max(0, f - 1);
-                    const int i1 = std::min(nF - 1, f + 1);
-                    const double dt = std::max(1.0e-9, frameTimes[i1] - frameTimes[i0]);
-                    ax[f] = (vx[i1] - vx[i0]) / dt;
-                    ay[f] = (vy[i1] - vy[i0]) / dt;
-                    az[f] = (vz[i1] - vz[i0]) / dt;
-                    aMag[f] = std::sqrt(ax[f] * ax[f] + ay[f] * ay[f] + az[f] * az[f]);
-                }
+                // 事件时刻可能打断规则步长。按各自的实际间隔求导，缺测和同时刻双值不生成导数。
+                QVector<double> ax,ay,az,aMag;
+                if (MotionTimeSeries::derivative(frameTimes,vx,ax)==MotionTimeSeries::Status::Ok &&
+                    MotionTimeSeries::derivative(frameTimes,vy,ay)==MotionTimeSeries::Status::Ok &&
+                    MotionTimeSeries::derivative(frameTimes,vz,az)==MotionTimeSeries::Status::Ok) {
+                    aMag.reserve(nF);
+                    for (int f=0;f<nF;++f) aMag.push_back(std::hypot(ax[f],ay[f],az[f]));
+                } else { ax.clear();ay.clear();az.clear(); }
 
                 pushChannel(QStringLiteral("bodies"), QStringLiteral("运动体"), bid, bName, QStringLiteral("Disp.Mag"), QStringLiteral("质心位移幅值"), QStringLiteral("mm"), frameTimes, dMag);
                 pushChannel(QStringLiteral("bodies"), QStringLiteral("运动体"), bid, bName, QStringLiteral("Disp.X"),   QStringLiteral("质心位移.X"),   QStringLiteral("mm"), frameTimes, dx);
@@ -1339,64 +1240,24 @@ namespace MxMotionUi
                     if (!mo.value(QStringLiteral("enabled")).toBool(true))
                         continue;
                     const int mid = mo.value(QStringLiteral("id")).toInt(-1);
-                    const int parentBid = mo.value(QStringLiteral("bodyId")).toInt(-1);
                     const QString mName = mo.value(QStringLiteral("name")).toString(QStringLiteral("标记点 #%1").arg(mid + 1));
-                    const QJsonObject lp = mo.value(QStringLiteral("localPosition")).toObject();
-                    const QVector3D markerInitWorld(static_cast<float>(lp.value(QStringLiteral("x")).toDouble(0.0)),
-                                                    static_cast<float>(lp.value(QStringLiteral("y")).toDouble(0.0)),
-                                                    static_cast<float>(lp.value(QStringLiteral("z")).toDouble(0.0)));
-
-                    int bodySlot = -1;
-                    for (std::size_t b = 0; b < result.frames.front().bodies.size(); ++b)
-                    {
-                        if (result.frames.front().bodies[b].bodyId == parentBid)
-                        {
-                            bodySlot = static_cast<int>(b);
-                            break;
-                        }
-                    }
-
-                    QVector<double> mx(nF), my(nF), mz(nF), mdMag(nF), mvMag(nF), maMag(nF);
-                    QVector3D initCom(0, 0, 0);
-                    if (bodySlot >= 0)
-                    {
-                        const auto& b0 = result.frames.front().bodies[static_cast<std::size_t>(bodySlot)];
-                        initCom = QVector3D(static_cast<float>(b0.positionMm[0]),
-                                            static_cast<float>(b0.positionMm[1]),
-                                            static_cast<float>(b0.positionMm[2]));
-                    }
-                    const QVector3D rLocal = (bodySlot >= 0) ? (markerInitWorld - initCom) : QVector3D(0, 0, 0);
-
-                    for (int f = 0; f < nF; ++f)
-                    {
-                        QVector3D wp = markerInitWorld;
-                        if (bodySlot >= 0)
-                        {
-                            const auto& bs = result.frames[static_cast<std::size_t>(f)].bodies[static_cast<std::size_t>(bodySlot)];
-                            const QVector3D com(static_cast<float>(bs.positionMm[0]),
-                                                static_cast<float>(bs.positionMm[1]),
-                                                static_cast<float>(bs.positionMm[2]));
-                            wp = com + rotateVecByQuat(bs.rotation, rLocal);
-                        }
-                        mx[f] = wp.x(); my[f] = wp.y(); mz[f] = wp.z();
-                        mdMag[f] = (wp - markerInitWorld).length();
-                    }
-                    for (int f = 0; f < nF; ++f)
-                    {
-                        const int i0 = std::max(0, f - 1);
-                        const int i1 = std::min(nF - 1, f + 1);
-                        const double dt = std::max(1.0e-9, frameTimes[i1] - frameTimes[i0]);
-                        const double vxM = (mx[i1] - mx[i0]) / dt;
-                        const double vyM = (my[i1] - my[i0]) / dt;
-                        const double vzM = (mz[i1] - mz[i0]) / dt;
-                        mvMag[f] = std::sqrt(vxM * vxM + vyM * vyM + vzM * vzM);
-                    }
-                    for (int f = 0; f < nF; ++f)
-                    {
-                        const int i0 = std::max(0, f - 1);
-                        const int i1 = std::min(nF - 1, f + 1);
-                        const double dt = std::max(1.0e-9, frameTimes[i1] - frameTimes[i0]);
-                        maMag[f] = std::abs(mvMag[i1] - mvMag[i0]) / dt;
+                    auto series=[&](const QString& name)->const MotionOcc::ResultChannel* {
+                        for(const auto& c:result.channels)
+                            if(c.sourceType=="markers" && c.sourceId==mid && c.variable==name &&
+                               c.components==3 && c.values.size()==3*result.frames.size()) return &c;
+                        return nullptr;
+                    };
+                    const auto* p=series("Position"),*v=series("Velocity"),*a=series("Acceleration");
+                    if(!p || !v || !a) continue;
+                    QVector<double> mx(nF),my(nF),mz(nF),mdMag(nF),mvMag(nF),maMag(nF);
+                    for(int i=0;i<nF;++i) {
+                        mx[i]=p->values[3*i];my[i]=p->values[3*i+1];mz[i]=p->values[3*i+2];
+                        auto mag=[&](const auto* channel) {
+                            const auto* q=&channel->values[3*i];
+                            return std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]);
+                        };
+                        mdMag[i]=std::hypot(mx[i]-mx[0],my[i]-my[0],mz[i]-mz[0]);
+                        mvMag[i]=mag(v);maMag[i]=mag(a);
                     }
                     pushChannel(QStringLiteral("markers"), QStringLiteral("标记点"), mid, mName, QStringLiteral("MarkerDisp"), QStringLiteral("位移幅值"), QStringLiteral("mm"), frameTimes, mdMag);
                     pushChannel(QStringLiteral("markers"), QStringLiteral("标记点"), mid, mName, QStringLiteral("MarkerPos.X"), QStringLiteral("世界坐标.X"), QStringLiteral("mm"), frameTimes, mx);
@@ -1414,19 +1275,9 @@ namespace MxMotionUi
             bool restoredPresetCurves = false;
             if (m_namedDoc)
             {
-                QJsonObject activeScObj;
-                const QJsonArray scArr = m_namedDoc->collection(QStringLiteral("scenarios"));
-                for (const auto& sv : scArr)
-                {
-                    if (sv.toObject().value(QStringLiteral("id")).toInt(-1) == result.scenarioId)
-                    {
-                        activeScObj = sv.toObject();
-                        break;
-                    }
-                }
-                if (activeScObj.isEmpty() && !scArr.isEmpty())
-                    activeScObj = scArr.first().toObject();
-
+                const auto& config=m_curvePreferences ? *m_curvePreferences : *m_namedDoc;
+                auto activeScObj=config.entity("scenarios",result.scenarioId);
+                MotionOcc::syncActionCurveReferences(activeScObj);
                 const QJsonArray reqArr = activeScObj.value(QStringLiteral("curveRequests")).toArray();
                 const int xAxisReqId = activeScObj.value(QStringLiteral("xAxisCurveRequestId")).toInt(-1);
                 if (!reqArr.isEmpty())
@@ -1458,6 +1309,8 @@ namespace MxMotionUi
                             {QStringLiteral("Controller"),        QStringLiteral("controllers")},
                             {QStringLiteral("Spring"),            QStringLiteral("springs")},
                             {QStringLiteral("TensionCable"),      QStringLiteral("tensionCables")},
+                            {QStringLiteral("FlexibleCable"),     QStringLiteral("flexibleCables")},
+                            {QStringLiteral("PulleyCable"),       QStringLiteral("pulleyCables")},
                             {QStringLiteral("SoftStop"),          QStringLiteral("softStops")},
                             {QStringLiteral("VectorForce"),       QStringLiteral("vectorForces")},
                             {QStringLiteral("ScalarForce"),       QStringLiteral("scalarForces")},
@@ -1493,7 +1346,7 @@ namespace MxMotionUi
                         if (srcType.isEmpty() || varName.isEmpty())
                             return -1;
 
-                        const QString mappedDomain = kDomainMap.value(srcType, {srcType, srcType}).first;
+                        const auto domain = kDomainMap.value(srcType, {srcType, srcType});
                         const QString axisSuffix = (comp == 0) ? QStringLiteral(".X")
                                                  : (comp == 1) ? QStringLiteral(".Y")
                                                  : (comp == 2) ? QStringLiteral(".Z")
@@ -1508,15 +1361,19 @@ namespace MxMotionUi
                         if (varName == QLatin1String("Acceleration"))    varCandidates << (QStringLiteral("Acc") + axisSuffix) << QStringLiteral("MarkerAcc");
                         if (varName == QLatin1String("AngularVelocity")) varCandidates << (QStringLiteral("AngVel") + axisSuffix);
                         if (varName == QLatin1String("Coordinate"))      varCandidates << QStringLiteral("JointCoord");
-                        if (varName == QLatin1String("Speed"))           varCandidates << QStringLiteral("JointSpeed");
+                        if (varName == QLatin1String("Speed")) {
+                            if (srcType == QLatin1String("joints")) varCandidates.prepend(QStringLiteral("Rate"));
+                            varCandidates << QStringLiteral("JointSpeed");
+                        }
 
                         for (const QString& vc : varCandidates)
                         {
                             for (int ci = 0; ci < m_channels.size(); ++ci)
                             {
                                 const auto& ch = m_channels[ci];
-                                if (ch.entityId == srcId &&
-                                    (ch.domainKey == mappedDomain || ch.domainKey == srcType) &&
+                                if (ch.entityId == srcId && ch.sourceType == srcType &&
+                                    ch.domainKey == domain.first &&
+                                    (!kDomainMap.contains(srcType) || ch.domainLabel == domain.second) &&
                                     ch.variableKey.compare(vc, Qt::CaseInsensitive) == 0)
                                 {
                                     return ci;
@@ -1568,14 +1425,6 @@ namespace MxMotionUi
 
                     if (!m_overlays.isEmpty())
                     {
-                        bool anyVis = false;
-                        for (const auto& ov : m_overlays)
-                            if (ov.visible) { anyVis = true; break; }
-                        if (!anyVis)
-                        {
-                            setOverlayCurveVisible(0, true);
-                            firstComboIdx = m_overlays.front().channelIndex;
-                        }
                         if (firstComboIdx >= 0)
                         {
                             QSignalBlocker blkCombo(m_channelCombo);
@@ -1583,6 +1432,14 @@ namespace MxMotionUi
                         }
                         if (xAxisReqId >= 0 && reqIdToChanIdx.contains(xAxisReqId))
                             setXAxisChannelIndex(reqIdToChanIdx.value(xAxisReqId));
+                        restoredPresetCurves = true;
+                    }
+                    else
+                    {
+                        // 请求存在但本次未记录，不用无关通道代替此前选定的量。
+                        rebuildActivePlot();
+                        m_channelCombo->setCurrentIndex(-1);
+                        m_statsLabel->setText(QStringLiteral("本次结果中没有已保存的通道"));
                         restoredPresetCurves = true;
                     }
                 }
@@ -1624,7 +1481,7 @@ namespace MxMotionUi
     void MxMotionPlotDockWidget::setPlaybackCursorTime(double timeSec)
     {
         m_cursorTimeSec = timeSec;
-        if (m_processMode == SignalProcessMode::TimeDomain && m_xAxisChannelIdx < 0)
+        if (hasCableHistory() || (m_processMode == SignalProcessMode::TimeDomain && m_xAxisChannelIdx < 0))
             m_canvas->setTimeCursor(timeSec, true);
     }
 
@@ -1636,12 +1493,14 @@ namespace MxMotionUi
 
     void MxMotionPlotDockWidget::setSpectrumMode(bool fftMode)
     {
-        setSignalProcessMode(fftMode ? SignalProcessMode::FftAmplitude : SignalProcessMode::TimeDomain);
+        if (fftMode != isSpectrumMode())
+            setSignalProcessMode(fftMode ? SignalProcessMode::FftAmplitude : SignalProcessMode::TimeDomain);
     }
 
-    void MxMotionPlotDockWidget::setSignalProcessMode(SignalProcessMode mode)
+    void MxMotionPlotDockWidget::setSignalProcessMode(SignalProcessMode mode, bool targetOnly)
     {
         m_processMode = mode;
+        m_targetSpectrum = targetOnly && isSpectrumMode();
         if (m_modeCombo)
         {
             QSignalBlocker blk(m_modeCombo);
@@ -1659,10 +1518,17 @@ namespace MxMotionUi
         rebuildActivePlot();
     }
 
+    void MxMotionPlotDockWidget::setRegularFramesOnly(bool enabled)
+    {
+        if(m_regularFramesOnly==enabled)return;
+        m_regularFramesOnly=enabled;
+        if(isSpectrumMode()) {m_canvas->resetZoomView();rebuildActivePlot();}
+    }
+
     void MxMotionPlotDockWidget::setFilterParameters(double cutoffHz, int movingAvgWindow)
     {
-        m_cutoffHz = std::max(0.01, cutoffHz);
-        m_movingAvgWin = std::clamp(movingAvgWindow, 2, 201);
+        m_cutoffHz = cutoffHz;
+        m_movingAvgWin = movingAvgWindow;
         rebuildActivePlot();
     }
 
@@ -1675,9 +1541,12 @@ namespace MxMotionUi
 
     void MxMotionPlotDockWidget::setTimeWindow(bool enabled, double tStartSec, double tEndSec)
     {
+        const double lo = std::min(tStartSec, tEndSec), hi = std::max(tStartSec, tEndSec);
+        if (m_timeWinEnabled != enabled || (enabled && (m_timeWinStart != lo || m_timeWinEnd != hi)))
+            discardTestComparison();
         m_timeWinEnabled = enabled;
-        m_timeWinStart = std::min(tStartSec, tEndSec);
-        m_timeWinEnd   = std::max(tStartSec, tEndSec);
+        m_timeWinStart = lo;
+        m_timeWinEnd   = hi;
         m_canvas->resetZoomView();
         rebuildActivePlot();
     }
@@ -1708,6 +1577,11 @@ namespace MxMotionUi
         item.color        = customColor.isValid() ? customColor : kCurvePalette[m_overlays.size() % 8];
         item.visible      = true;
         m_overlays.push_back(std::move(item));
+        if (m_overlays.size()==1) {
+            const QSignalBlocker updating(m_channelCombo);
+            m_channelCombo->setCurrentIndex(channelIdx);
+            m_channelCombo->lineEdit()->setCursorPosition(0);
+        }
         rebuildActivePlot();
         return m_overlays.size() - 1;
     }
@@ -1769,7 +1643,14 @@ namespace MxMotionUi
     {
         if (overlayIdx < 0 || overlayIdx >= m_overlays.size())
             return false;
+        if (m_overlays[overlayIdx].isExternalTest)
+            m_lastTestComp = {};
+        const bool wasAxis = m_xAxisChannelIdx >= 0 && m_overlays[overlayIdx].channelIndex == m_xAxisChannelIdx;
         m_overlays.removeAt(overlayIdx);
+        if (wasAxis && std::none_of(m_overlays.cbegin(), m_overlays.cend(), [this](const auto& other) {
+                return other.channelIndex == m_xAxisChannelIdx;
+            }))
+            m_xAxisChannelIdx = -1;
         rebuildActivePlot();
         return true;
     }
@@ -1777,7 +1658,21 @@ namespace MxMotionUi
     void MxMotionPlotDockWidget::clearOverlayCurves()
     {
         m_overlays.clear();
+        m_xAxisChannelIdx = -1;
         m_lastTestComp = {};
+        rebuildActivePlot();
+    }
+
+    void MxMotionPlotDockWidget::setAnalysisTargetUid(int uid)
+    {
+        if (uid == m_analysisTargetUid)
+            return;
+        const bool available = std::any_of(m_overlays.cbegin(), m_overlays.cend(), [&](const auto& ov) {
+            return ov.uid == uid && ov.visible && !ov.isExternalTest && !isHorizontalSource(ov.channelIndex);
+        });
+        if (!available) return;
+        m_analysisTargetUid = uid;
+        discardTestComparison();
         rebuildActivePlot();
     }
 
@@ -1785,11 +1680,15 @@ namespace MxMotionUi
                                                              int valueColumnIndex,
                                                              QString* outError)
     {
+        if (m_targetIsState) {
+            if(outError)*outError=QStringLiteral("动作状态不能用于连续测量值的试验对比。");
+            return false;
+        }
         QVector<double> refT, refY;
         QString refUnit;
         for (const auto& ov : m_overlays)
         {
-            if (!ov.visible || ov.isExternalTest)
+            if (!ov.visible || ov.isExternalTest || ov.uid != m_analysisTargetUid || isHorizontalSource(ov.channelIndex))
                 continue;
             if (ov.channelIndex >= 0 && ov.channelIndex < m_channels.size())
             {
@@ -1806,6 +1705,7 @@ namespace MxMotionUi
                 break;
             }
         }
+        trimTimeWindow(refT, refY);
         if (refT.size() < 2)
         {
             if (outError) *outError = QStringLiteral("请先添加并显示至少一条仿真基准曲线后再关联试验数据。");
@@ -1813,23 +1713,25 @@ namespace MxMotionUi
         }
 
         const auto comp = MxMotionExt::MotionPostSignalAnalyzer::compareWithExternalCsv(
-            refT, refY, csvFilePath, valueColumnIndex, outError);
+            refT, refY, csvFilePath, valueColumnIndex, outError, refUnit);
         if (!comp.valid)
             return false;
 
-        // 移除旧的试验曲线覆盖层后叠加新的虚线试验实测曲线
-        for (int i = m_overlays.size() - 1; i >= 0; --i)
-        {
-            if (m_overlays[i].isExternalTest)
-                m_overlays.removeAt(i);
-        }
+        // 试验时程与误差只对应本次导入使用的参考曲线和时间段。
+        discardTestComparison();
         m_lastTestComp = comp;
-        addCustomOverlaySeries(QStringLiteral("试验实测 · %1").arg(comp.seriesName),
-                               refUnit, comp.expT, comp.expY, QColor(220, 38, 38), true, true);
+        addCustomOverlaySeries(comp.seriesName,
+                               comp.valueUnit, comp.expT, comp.expY, QColor(220, 38, 38), true, true);
         return true;
     }
 
     void MxMotionPlotDockWidget::clearExternalTestComparison()
+    {
+        discardTestComparison();
+        rebuildActivePlot();
+    }
+
+    void MxMotionPlotDockWidget::discardTestComparison()
     {
         m_lastTestComp = {};
         for (int i = m_overlays.size() - 1; i >= 0; --i)
@@ -1837,352 +1739,309 @@ namespace MxMotionUi
             if (m_overlays[i].isExternalTest)
                 m_overlays.removeAt(i);
         }
-        rebuildActivePlot();
     }
 
-    void MxMotionPlotDockWidget::transformSingleSeries(const QVector<double>& rawT,
-                                                       const QVector<double>& rawY,
-                                                       const QString& baseTitle,
-                                                       const QString& baseUnit,
-                                                       QVector<double>& outX,
-                                                       QVector<double>& outY,
-                                                       QString& outTitle,
-                                                       QString& outUnit,
-                                                       QString& outXTitle) const
+    void MxMotionPlotDockWidget::trimTimeWindow(QVector<double>& times, QVector<double>& values) const
     {
-        // 1. 时间窗截取
-        QVector<double> inT, inY;
-        const int rawN = std::min(rawT.size(), rawY.size());
-        if (m_timeWinEnabled && m_timeWinEnd > m_timeWinStart + 1.0e-9)
-        {
-            for (int i = 0; i < rawN; ++i)
-            {
-                if (rawT[i] >= m_timeWinStart - 1.0e-9 && rawT[i] <= m_timeWinEnd + 1.0e-9)
-                {
-                    inT.push_back(rawT[i]);
-                    inY.push_back(rawY[i]);
-                }
+        const int count = qMin(times.size(), values.size());
+        int begin = 0, end = count;
+        if (m_timeWinEnabled && m_timeWinEnd > m_timeWinStart) {
+            // 只容忍端点浮点舍入，不将相邻的短时事件补入显示区间。
+            const double tolerance = 4.*std::numeric_limits<double>::epsilon();
+            while (begin < end && (!std::isfinite(times[begin]) || times[begin] < m_timeWinStart - tolerance*std::abs(m_timeWinStart))) ++begin;
+            while (end > begin && (!std::isfinite(times[end-1]) || times[end - 1] > m_timeWinEnd + tolerance*std::abs(m_timeWinEnd))) --end;
+        }
+        times = times.mid(begin, end - begin);
+        values = values.mid(begin, end - begin);
+    }
+
+    void MxMotionPlotDockWidget::transformSingleSeries(
+        const QVector<double>& inT, const QVector<double>& inY,
+        const QString& baseTitle, const QString& baseUnit,
+        const MxMotionExt::FftVibroAcousticResult& fft, QString& issue,
+        QVector<double>& outX, QVector<double>& outY,
+        QString& outTitle, QString& outUnit, QString& outXTitle) const
+    {
+        using namespace MotionTimeSeries;
+        issue.clear();
+        outTitle=baseTitle;
+        outUnit=baseUnit;
+        outXTitle=QStringLiteral("时间 / s");
+
+        if (isSpectrumMode()) {
+            if (!fft.valid) {issue=QStringLiteral("当前数据无法计算频谱。");return;}
+            outX=fft.freqHz;
+            outXTitle=QStringLiteral("频率 / Hz");
+            if (m_processMode==SignalProcessMode::FftAmplitude) {
+                outTitle+=QStringLiteral(" · 幅值谱");
+                outY=fft.amplitude;
+            } else if (m_processMode==SignalProcessMode::FftDb) {
+                outTitle+=QStringLiteral(" · 分贝谱（基准 %1）").arg(fft.dbReference);
+                outUnit=QStringLiteral("dB");
+                outY=fft.levelDb;
+            } else {
+                outTitle+=QStringLiteral(" · 功率谱密度");
+                outUnit=psdUnit(baseUnit);
+                outY=fft.psd;
             }
-        }
-        if (inT.size() < 2)
-        {
-            inT = rawT.mid(0, rawN);
-            inY = rawY.mid(0, rawN);
-        }
-
-        const int n = std::min(inT.size(), inY.size());
-        outTitle  = baseTitle;
-        outUnit   = baseUnit;
-        outXTitle = QStringLiteral("时间 / s");
-
-        if (n < 2)
-        {
-            outX = inT;
-            outY = inY;
             return;
         }
-
-        switch (m_processMode)
-        {
-        case SignalProcessMode::TimeDomain:
-        {
-            if (m_xAxisChannelIdx >= 0 && m_xAxisChannelIdx < m_channels.size())
-            {
-                const auto& xCh = m_channels[m_xAxisChannelIdx];
-                outX.resize(n);
-                for (int i = 0; i < n; ++i)
-                    outX[i] = interpLinearSorted(xCh.t, xCh.y, inT[i]);
-                outY = inY;
-                outXTitle = xCh.label;
-            }
-            else
-            {
-                outX = inT;
-                outY = inY;
-            }
-            break;
+        if (m_processMode==SignalProcessMode::TimeDomain) {
+            if (m_xAxisChannelIdx>=0 && m_xAxisChannelIdx<m_channels.size()) {
+                const auto& xCh=m_channels[m_xAxisChannelIdx];
+                const bool discrete=xCh.variableKey==QLatin1String("ActionState");
+                outX.reserve(inT.size());
+                for (const auto t:inT)
+                    outX.push_back(CurveSampler::valueAt(xCh.t,xCh.y,t,discrete));
+                outXTitle=xCh.label;
+            } else outX=inT;
+            outY=inY;
+            return;
         }
-        case SignalProcessMode::FftAmplitude:
-        case SignalProcessMode::FftDb:
-        case SignalProcessMode::Psd:
-        {
-            QVector<double> fHz, amp, db, psd;
-            computeWindowedSpectrum(inT, inY, m_fftWindow, fHz, amp, db, psd);
-            outX = fHz;
-            outXTitle = QStringLiteral("频率 / Hz");
-            if (m_processMode == SignalProcessMode::FftAmplitude)
-            {
-                outY = amp;
-                outTitle = baseTitle + QStringLiteral(" · 幅值谱");
-            }
-            else if (m_processMode == SignalProcessMode::FftDb)
-            {
-                outY = db;
-                outUnit = QStringLiteral("dB");
-                outTitle = baseTitle + QStringLiteral(" · 分贝谱 dB");
-            }
-            else
-            {
-                outY = psd;
-                outUnit = baseUnit.isEmpty() ? QStringLiteral("1/Hz") : QStringLiteral("%1²/Hz").arg(baseUnit);
-                outTitle = baseTitle + QStringLiteral(" · PSD");
-            }
-            break;
-        }
+        Status status=Status::TooShort;
+        int minimumSamples=0;
+        switch (m_processMode) {
         case SignalProcessMode::FirstDerivative:
-        {
-            outX = inT;
-            outY.resize(n);
-            for (int i = 0; i < n; ++i)
-            {
-                const int i0 = std::max(0, i - 1);
-                const int i1 = std::min(n - 1, i + 1);
-                const double dt = std::max(1.0e-12, inT[i1] - inT[i0]);
-                outY[i] = (inY[i1] - inY[i0]) / dt;
-            }
-            outUnit = baseUnit.isEmpty() ? QStringLiteral("1/s") : (baseUnit + QStringLiteral("/s"));
-            outTitle = QStringLiteral("d/dt · %1").arg(baseTitle);
-            break;
-        }
-        case SignalProcessMode::SecondDerivative:
-        {
-            QVector<double> d1(n, 0.0);
-            for (int i = 0; i < n; ++i)
-            {
-                const int i0 = std::max(0, i - 1);
-                const int i1 = std::min(n - 1, i + 1);
-                d1[i] = (inY[i1] - inY[i0]) / std::max(1.0e-12, inT[i1] - inT[i0]);
-            }
-            outX = inT;
-            outY.resize(n);
-            for (int i = 0; i < n; ++i)
-            {
-                const int i0 = std::max(0, i - 1);
-                const int i1 = std::min(n - 1, i + 1);
-                outY[i] = (d1[i1] - d1[i0]) / std::max(1.0e-12, inT[i1] - inT[i0]);
-            }
-            outUnit = baseUnit.isEmpty() ? QStringLiteral("1/s²") : (baseUnit + QStringLiteral("/s²"));
-            outTitle = QStringLiteral("d²/dt² · %1").arg(baseTitle);
+        case SignalProcessMode::SecondDerivative: {
+            const bool second=m_processMode==SignalProcessMode::SecondDerivative;
+            status=derivative(inT,inY,outY,second);
+            outTitle=(second?QStringLiteral("d²/dt² · "):QStringLiteral("d/dt · "))+baseTitle;
+            outUnit=rateUnit(baseUnit,second?2:1);
             break;
         }
         case SignalProcessMode::CumulativeIntegral:
-        {
-            outX = inT;
-            outY.resize(n);
-            outY[0] = 0.0;
-            for (int i = 1; i < n; ++i)
-            {
-                const double dt = inT[i] - inT[i - 1];
-                outY[i] = outY[i - 1] + 0.5 * (inY[i] + inY[i - 1]) * dt;
-            }
-            outUnit = baseUnit.isEmpty() ? QStringLiteral("s") : (baseUnit + QStringLiteral("·s"));
-            outTitle = QStringLiteral("∫ %1 dt").arg(baseTitle);
+            status=integral(inT,inY,outY);
+            outTitle=QStringLiteral("∫ %1 dt").arg(baseTitle);
+            outUnit=integralUnit(baseUnit);
             break;
-        }
         case SignalProcessMode::LowPassButterworth:
-        {
-            outX = inT;
-            outY = applyZeroPhaseButterworthLowPass(inT, inY, m_cutoffHz);
-            outTitle = QStringLiteral("%1 · 低通 %2Hz").arg(baseTitle).arg(m_cutoffHz, 0, 'g', 3);
+            status=lowPass(inT,inY,m_cutoffHz,outY,&minimumSamples);
+            outTitle+=QStringLiteral(" · 低通 %1 Hz").arg(m_cutoffHz,0,'g',8);
             break;
-        }
         case SignalProcessMode::MovingAverage:
-        {
-            outX = inT;
-            outY.resize(n);
-            const int half = std::max(1, m_movingAvgWin / 2);
-            for (int i = 0; i < n; ++i)
-            {
-                const int lo = std::max(0, i - half);
-                const int hi = std::min(n - 1, i + half);
-                double sum = 0.0;
-                for (int k = lo; k <= hi; ++k) sum += inY[k];
-                outY[i] = sum / static_cast<double>(hi - lo + 1);
-            }
-            outTitle = QStringLiteral("%1 · 平滑 %2点").arg(baseTitle).arg(2 * half + 1);
+            status=average(inT,inY,m_movingAvgWin,outY);
+            outTitle+=QStringLiteral(" · 移动平均 %1 点").arg(m_movingAvgWin);
             break;
+        default: break;
         }
+        if (status!=Status::Ok) {
+            if (status==Status::FilterSpan && minimumSamples)
+                issue=QStringLiteral("低通滤波至少需要 %1 点，当前 %2 点。请扩大时段或调整截止频率。")
+                    .arg(minimumSamples).arg(inY.size());
+            else if (m_processMode==SignalProcessMode::MovingAverage && status==Status::TooShort)
+                issue=QStringLiteral("平均窗口应为 2 至 %1 点。").arg(inY.size());
+            else issue=diagnostic(status);
+            return;
         }
+        outX=inT;
     }
 
     void MxMotionPlotDockWidget::rebuildActivePlot()
     {
         m_renderedSeries.clear();
         m_allStats.clear();
-        m_lastStats = {};
-        m_lastFft = {};
+        m_lastStats={};
+        m_lastFft={};
+        m_processingIssue.clear();
+        m_targetIsState=false;
+        m_targetStateText.clear();
 
-        QString xAxisTitle = QStringLiteral("时间 / s");
+        if (hasCableHistory()) {
+            m_renderedXTitle="时间 / s";
+            m_renderedYTitle=m_inspection.front().unit;
+            m_renderedSeries=m_inspection;
+            for (const auto& line:m_inspection) {
+                const auto st=MxMotionExt::MotionPostSignalAnalyzer::computeCurveStatistics(line.x,line.y,line.title);
+                if (st.sampleCount>0) m_allStats.push_back(st);
+            }
+            if (!m_allStats.isEmpty()) m_lastStats=m_allStats.front();
+            m_canvas->setSeries(m_renderedSeries,m_renderedXTitle,m_renderedYTitle);
+            m_canvas->setTimeCursor(m_cursorTimeSec,true);
+            const auto& line=m_inspection.front();
+            m_statsLabel->setText(line.title+" ("+line.unit+")");
+            m_statsLabel->setToolTip(line.title+"\n"+QString::number(line.x.size())+" 个保存帧");
+            emit curvesUpdated();
+            return;
+        }
+        QString xAxisTitle=isSpectrumMode()?QStringLiteral("频率 / Hz"):QStringLiteral("时间 / s");
         QString yAxisTitle;
+        int targetUid=-1;
+        for (const auto& ov:m_overlays) {
+            if (!ov.visible || ov.isExternalTest || isHorizontalSource(ov.channelIndex)) continue;
+            if (targetUid<0 || ov.uid==m_analysisTargetUid) targetUid=ov.uid;
+        }
+        if (targetUid!=m_analysisTargetUid) {
+            m_analysisTargetUid=targetUid;
+            discardTestComparison();
+        }
 
-        for (const auto& ov : m_overlays)
-        {
-            if (!ov.visible)
+        // 保留目标曲线的诊断。部分叠加曲线不能变换时，不能将另一条曲线的结果作为目标读数。
+        QStringList failures;
+        for (const auto& ov:m_overlays) {
+            if (!ov.visible || isHorizontalSource(ov.channelIndex)) continue;
+            const bool target=ov.uid==targetUid;
+            const auto* ch=ov.channelIndex>=0 && ov.channelIndex<m_channels.size()?&m_channels[ov.channelIndex]:nullptr;
+            const bool discrete=ch && ch->variableKey==QLatin1String("ActionState");
+            if (target) m_targetIsState=discrete;
+            const auto reject=[&](const QString& reason) {
+                if (target) m_processingIssue=reason;
+                failures.push_back(ov.title+QStringLiteral("　")+reason);
+            };
+            QVector<double> t=ch?ch->t:ov.customX;
+            QVector<double> y=ch?ch->y:ov.customY;
+            const auto unit=ov.unit.isEmpty() && ch?ch->unit:ov.unit;
+            if (t.size()!=y.size()) {
+                reject(MotionTimeSeries::diagnostic(MotionTimeSeries::Status::SizeMismatch));
                 continue;
-            QVector<double> rawT, rawY;
-            QString baseUnit = ov.unit;
-            if (ov.channelIndex >= 0 && ov.channelIndex < m_channels.size())
-            {
-                rawT = m_channels[ov.channelIndex].t;
-                rawY = m_channels[ov.channelIndex].y;
-                if (baseUnit.isEmpty())
-                    baseUnit = m_channels[ov.channelIndex].unit;
             }
-            else
-            {
-                rawT = ov.customX;
-                rawY = ov.customY;
-            }
-            if (rawT.size() < 2)
+            trimTimeWindow(t,y);
+            if (t.isEmpty()) {
+                reject(QStringLiteral("当前时段没有采样点。"));
                 continue;
-
-            // 计算时域 9 项统计摘要与首条曲线的声振 FFT 特征
-            const auto st = MxMotionExt::MotionPostSignalAnalyzer::computeCurveStatistics(rawT, rawY, ov.title);
-            m_allStats.push_back(st);
-            if (m_allStats.size() == 1)
-            {
-                m_lastStats = st;
-                m_lastFft = MxMotionExt::MotionPostSignalAnalyzer::computeFftAndVibroAcoustics(rawT, rawY, ov.title);
             }
-
-            QVector<double> px, py;
-            QString sTitle, sUnit, sXTitle;
-            transformSingleSeries(rawT, rawY, ov.title, baseUnit, px, py, sTitle, sUnit, sXTitle);
-            if (px.size() < 2)
+            if (discrete && target) {
+                int changes=0;
+                for (int i=1;i<y.size();++i) if(y[i]!=y[i-1])++changes;
+                m_targetStateText=QStringLiteral("动作状态    末帧 %1    切换 %2 次")
+                    .arg(MotionCurveTicks::stateLabel(y.back())).arg(changes);
+            }
+            if (!discrete && (isSpectrumMode() || m_processMode==SignalProcessMode::TimeDomain)) {
+                const auto st=MxMotionExt::MotionPostSignalAnalyzer::computeCurveStatistics(t,y,ov.title);
+                if (st.sampleCount>0)m_allStats.push_back(st);
+                if (target)m_lastStats=st;
+            }
+            if (m_targetSpectrum && !target) continue;
+            if (discrete && m_processMode!=SignalProcessMode::TimeDomain) {
+                reject(QStringLiteral("动作状态只支持时域查看，请选择连续物理量。"));
                 continue;
-
-            PlotSeriesData psd;
-            psd.title  = sTitle;
-            psd.unit   = sUnit;
-            psd.color  = ov.color;
-            psd.dashed = ov.dashed;
-            psd.x      = std::move(px);
-            psd.y      = std::move(py);
-            m_renderedSeries.push_back(std::move(psd));
-
-            xAxisTitle = sXTitle;
-            if (yAxisTitle.isEmpty())
-                yAxisTitle = sUnit.isEmpty() ? QStringLiteral("响应幅值") : sUnit;
-            else if (!sUnit.isEmpty() && !yAxisTitle.contains(sUnit))
-                yAxisTitle = QStringLiteral("多物理量叠加");
-        }
-
-        m_renderedXTitle = xAxisTitle;
-        m_renderedYTitle = yAxisTitle.isEmpty() ? QStringLiteral("幅值") : yAxisTitle;
-        m_canvas->setSeries(m_renderedSeries, m_renderedXTitle, m_renderedYTitle);
-
-        const bool showTimeCursor = (m_processMode == SignalProcessMode::TimeDomain && m_xAxisChannelIdx < 0 && !m_renderedSeries.isEmpty());
-        m_canvas->setTimeCursor(m_cursorTimeSec, showTimeCursor);
-
-        if (m_renderedSeries.isEmpty())
-        {
-            m_statsLabel->setText(QStringLiteral("暂无可见曲线"));
-        }
-        else if (m_lastTestComp.valid)
-        {
-            m_statsLabel->setText(QStringLiteral("试验对比 RMSE: %1  |  最大误差: %2  |  相关系数 r: %3")
-                .arg(m_lastTestComp.rmse, 0, 'g', 4)
-                .arg(m_lastTestComp.maxAbsError, 0, 'g', 4)
-                .arg(m_lastTestComp.correlationR, 0, 'f', 4));
-        }
-        else if (isSpectrumMode())
-        {
-            if (!m_lastFft.dominantPeaks.isEmpty())
-            {
-                const auto& pk = m_lastFft.dominantPeaks.front();
-                m_statsLabel->setText(QStringLiteral("主频: %1 Hz · 幅值 %2  |  %3: %4 dB  |  等效声压: %5 dBA")
-                    .arg(pk.freqHz, 0, 'f', 2)
-                    .arg(pk.amplitude, 0, 'g', 4)
-                    .arg(m_lastFft.vibLevelLabel)
-                    .arg(m_lastFft.vibLevelDb, 0, 'f', 1)
-                    .arg(m_lastFft.soundPressureDba, 0, 'f', 1));
             }
-            else
-            {
-                m_statsLabel->setText(QStringLiteral("频谱分辨率: %1 Hz").arg(m_lastFft.freqResolutionHz, 0, 'f', 2));
+            // 统计采用试验有效行，绘图和处理采用原始列。在选定区间内遇到缺测时断线。
+            if (ov.isExternalTest && m_lastTestComp.valid && m_lastTestComp.rawY.size()!=m_lastTestComp.expY.size()) {
+                t=m_lastTestComp.rawT;
+                y=m_lastTestComp.rawY;
+                trimTimeWindow(t,y);
             }
+            MxMotionExt::FftVibroAcousticResult fft;
+            QString issue;
+            if (isSpectrumMode()) {
+                if (m_regularFramesOnly && (!ch || !(m_recordedStep>0.) || ch->variableKey=="Hotspot")) {
+                    reject(QStringLiteral("仅常规帧需要本次求解的输出步长。请使用全部采样点。"));
+                    continue;
+                }
+                MxMotionExt::MotionSpectrum::Options settings;
+                settings.window=static_cast<int>(m_fftWindow);
+                settings.regularOnly=m_regularFramesOnly;
+                settings.step=m_recordedStep;
+                fft=MxMotionExt::MotionSpectrum::evaluate(t,y,ov.title,unit,settings,&issue);
+                if (!fft.valid) {
+                    reject(issue.isEmpty()?QStringLiteral("当前时段无法计算频谱。"):issue);
+                    continue;
+                }
+                if (target)m_lastFft=fft;
+            }
+
+            PlotSeriesData series;
+            QString horizontal;
+            transformSingleSeries(t,y,ov.title,unit,fft,issue,series.x,series.y,series.title,series.unit,horizontal);
+            if (!issue.isEmpty()) {reject(issue);continue;}
+            if (series.x.isEmpty()) continue;
+            if (!isSpectrumMode() && m_processMode!=SignalProcessMode::TimeDomain) {
+                const auto st=MxMotionExt::MotionPostSignalAnalyzer::computeCurveStatistics(series.x,series.y,series.title);
+                if (st.sampleCount>0)m_allStats.push_back(st);
+                if (target)m_lastStats=st;
+            }
+            series.color=ov.color;
+            series.dashed=ov.dashed;
+            series.xy=m_processMode==SignalProcessMode::TimeDomain && m_xAxisChannelIdx>=0;
+            series.isExternalTest=ov.isExternalTest && !isSpectrumMode();
+            series.discrete=discrete;
+            series.ordered=!series.xy && std::all_of(series.x.cbegin(),series.x.cend(),[](double x){return std::isfinite(x);})
+                         && std::is_sorted(series.x.cbegin(),series.x.cend());
+            const auto axisUnit=discrete?QStringLiteral("动作状态"):(series.unit.isEmpty()?QStringLiteral("响应幅值"):series.unit);
+            if (yAxisTitle.isEmpty()) yAxisTitle=axisUnit;
+            else if (yAxisTitle!=axisUnit) yAxisTitle=QStringLiteral("多物理量叠加");
+            xAxisTitle=horizontal;
+            m_renderedSeries.push_back(std::move(series));
         }
-        else
-        {
-            m_statsLabel->setText(QStringLiteral("[%1 条曲线] 首条极值: [%2, %3]  |  RMS: %4  |  峰峰值: %5")
-                .arg(m_renderedSeries.size())
-                .arg(m_lastStats.minVal, 0, 'g', 4)
-                .arg(m_lastStats.maxVal, 0, 'g', 4)
-                .arg(m_lastStats.rmsVal, 0, 'g', 4)
-                .arg(m_lastStats.peakToPeak, 0, 'g', 4));
+
+        m_renderedXTitle=xAxisTitle;
+        m_renderedYTitle=yAxisTitle.isEmpty()?QStringLiteral("幅值"):yAxisTitle;
+        m_canvas->setSeries(m_renderedSeries,m_renderedXTitle,m_renderedYTitle);
+        const bool time=m_processMode==SignalProcessMode::TimeDomain && m_xAxisChannelIdx<0;
+        m_canvas->setTimeCursor(m_cursorTimeSec,time && !m_renderedSeries.isEmpty());
+        const bool comparing=time && m_lastTestComp.valid && std::any_of(m_renderedSeries.cbegin(),m_renderedSeries.cend(),
+            [](const auto& item){return item.isExternalTest;});
+        QString shortText,detail;
+        if (!m_processingIssue.isEmpty()) {
+            shortText=m_processingIssue;
+        } else if (m_renderedSeries.isEmpty()) {
+            shortText=isHorizontalSource(m_xAxisChannelIdx)?QStringLiteral("请选择纵轴曲线"):QStringLiteral("暂无可见曲线");
+        } else if (m_targetIsState) {
+            shortText=m_targetStateText;
+        } else if (comparing) {
+            const auto& c=m_lastTestComp;
+            const auto unit=c.valueUnit.isEmpty()?QString():QStringLiteral(" ")+c.valueUnit;
+            const auto r=std::isfinite(c.correlationR)?QString::number(c.correlationR,'f',4):QStringLiteral("未定义");
+            shortText=QStringLiteral("实测 %1 点   RMSE %2   最大偏差 %3   R %4")
+                .arg(c.overlapSamples).arg(QString::number(c.rmse,'g',4)+unit,QString::number(c.maxAbsError,'g',4)+unit,r);
+            detail=c.summaryLine();
+        } else if (isSpectrumMode()) {
+            shortText=MxMotionExt::MotionSpectrum::concise(m_lastFft).section('\n',0,0);
+            detail=m_lastFft.summaryLine();
+        } else if (m_lastStats.sampleCount>0) {
+            const auto limits=MotionCurveTicks::labels(m_lastStats.minVal,m_lastStats.maxVal,1);
+            shortText=QStringLiteral("%1 条曲线    目标极值 [%2, %3]    RMS %4    峰峰值 %5")
+                .arg(m_renderedSeries.size()).arg(limits.first(),limits.last())
+                .arg(m_lastStats.rmsVal,0,'g',5).arg(m_lastStats.peakToPeak,0,'g',5);
         }
+        if (!failures.isEmpty() && m_processingIssue.isEmpty()) {
+            const auto why=failures.join('\n');
+            const auto prefix=why.contains(QStringLiteral("缺测"))?QStringLiteral("存在缺测"):QStringLiteral("部分曲线不可用");
+            shortText=prefix+QStringLiteral("    ")+shortText;
+        }
+        if (detail.isEmpty()) detail=shortText;
+        if (!failures.isEmpty()) detail+="\n"+failures.join('\n');
+        m_statsLabel->setText(shortText);
+        m_statsLabel->setToolTip(detail);
         emit curvesUpdated();
     }
 
     bool MxMotionPlotDockWidget::exportCurrentCsv(const QString& filePath,
                                                   QString* outError,
-                                                  double resampleStepSec) const
+                                                  double resampleStepSec,
+                                                  int skipSamples) const
     {
+        if (outError) outError->clear();
         if (m_renderedSeries.isEmpty())
         {
             if (outError) *outError = QStringLiteral("当前没有可导出的可见曲线");
             return false;
         }
-        QFile f(filePath);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        QSaveFile f(filePath);
+        if (!f.open(QIODevice::WriteOnly))
         {
             if (outError) *outError = QStringLiteral("无法写入文件: %1").arg(filePath);
             return false;
         }
-        // 写入 UTF-8 BOM，确保 Excel 双击打开中文列名零乱码
-        f.write("\xEF\xBB\xBF", 3);
-
         QTextStream ts(&f);
         ts.setCodec("UTF-8");
-
-        QVector<double> gridX;
-        const auto& s0 = m_renderedSeries.front();
-        if (resampleStepSec > 1.0e-7 && s0.x.size() >= 2 && s0.x.back() > s0.x.front())
-        {
-            for (double xv = s0.x.front(); xv <= s0.x.back() + 1.0e-9 * resampleStepSec; xv += resampleStepSec)
-                gridX.push_back(std::min(xv, s0.x.back()));
+        ts.setGenerateByteOrderMark(true);
+        const auto sep = filePath.endsWith(QStringLiteral(".txt"),Qt::CaseInsensitive) ? QLatin1Char('\t') : QLatin1Char(',');
+        if (!CurveSampler::writeCsv(ts,m_renderedSeries,m_renderedXTitle,sep,
+                                    isSpectrumMode() ? 0. : resampleStepSec,skipSamples,outError))
+            return false;
+        ts.flush();
+        if (ts.status() != QTextStream::Ok || !f.commit()) {
+            if (outError) *outError = QStringLiteral("写入文件失败: %1").arg(filePath);
+            return false;
         }
-        else
-        {
-            gridX = s0.x;
-        }
-
-        auto sanitizeCsvCell = [](QString text) {
-            text.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-            if (text.contains(QLatin1Char(',')) || text.contains(QLatin1Char(' ')))
-                return QStringLiteral("\"%1\"").arg(text);
-            return text;
-        };
-
-        ts << sanitizeCsvCell(m_renderedXTitle);
-        for (const auto& s : m_renderedSeries)
-            ts << "," << sanitizeCsvCell(s.title);
-        ts << "\n";
-
-        const bool monotonicX = (m_xAxisChannelIdx < 0);
-        for (int r = 0; r < gridX.size(); ++r)
-        {
-            const double xv = gridX[r];
-            ts << QString::number(xv, 'g', 12);
-            for (const auto& s : m_renderedSeries)
-            {
-                double yv = 0.0;
-                if (!monotonicX || (s.x.size() == gridX.size() && resampleStepSec <= 0.0))
-                    yv = (r < s.y.size()) ? s.y[r] : 0.0;
-                else
-                    yv = interpLinearSorted(s.x, s.y, xv);
-                ts << "," << QString::number(yv, 'g', 12);
-            }
-            ts << "\n";
-        }
-        f.close();
         return true;
     }
 
     MxMotionExt::PublicationCurveSeries MxMotionPlotDockWidget::buildPublicationSeries() const
     {
         MxMotionExt::PublicationCurveSeries pub;
-        pub.chartTitle = isSpectrumMode()
+        pub.chartTitle = hasCableHistory()?QStringLiteral("线缆时程"):isSpectrumMode()
             ? QStringLiteral("多体系统频域响应分析")
             : QStringLiteral("多体系统响应曲线");
         pub.xAxisTitle = m_renderedXTitle.isEmpty() ? QStringLiteral("时间 / s") : m_renderedXTitle;
@@ -2192,6 +2051,7 @@ namespace MxMotionUi
         {
             pub.xs.push_back(s.x);
             pub.ys.push_back(s.y);
+            pub.actionStates.push_back(s.discrete && !s.xy);
             pub.titles.push_back(s.title);
             pub.colors.push_back(s.color);
         }

@@ -2,6 +2,7 @@
 
 #include "UiMetrics.h"
 #include "UiPalette.h"
+#include "mCommandIcon.h"
 #include "mRibbonWidget.h"
 #include "mRibbonButton.h"
 #include "mWindowTitleBar.h"
@@ -324,8 +325,21 @@ namespace MechMainWindow
 		});
 	}
 
-	void ThemeManager::applyGlobalRound()
+	static void updateHintColor(QLineEdit* edit)
+    {
+        if (edit->placeholderText().isEmpty()) return;
+        auto palette=edit->palette();
+        if (palette.color(QPalette::PlaceholderText)==UiPalette::muted()) return;
+        palette.setColor(QPalette::PlaceholderText,UiPalette::muted());
+        edit->setPalette(palette);
+    }
+
+    void ThemeManager::applyGlobalRound()
 	{
+        for (auto* widget : QApplication::allWidgets()) {
+            if (auto* edit=qobject_cast<QLineEdit*>(widget))
+                updateHintColor(edit);
+        }
 		// 多棵树共享的宿主（dock 容器等）只补发一次：
 		// 此前每棵树都把全部祖先重发一遍，共享祖先被反复 setStyleSheet
 		QSet<QWidget*> treeHostsDone;
@@ -376,14 +390,20 @@ namespace MechMainWindow
 			const auto trees = top->findChildren<QTreeView*>();
 			for (QTreeView* tv : trees)
 			{
+				// findChildren 会跨进以主窗为父对象的首选项等独立窗口，交给各自的弹窗逻辑处理。
+				if (tv->window() != top)
+					continue;
 				applyTreeTheme(tv);
-				for (QWidget* p = tv->parentWidget(); p; p = p->parentWidget())
+				for (QWidget* p = tv->parentWidget(); p && p != top; p = p->parentWidget())
 				{
 					if (treeHostsDone.contains(p))
 						continue;
 					treeHostsDone.insert(p);
 					QMetaObject::invokeMethod(p, "refreshToolBarTheme", Qt::DirectConnection);
-					if (!p->styleSheet().isEmpty())
+					// 仅刷新单条背景声明的树宿主，保留包含按钮、输入框等规则的完整样式表。
+					const QString hostStyle = p->styleSheet().trimmed();
+					if (hostStyle.startsWith(QLatin1String("background-color:"))
+						&& hostStyle.endsWith(QLatin1Char(';')) && hostStyle.count(QLatin1Char(';')) == 1)
 						setQss(p, QStringLiteral("background-color: %1;").arg(UiPalette::surfaceHex()));
 					if (p->autoFillBackground())
 					{
@@ -420,6 +440,17 @@ namespace MechMainWindow
 
 	bool ThemeManager::eventFilter(QObject* obj, QEvent* ev)
 	{
+        if (ev->type()==QEvent::Show || ev->type()==QEvent::StyleChange) {
+            if (auto* edit=qobject_cast<QLineEdit*>(obj)) updateHintColor(edit);
+        }
+		// 普通弹出菜单需要在 Qt 首次计算行宽前挂样式。Show 兼顾主题管理器创建前已抛光的菜单。
+		if (ev->type() == QEvent::Polish || ev->type() == QEvent::Show)
+		{
+			if (auto* menu = qobject_cast<QMenu*>(obj))
+				mUiStyle::installMenu(menu);
+			else if (auto* button = qobject_cast<QToolButton*>(obj))
+				MxCommandIcon::prepare(button);
+		}
 		// 通用编辑控件右键菜单拦截：QLineEdit/QTextEdit 等的 createStandardContextMenu
 		// 产出裸 QMenu，悬浮行回退 Qt 底座样式（高亮底 + 白字），这里统一接管为
 		// mUiMenu 自绘菜单。注意 mChineseTextEdit 自身重写 contextMenuEvent 时已用
@@ -555,11 +586,13 @@ namespace MechMainWindow
 	{
 		if (!window) return;
 
-		// 自绘标题栏（主窗与 mFramelessDialog 对话框）：mWindowTitleBar 已自给自足
-		//（构造即完整，且在 showEvent/changeEvent 里自检档位/主题变化自动刷新），
-		// 这里无需再喂。只需跳过它，不落入下面的原生 DWM 改色分支。
-		if (window->findChild<mWindowTitleBar*>(QStringLiteral("mWindowTitleBar")))
-			return;
+		// 当前打开的对话框不会重新收到 Show，通知它和主窗同步标题文字与按钮。
+        for (auto* bar : window->findChildren<mWindowTitleBar*>(QStringLiteral("mWindowTitleBar"))) {
+            if (bar->window()!=window->window()) continue;
+            QEvent changed(QEvent::PaletteChange);
+            QApplication::sendEvent(bar,&changed);
+            return;
+        }
 
 #ifdef Q_OS_WIN
 		if (!window->isWindow()) return;
@@ -928,10 +961,10 @@ namespace MechMainWindow
 			// 子菜单会在循环中走到本分支，无需单独再写一遍子菜单样式）
 			if (auto* menu = qobject_cast<QMenu*>(w))
 			{
-				// 全自绘菜单（mUiMenu / mxUiMenu 标记）不再下发任何 QSS——一旦挂 QSS，
-				// Qt 会用 QStyleSheetStyle 接管整个 QMenu::item/indicator 绘制，
-				// 自绘的勾选框/文字/行高全部失效；主题重发时只需清空，避免把 QSS 重新挂上
-				setQss(menu, QString());
+				// 保留业务菜单自己的样式。普通菜单与运行时新建的菜单走同一装配入口。
+				mUiStyle::installMenu(menu);
+				if (!menu->property("mxUiMenu").toBool())
+					continue;
 				// 菜单内自定义 QWidgetAction 的子控件也跟随主题
 				const auto menuChildren = menu->findChildren<QWidget*>();
 				for (QWidget* mw : menuChildren)
@@ -995,8 +1028,9 @@ namespace MechMainWindow
 			{
 				qm->setProperty("mxUiMenuSynced", true);
 				QObject::connect(qm, &QMenu::aboutToShow, qm, [qm]() {
-					for (QMenu* sub : qm->findChildren<QMenu*>())
-						applyMenuStyle(sub);
+					for (QAction* action : qm->actions())
+						if (QMenu* sub = action->menu())
+							mUiStyle::installMenu(sub);
 				});
 			}
 		}
@@ -1414,6 +1448,20 @@ namespace MechMainWindow
 		const QString labelQss = QStringLiteral("color:%1; font-size:%2px;")
 			.arg(UiPalette::labelHex()).arg(UiMetrics::bodyFontSize());
 
+        // 过滤与排序共用同一列，按最长选项、展开箭头和左右内边距计算列宽。
+        QFont body = bar.paletteHost->font();
+        body.setPixelSize(UiMetrics::bodyFontSize());
+        const QFontMetrics fm(body);
+        for (auto* label : {bar.filterLabel, bar.sortLabel})
+            if (label) label->setFixedWidth(fm.horizontalAdvance(label->text()));
+        if (bar.sortTypeCombo) {
+            int longest = 0;
+            for (int i=0; i<bar.sortTypeCombo->count(); ++i)
+                longest = qMax(longest, fm.horizontalAdvance(bar.sortTypeCombo->itemText(i)));
+            const int width = longest + UiMetrics::controlHeight() + 4;
+            bar.sortTypeCombo->setMinimumWidth(width);
+            if (bar.nameCombo) bar.nameCombo->setMinimumWidth(width);
+        }
 		for (auto* combo : { bar.nameCombo, bar.statusCombo, bar.sortTypeCombo })
 		{
 			if (!combo)
@@ -1426,11 +1474,17 @@ namespace MechMainWindow
 		if (bar.sortLabel) setQss(bar.sortLabel, labelQss);
 		if (bar.sortTool)
 		{
+            for (auto* button : bar.sortTool->findChildren<QToolButton*>()) {
+                if (!button->defaultAction()) continue;
+                MxCommandIcon::prepare(button);
+                const int side = qMin(UiMetrics::controlHeight(), UiMetrics::controlIconSize() + 7);
+                button->setFixedSize(side, side);
+            }
 			bar.sortTool->setIconSize(QSize(UiMetrics::controlIconSize(), UiMetrics::controlIconSize()));
 			bar.sortTool->setFixedHeight(UiMetrics::controlHeight());
 			setQss(bar.sortTool, QStringLiteral(
-				"QToolBar { background:%1; border:none; }"
-				"QToolButton { background:transparent; border:none; }"
+				"QToolBar { background:%1; border:none; spacing:2px; padding:0; margin:0; }"
+				"QToolButton { background:transparent; border:none; padding:0; margin:0; }"
 				"QToolButton:hover { background:%2; border-radius:%3px; }"
 			).arg(UiPalette::surfaceHex(), UiPalette::hoverHex())
 			 .arg(UiMetrics::zoneRadius()));

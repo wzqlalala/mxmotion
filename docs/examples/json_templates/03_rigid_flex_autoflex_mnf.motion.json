@@ -1,10 +1,10 @@
 {
   "$schema": "./motion-model.schema.json",
   "formatVersion": 1,
-  "description": "模板 03：刚柔耦合与动应力分析（同时示范自动柔性体 SharedBody / Independent+残余矢量模态、外部 MNF 柔体导入、热点虚拟应变片曲线及全行程干涉间隙校核配置）。实际求解前请将 geometryExchange.stepFile 与 importedMnfBodies[].mnfFile 指向您的真实 CAD/MNF 文件。",
+  "description": "模板 03 使用同目录 fourbar-flex.step 中的四件装配。连杆采用独立柔性接口与残余矢量，自定义惯量沿用工程设置。外部 MNF 摇杆默认关闭，仅在启用时需指定文件和节点。",
   "geometryExchange": {
     "version": 1,
-    "stepFile": "replace_with_your_assembly.step",
+    "stepFile": "fourbar-flex.step",
     "parts": [
       { "partId": 1, "name": "BaseFrame", "occurrence": "BaseFrame" },
       { "partId": 2, "name": "DriveCrank", "occurrence": "DriveCrank" },

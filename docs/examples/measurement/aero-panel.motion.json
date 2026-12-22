@@ -1,0 +1,1619 @@
+{
+  "formatVersion": 1,
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "天平台架",
+        "isFixed": true,
+        "centerOfMass": {
+          "x": 85.0,
+          "y": 0.0,
+          "z": -185.0
+        },
+        "mass": 38,
+        "inertia": [
+          2800000,
+          650000,
+          3100000,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 1,
+        "name": "翼段与测量轴",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 90.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "mass": 3.2,
+        "inertia": [
+          111000,
+          9100,
+          119500,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      }
+    ],
+    "joints": [
+      {
+        "id": 0,
+        "name": "迎角转轴",
+        "enabled": true,
+        "baseBodyId": 0,
+        "actionBodyId": 1,
+        "jointType": "Revolute",
+        "origin": {
+          "x": 80.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 0,
+        "name": "倾角加载",
+        "enabled": true,
+        "targetJointId": 0,
+        "targetType": "Joint",
+        "controlMode": "Position",
+        "motionType": "Rotation",
+        "expression": "step(t,0.1s,0deg,0.9s,-12deg)"
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "翼段升力",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "vectorForces",
+        "sourceId": 6,
+        "variable": "Lift"
+      },
+      {
+        "id": 2,
+        "name": "翼段阻力",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "vectorForces",
+        "sourceId": 6,
+        "variable": "Drag"
+      },
+      {
+        "id": 3,
+        "name": "相对来流动压",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "vectorForces",
+        "sourceId": 6,
+        "variable": "DynamicPressure"
+      },
+      {
+        "id": 4,
+        "name": "有效攻角",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "vectorForces",
+        "sourceId": 6,
+        "variable": "Incidence"
+      },
+      {
+        "id": 5,
+        "name": "质心俯仰力矩",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "vectorForces",
+        "sourceId": 6,
+        "variable": "My"
+      }
+    ],
+    "vectorForces": [
+      {
+        "id": 6,
+        "name": "翼段气动力",
+        "enabled": true,
+        "loadType": "Aerodynamic",
+        "bodyId": 1,
+        "actionBodyId": 1,
+        "actionPoint": {
+          "x": 50.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "direction": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        "directionMode": "BodyFixed",
+        "magnitudeMode": "Constant",
+        "aerodynamics": {
+          "referenceAreaM2": 0.12,
+          "windMS": {
+            "x": 40.0,
+            "y": 0.0,
+            "z": 0.0
+          },
+          "densityKgM3": 1.225,
+          "windScale": "1",
+          "polar": [
+            [
+              -20,
+              -0.8,
+              0.21
+            ],
+            [
+              -12,
+              -0.44,
+              0.1
+            ],
+            [
+              -4,
+              0.15,
+              0.036
+            ],
+            [
+              0,
+              0.45,
+              0.03
+            ],
+            [
+              4,
+              0.65,
+              0.04
+            ],
+            [
+              8,
+              0.79,
+              0.071
+            ],
+            [
+              12,
+              0.9,
+              0.11
+            ],
+            [
+              16,
+              0.93,
+              0.18
+            ],
+            [
+              24,
+              0.68,
+              0.34
+            ]
+          ]
+        }
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "扫攻角",
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "gravity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "endTime": 1.0,
+        "stepSize": 0.005,
+        "presetMode": "AUTO",
+        "usePreset": true
+      }
+    ]
+  },
+  "entityIdWatermarks": {},
+  "measurementView": {
+    "viewportLabels": true,
+    "forceScale": 1.25,
+    "watched": [
+      "vectorForces/6/Lift/0",
+      "vectorForces/6/Drag/0"
+    ]
+  },
+  "geometryExchange": {
+    "stepFile": "aero-panel.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "测力翼段",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 2188591.014756,
+        "centroidMm": {
+          "x": 82.342704427264,
+          "y": 0.0,
+          "z": 3.793322767342
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "支承芯轴",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 84823.001647,
+        "centroidMm": {
+          "x": 80.0,
+          "y": -5.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "测力台底座",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 3878640.0,
+        "centroidMm": {
+          "x": 95.0,
+          "y": 0.0,
+          "z": -223.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 4,
+        "occurrence": "4",
+        "name": "近端翼尖封头",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 45595.646141,
+        "centroidMm": {
+          "x": 82.342704427264,
+          "y": -294.0,
+          "z": 3.793322767342
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 5,
+        "occurrence": "5",
+        "name": "近端轴套",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 5073.672136,
+        "centroidMm": {
+          "x": 80.0,
+          "y": -310.5,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 6,
+        "occurrence": "6",
+        "name": "近端支架",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 575030.101838,
+        "centroidMm": {
+          "x": 80.0,
+          "y": -339.0,
+          "z": -105.511363857804
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 7,
+        "occurrence": "7",
+        "name": "近端法兰",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 76728.0,
+        "centroidMm": {
+          "x": 80.5,
+          "y": -339.0,
+          "z": -211.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 8,
+        "occurrence": "8",
+        "name": "近端轴承",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 38507.380801,
+        "centroidMm": {
+          "x": 80.0,
+          "y": -339.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 9,
+        "occurrence": "9",
+        "name": "近端螺栓 1",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 9.0,
+          "y": -367.0,
+          "z": -204.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 10,
+        "occurrence": "10",
+        "name": "近端螺栓 2",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 151.0,
+          "y": -367.0,
+          "z": -204.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 11,
+        "occurrence": "11",
+        "name": "近端螺栓 3",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 9.0,
+          "y": -311.0,
+          "z": -204.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 12,
+        "occurrence": "12",
+        "name": "近端螺栓 4",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 151.0,
+          "y": -311.0,
+          "z": -204.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 13,
+        "occurrence": "13",
+        "name": "远端翼尖封头",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 45595.646141,
+        "centroidMm": {
+          "x": 82.342704427264,
+          "y": 294.0,
+          "z": 3.793322767342
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 14,
+        "occurrence": "14",
+        "name": "远端轴套",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 5073.672136,
+        "centroidMm": {
+          "x": 80.0,
+          "y": 310.5,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 15,
+        "occurrence": "15",
+        "name": "远端支架",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 575030.101838,
+        "centroidMm": {
+          "x": 80.0,
+          "y": 339.0,
+          "z": -105.511363857804
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 16,
+        "occurrence": "16",
+        "name": "远端法兰",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 76728.0,
+        "centroidMm": {
+          "x": 80.5,
+          "y": 339.0,
+          "z": -211.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 17,
+        "occurrence": "17",
+        "name": "远端轴承",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 38507.380801,
+        "centroidMm": {
+          "x": 80.0,
+          "y": 339.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 18,
+        "occurrence": "18",
+        "name": "远端螺栓 1",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 9.0,
+          "y": 311.0,
+          "z": -204.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 19,
+        "occurrence": "19",
+        "name": "远端螺栓 2",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 151.0,
+          "y": 311.0,
+          "z": -204.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 20,
+        "occurrence": "20",
+        "name": "远端螺栓 3",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 9.0,
+          "y": 367.0,
+          "z": -204.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 21,
+        "occurrence": "21",
+        "name": "远端螺栓 4",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 151.0,
+          "y": 367.0,
+          "z": -204.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 22,
+        "occurrence": "22",
+        "name": "转角刻度盘",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 44461.39003,
+        "centroidMm": {
+          "x": 80.0,
+          "y": -361.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 23,
+        "occurrence": "23",
+        "name": "刻度 -30°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 12.0,
+        "centroidMm": {
+          "x": 58.5,
+          "y": -364.5,
+          "z": 37.239092362731
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 24,
+        "occurrence": "24",
+        "name": "刻度 -25°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 7.2,
+        "centroidMm": {
+          "x": 60.982178221669,
+          "y": -364.5,
+          "z": 40.783850416649
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 25,
+        "occurrence": "25",
+        "name": "刻度 -20°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 12.0,
+        "centroidMm": {
+          "x": 65.293133836996,
+          "y": -364.5,
+          "z": 40.406782693794
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 26,
+        "occurrence": "26",
+        "name": "刻度 -15°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 7.2,
+        "centroidMm": {
+          "x": 68.353142970387,
+          "y": -364.5,
+          "z": 43.466662183008
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 27,
+        "occurrence": "27",
+        "name": "刻度 -10°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 12.0,
+        "centroidMm": {
+          "x": 72.533128360322,
+          "y": -364.5,
+          "z": 42.346733379525
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 28,
+        "occurrence": "28",
+        "name": "刻度 -5°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 7.2,
+        "centroidMm": {
+          "x": 76.077991576355,
+          "y": -364.5,
+          "z": 44.828761414129
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 29,
+        "occurrence": "29",
+        "name": "刻度 0°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 12.0,
+        "centroidMm": {
+          "x": 80.0,
+          "y": -364.5,
+          "z": 43.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 30,
+        "occurrence": "30",
+        "name": "刻度 5°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 7.2,
+        "centroidMm": {
+          "x": 83.922008423645,
+          "y": -364.5,
+          "z": 44.828761414129
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 31,
+        "occurrence": "31",
+        "name": "刻度 10°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 12.0,
+        "centroidMm": {
+          "x": 87.466871639678,
+          "y": -364.5,
+          "z": 42.346733379525
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 32,
+        "occurrence": "32",
+        "name": "刻度 15°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 7.2,
+        "centroidMm": {
+          "x": 91.646857029613,
+          "y": -364.5,
+          "z": 43.466662183008
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 33,
+        "occurrence": "33",
+        "name": "刻度 20°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 12.0,
+        "centroidMm": {
+          "x": 94.706866163004,
+          "y": -364.5,
+          "z": 40.406782693794
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 34,
+        "occurrence": "34",
+        "name": "刻度 25°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 7.2,
+        "centroidMm": {
+          "x": 99.017821778331,
+          "y": -364.5,
+          "z": 40.783850416649
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 35,
+        "occurrence": "35",
+        "name": "刻度 30°",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 12.0,
+        "centroidMm": {
+          "x": 101.5,
+          "y": -364.5,
+          "z": 37.239092362731
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 36,
+        "occurrence": "36",
+        "name": "指示针",
+        "color": [
+          169,
+          73,
+          56
+        ],
+        "volumeMm3": 552.0,
+        "centroidMm": {
+          "x": 80.0,
+          "y": -366.5,
+          "z": 15.333333333333
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 37,
+        "occurrence": "37",
+        "name": "旋钮",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 7389.025921,
+        "centroidMm": {
+          "x": 80.0,
+          "y": -374.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 38,
+        "occurrence": "38",
+        "name": "安装槽 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 48790.0,
+        "centroidMm": {
+          "x": 87.0,
+          "y": -305.0,
+          "z": -210.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 39,
+        "occurrence": "39",
+        "name": "安装槽 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 48790.0,
+        "centroidMm": {
+          "x": 87.0,
+          "y": 305.0,
+          "z": -210.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1,
+          2,
+          4,
+          5,
+          13,
+          14,
+          36,
+          37
+        ]
+      },
+      {
+        "bodyId": 0,
+        "partIds": [
+          3,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          38,
+          39
+        ]
+      }
+    ]
+  }
+}

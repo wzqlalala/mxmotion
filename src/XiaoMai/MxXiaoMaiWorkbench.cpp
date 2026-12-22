@@ -1,4 +1,5 @@
 #include "XiaoMai/MxXiaoMaiWorkbench.h"
+#include "MotionWorkbench/MxMotionWorkbench.h"
 
 #include "RenderBgfx/MxBgfxViewport.h"
 #include "UiShell/MxAsyncTaskRunner.h"
@@ -43,16 +44,16 @@ namespace MxXiaoMai
         QString quickActionDisplayPrompt(const QString& key)
         {
             static const QMap<QString, QString> kPrompts{
-                {QStringLiteral("diagnose"),       QStringLiteral("执行全栈工作区几何、有限元网格与多体自由度健康体检")},
-                {QStringLiteral("geo-wizard"),     QStringLiteral("串联执行参数化三维几何特征与圆角轴承支座造型")},
+                {QStringLiteral("diagnose"),       QStringLiteral("检查几何、网格和多体自由度")},
+                {QStringLiteral("geo-wizard"),     QStringLiteral("建立带圆角的轴承座")},
                 {QStringLiteral("sketch-extrude"), QStringLiteral("在 XY 基准面绘制五孔安装法兰约束草图并拉伸成体")},
                 {QStringLiteral("mesh-all"),       QStringLiteral("并行剖分全装配三维四面体有限元网格并统计雅可比质量")},
                 {QStringLiteral("cad-to-motion"),  QStringLiteral("从三维 CAD 装配自动识别生成运动体与同轴旋转副")},
                 {QStringLiteral("rigid-to-flex"),  QStringLiteral("将活动运动体转换为自动柔性体并提取模态与耦合网格")},
                 {QStringLiteral("mp-schematic"),   QStringLiteral("打开二维交互机电液回路原理图工作台")},
                 {QStringLiteral("solve"),          QStringLiteral("立即执行当前方案多体与刚柔耦合求解")},
-                {QStringLiteral("interpret"),      QStringLiteral("统计已求解响应通道绝对峰值与均方根排行榜")},
-                {QStringLiteral("focus-peak"),     QStringLiteral("定位峰值响应通道并联动展开结果曲线窗口")},
+                {QStringLiteral("interpret"),      QStringLiteral("查看各通道的绝对峰值与均方根，优先列出测量与载荷")},
+                {QStringLiteral("focus-peak"),     QStringLiteral("查看各通道的最小值、最大值和时程曲线")},
                 {QStringLiteral("contour"),        QStringLiteral("切换至 Von Mises 等效动应力三维变形云图并定位峰值帧")},
                 {QStringLiteral("animate"),        QStringLiteral("切换至 Von Mises 等效动应力三维变形云图并定位峰值帧")},
                 {QStringLiteral("sweep"),          QStringLiteral("执行多水平自动参数扫描批算对比")},
@@ -150,7 +151,8 @@ namespace MxXiaoMai
     {
         ensureUiCreated();
         ensureCopilotDockCreated();
-        startLocalMcpBridge();
+        // 测量回归与练习录制在独立进程执行，不能覆盖交互实例的本机服务发现文件。
+        if(!QCoreApplication::arguments().contains("--measurement-smoke"))startLocalMcpBridge();
 
         if (mainWindow)
         {
@@ -173,7 +175,7 @@ namespace MxXiaoMai
                 btnFloat,
                 QStringLiteral("小迈助手"),
                 xmIcon,
-                QStringLiteral("呼出或切换小迈全栈工程智能体，支持几何造型、约束草图、四面体网格与多体机电液，快捷键 F2"),
+                QStringLiteral("在三维视口中按 F2 显示或隐藏小迈助手"),
                 Qt::ToolButtonTextUnderIcon);
             connect(btnFloat, &QToolButton::clicked, this, [this] {
                 if (!isChatVisible())
@@ -192,7 +194,7 @@ namespace MxXiaoMai
                 btnDock,
                 QStringLiteral("停靠副驾驶"),
                 dockIcon,
-                QStringLiteral("在悬浮精灵卡片与右侧常驻副驾驶停靠窗之间一键无损切换"),
+                QStringLiteral("切换停靠或悬浮窗口"),
                 Qt::ToolButtonTextBesideIcon);
             connect(btnDock, &QToolButton::clicked, this, &MxXiaoMaiWorkbench::toggleDockAndFloatMode);
 
@@ -201,7 +203,7 @@ namespace MxXiaoMai
                 btnCfg,
                 QStringLiteral("模型配置"),
                 cfgIcon,
-                QStringLiteral("配置云端兼容接口或本地大模型，查看全栈工程内核工具清单"),
+                QStringLiteral("配置模型接口或查看工具列表"),
                 Qt::ToolButtonTextBesideIcon);
             connect(btnCfg, &QToolButton::clicked, this, &MxXiaoMaiWorkbench::openConfigDialog);
         }
@@ -328,10 +330,6 @@ namespace MxXiaoMai
             MxXiaoMaiSessionStore::saveSession(m_activeSession, true);
             m_chatPanel->setSopStages(m_workflowState.stages(), true);
             m_chatPanel->clearConversation();
-            m_chatPanel->addMessage(
-                QStringLiteral("当前会话记录已清空。全栈内核工具共 **%1 项**，涵盖几何造型、约束草图、四面体网格、多体机电液、求解前检查与故障诊断树，随时待命。")
-                    .arg(m_toolEngine->toolCount()),
-                false);
             refreshProfileAndSessionBars();
         };
         m_chatPanel->onCancelStream = [this] { cancelActiveStream(); };
@@ -402,7 +400,7 @@ namespace MxXiaoMai
         m_dockHostLayout->setContentsMargins(0, 0, 0, 0);
         m_dockHostLayout->setSpacing(0);
 
-        m_copilotDock = new ads::CDockWidget(QStringLiteral("小迈智能体"));
+        m_copilotDock = new ads::CDockWidget(QStringLiteral("小迈助手"));
         m_copilotDock->setObjectName(QStringLiteral("dock_xiaomai_copilot"));
         m_copilotDock->setWidget(m_dockHost, ads::CDockWidget::ForceNoScrollArea);
 
@@ -628,9 +626,7 @@ namespace MxXiaoMai
                       .arg(prof.displayName, cfg.providerName, cfg.model,
                            cfg.dynamicToolPruning ? QStringLiteral("开") : QStringLiteral("关"),
                            cfg.anonymizeExternal ? QStringLiteral("开") : QStringLiteral("关"))
-                : QStringLiteral("已切换至配置档 **%1** · **本地确定性引擎模式**，无需外网密钥即可执行全部 %2 项内核建模、求解前检查与仿真剧本。")
-                      .arg(prof.displayName)
-                      .arg(m_toolEngine->toolCount());
+                : QStringLiteral("已应用 **%1**，仅使用本地工具。").arg(prof.displayName);
             m_chatPanel->addMessage(msg, false);
             recordAssistantTurnAndSave(msg);
         }
@@ -778,7 +774,7 @@ namespace MxXiaoMai
             const QString tip = prof.config.isConfigured()
                 ? QStringLiteral("已切换至模型配置档 **%1** · %2 · %3。")
                       .arg(prof.displayName, prof.config.providerName, prof.config.model)
-                : QStringLiteral("已切换至 **%1** · 本地离线确定性工程内核模式。")
+                : QStringLiteral("已切换至 **%1**，仅使用本地工具。")
                       .arg(prof.displayName);
             m_chatPanel->addMessage(tip, false);
         }
@@ -1050,7 +1046,7 @@ namespace MxXiaoMai
 
         if (m_llmBusy.load())
         {
-            m_chatPanel->addMessage(QStringLiteral("上一轮智能体任务仍在流式执行中，可点击右下角 **停止** 中断后再发送新指令。"), false);
+            m_chatPanel->addMessage(QStringLiteral("上一轮请求仍在执行，可点击 **停止** 后重新发送。"), false);
             return QString();
         }
 
@@ -1278,15 +1274,15 @@ namespace MxXiaoMai
                 syncScriptDrawerUi();
                 if (r.value(QStringLiteral("ok")).toBool())
                 {
-                    m_chatPanel->addMessage(QStringLiteral("已应用诊断树修复方案，正在尝试重新求解方案 #%1...").arg(scenarioId < 0 ? 0 : scenarioId), false);
+                    m_chatPanel->addMessage(QStringLiteral("已应用修复方案，正在重新求解。"), false);
                     const QJsonObject solveRes = m_toolEngine->executeTool(
                         QStringLiteral("motion_solve"),
-                        QJsonObject{{QStringLiteral("scenarioId"), scenarioId < 0 ? 0 : scenarioId}});
+                        QJsonObject{{QStringLiteral("scenarioId"), scenarioId}});
                     if (solveRes.value(QStringLiteral("ok")).toBool())
                     {
                         m_workflowState.markStageStatus(MbdSopStage::Stage4_Solve, StageStepStatus::Done);
                         m_chatPanel->setSopStages(m_workflowState.stages(), true);
-                        m_chatPanel->addMessage(QStringLiteral("复算收敛成功，可点击上方 5.指标校核 查看结果极值与曲线。"), false);
+                        m_chatPanel->addMessage(QStringLiteral("复算收敛成功，可点击 **建模流程** 中的 **5 校核** 查看结果极值与曲线。"), false);
                     }
                     else
                     {
@@ -1361,22 +1357,35 @@ namespace MxXiaoMai
         }
         else if (stage == MbdSopStage::Stage4_Solve)
         {
-            const AuditReport pre = MxXiaoMaiVerifier::runGateAudit(m_mainWin, -1);
+            auto* wb = m_mainWin->motionWorkbench();
+            int sid = wb ? wb->activeScenarioId() : -1;
+            if (wb && sid < 0) {
+                const auto scenarios = wb->motionDocument().collection("scenarios");
+                if (scenarios.size() > 1) {
+                    m_chatPanel->addMessage(QStringLiteral("存在多个方案，请先激活要计算的方案。"), false);
+                    return;
+                }
+                if (scenarios.size() == 1) sid = scenarios.first().toObject().value("id").toInt(-1);
+            }
+            const AuditReport pre = MxXiaoMaiVerifier::runGateAudit(m_mainWin, sid);
             if (!pre.passed)
             {
-                runGateAuditAndShowCard(-1);
+                runGateAuditAndShowCard(sid);
                 return;
             }
-            const QJsonObject solveRes = m_toolEngine->executeTool(QStringLiteral("motion_solve"), QJsonObject{{QStringLiteral("scenarioId"), 0}});
+            const QJsonObject solveRes = m_toolEngine->executeTool(QStringLiteral("motion_solve"), QJsonObject{{QStringLiteral("scenarioId"), sid}});
             if (solveRes.value(QStringLiteral("ok")).toBool())
             {
                 m_workflowState.markStageStatus(MbdSopStage::Stage4_Solve, StageStepStatus::Done);
                 m_chatPanel->setSopStages(m_workflowState.stages(), true);
-                m_chatPanel->addMessage(QStringLiteral("阶段 4 求解收敛完成：%1").arg(compactJsonText(solveRes.value(QStringLiteral("data")).toObject())), false);
+                const auto result = solveRes.value("data").toObject();
+                m_chatPanel->addMessage(QStringLiteral("方案 #%1 求解完成，共 %2 帧、%3 条响应通道。")
+                    .arg(result.value("scenarioId").toInt()).arg(result.value("frames").toInt())
+                    .arg(result.value("channels").toInt()), false);
             }
             else
             {
-                showDiagnosticCardForError(solveRes.value(QStringLiteral("error")).toString(), 0);
+                showDiagnosticCardForError(solveRes.value(QStringLiteral("error")).toString(), sid);
             }
         }
         else if (stage == MbdSopStage::Stage5_Verify)
@@ -1819,7 +1828,8 @@ namespace MxXiaoMai
                             // 调用 motion_solve 前自动运行 Gate A~D 拦截检查
                             if (tcName == QLatin1String("motion_solve"))
                             {
-                                const int sid = realArgs.value(QStringLiteral("scenarioId")).toInt(0);
+                                auto* wb = wbSelf->m_mainWin->motionWorkbench();
+                                const int sid = realArgs.value(QStringLiteral("scenarioId")).toInt(wb ? wb->activeScenarioId() : -1);
                                 const AuditReport pre = MxXiaoMaiVerifier::runGateAudit(wbSelf->m_mainWin, sid);
                                 if (!pre.passed)
                                 {
@@ -1843,7 +1853,7 @@ namespace MxXiaoMai
                             {
                                 const auto diag = wbSelf->showDiagnosticCardForError(
                                     pkt->toolResult.value(QStringLiteral("error")).toString(),
-                                    realArgs.value(QStringLiteral("scenarioId")).toInt(0));
+                                    realArgs.value(QStringLiteral("scenarioId")).toInt(-1));
                                 pkt->toolResult.insert(QStringLiteral("diagnostic"), diag.toJson());
                             }
                             if (pkt->stepMut)

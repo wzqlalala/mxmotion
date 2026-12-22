@@ -135,7 +135,7 @@ namespace MxMotionExt
             schema[QStringLiteral("type")]    = QStringLiteral("object");
             QJsonObject props;
             for (const char* k : {"bodies", "autoFlexBodies", "importedMnfBodies", "markers", "joints", "couplings",
-                                  "drives", "bodyDrives", "springs", "softStops", "tensionCables", "vectorForces",
+                                  "drives", "bodyDrives", "springs", "softStops", "tensionCables", "flexibleCables", "pulleyCables", "vectorForces",
                                   "scalarForces", "scalarTorques", "threePointForces", "threePointTorques", "contacts",
                                   "sensors", "controllers", "controlInputs", "hydraulicCylinders", "hydraulicMotors",
                                   "hydraulicNodes", "hydraulicComponents", "electricMotors", "powerSupplies",

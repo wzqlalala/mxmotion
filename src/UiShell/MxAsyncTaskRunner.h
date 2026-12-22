@@ -33,6 +33,8 @@ namespace MxUi
         int showDialogDelayMs = 25; // >0 时对瞬时微操作防闪烁，超过阈值立即弹出无边框进度窗；状态栏进度条 0ms 即时响应
         QWidget* parent = nullptr;
         std::function<void(const QString&)> logSink;
+        // 可选的进度详情。只在主线程创建，生命周期由进度窗管理。
+        std::function<QWidget*(QWidget*)> createDetailWidget;
     };
 
     class MxAsyncTaskRunner

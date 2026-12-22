@@ -1,10 +1,54 @@
 import ctypes
+import os
+import shutil
 import struct
 import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ORIG_TBB = Path(r"E:\codex\UG\mxmotion\.local\base-ws-20261127\ThirdLib\thirdparty_release\oneTBB\bin\tbb12.dll")
+REPO_ROOT = HERE.parent.parent
+
+
+def resolve_orig_tbb() -> Path:
+    candidates: list[Path] = []
+    if os.environ.get("MX_TBB_ROOT"):
+        candidates.append(Path(os.environ["MX_TBB_ROOT"]) / "bin" / "tbb12.dll")
+    if os.environ.get("MX_THIRDPARTY_ROOT"):
+        candidates.append(Path(os.environ["MX_THIRDPARTY_ROOT"]) / "oneTBB" / "bin" / "tbb12.dll")
+    candidates.extend([
+        REPO_ROOT / ".local" / "sdk" / "oneTBB" / "bin" / "tbb12.dll",
+        REPO_ROOT / "third_party" / "sdk" / "oneTBB" / "bin" / "tbb12.dll",
+    ])
+    for c in candidates:
+        if c.exists():
+            return c
+    raise FileNotFoundError("未找到原始 oneTBB tbb12.dll；请先解压便携 SDK 至 .local/sdk 或设置 MX_TBB_ROOT。")
+
+
+def find_vcvars64() -> Path | None:
+    if os.environ.get("MX_VCVARS64"):
+        p = Path(os.environ["MX_VCVARS64"])
+        if p.exists():
+            return p
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if vswhere.exists():
+        out = subprocess.check_output(
+            [str(vswhere), "-all", "-products", "*", "-property", "installationPath"],
+            text=True,
+        )
+        for line in out.splitlines():
+            cand = Path(line.strip()) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+            if cand.exists():
+                return cand
+    for ed in ("Enterprise", "Professional", "Community", "BuildTools"):
+        for yr in ("2022", "2019"):
+            cand = Path(fr"C:\Program Files\Microsoft Visual Studio\{yr}\{ed}\VC\Auxiliary\Build\vcvars64.bat")
+            if cand.exists():
+                return cand
+    return None
+
+
+ORIG_TBB = resolve_orig_tbb()
 OUT_DIR = HERE / "out"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -74,17 +118,27 @@ def main():
     cpp_path = HERE / "tbb_k32.cpp"
     dll_out = OUT_DIR / "tbb_k32.dll"
     obj_out = OUT_DIR / "tbb_k32.obj"
-    vcvars = r"D:\Program Files\Siemens\ChronoDev\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-    bat_out = OUT_DIR / "build_shim.cmd"
-    bat_out.write_text(
-        f'@echo off\r\n'
-        f'call "{vcvars}" >nul || exit /b 1\r\n'
-        f'cl /nologo /O2 /GS- /Zl /c "{cpp_path}" /Fo"{obj_out}" || exit /b 1\r\n'
-        f'link /nologo /DLL /NODEFAULTLIB /ENTRY:DllMain /SUBSYSTEM:WINDOWS,6.00 '
-        f'/DEF:"{def_path}" "{obj_out}" kernel32.lib /OUT:"{dll_out}" || exit /b 1\r\n',
-        encoding="utf-8",
-    )
-    subprocess.run(["cmd.exe", "/c", str(bat_out)], check=True)
+    if shutil.which("cl") and shutil.which("link"):
+        subprocess.run(["cl", "/nologo", "/O2", "/GS-", "/Zl", "/c", str(cpp_path), f"/Fo{obj_out}"], check=True)
+        subprocess.run(
+            ["link", "/nologo", "/DLL", "/NODEFAULTLIB", "/ENTRY:DllMain", "/SUBSYSTEM:WINDOWS,6.00",
+             f"/DEF:{def_path}", str(obj_out), "kernel32.lib", f"/OUT:{dll_out}"],
+            check=True,
+        )
+    else:
+        vcvars = find_vcvars64()
+        if vcvars is None:
+            raise FileNotFoundError("未找到 cl.exe 或 vcvars64.bat；请在 VS 2022 开发环境运行或设置 MX_VCVARS64。")
+        bat_out = OUT_DIR / "build_shim.cmd"
+        bat_out.write_text(
+            f'@echo off\r\n'
+            f'call "{vcvars}" >nul || exit /b 1\r\n'
+            f'cl /nologo /O2 /GS- /Zl /c "{cpp_path}" /Fo"{obj_out}" || exit /b 1\r\n'
+            f'link /nologo /DLL /NODEFAULTLIB /ENTRY:DllMain /SUBSYSTEM:WINDOWS,6.00 '
+            f'/DEF:"{def_path}" "{obj_out}" kernel32.lib /OUT:"{dll_out}" || exit /b 1\r\n',
+            encoding="utf-8",
+        )
+        subprocess.run(["cmd.exe", "/c", str(bat_out)], check=True)
     print(f"Built {dll_out} ({dll_out.stat().st_size} bytes)")
 
     # 3. Patch tbb12.dll: redirect KERNEL32.dll -> tbb_k32.dll, clear Authenticode cert dir, recalculate PE checksum

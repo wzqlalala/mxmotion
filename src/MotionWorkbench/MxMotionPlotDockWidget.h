@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MotionMediaExporter.h"
+#include "MxMotionCurveSampler.h"
 #include "MotionPostSignalAnalyzer.h"
 #include "NativeMotionDocument.h"
 #include "RigidMotion.h"
@@ -18,6 +19,7 @@ class QComboBox;
 class QLabel;
 class QPushButton;
 
+namespace MxMotionExt { struct CableHistory; }
 namespace MxMotionUi
 {
     enum class SignalProcessMode : int
@@ -41,22 +43,12 @@ namespace MxMotionUi
         Rectangular = 3
     };
 
-    struct PlotSeriesData
-    {
-        QString title;
-        QString unit;
-        QColor color{24, 144, 255};
-        bool dashed = false;
-        bool showPeakPin = false;
-        QVector<double> x;
-        QVector<double> y;
-    };
-
     struct DiscoveredChannelInfo
     {
         int flatIndex = 0;
         QString domainKey;      // "bodies", "markers", "joints", "drives", "springs", "forces", "contacts", "control", "multiphysics", "flex"
         QString domainLabel;
+        QString sourceType;     // 求解通道自己的集合键，独立于侧栏分组和翻译。
         int entityId = -1;
         QString entityLabel;
         QString variableKey;
@@ -115,6 +107,7 @@ namespace MxMotionUi
         void handleScrubAt(int px);
 
         QVector<PlotSeriesData> m_series;
+        int m_axisGutter = 80;
         QString m_xTitle{QStringLiteral("时间 / s")};
         QString m_yTitle{QStringLiteral("响应幅值")};
         double m_cursorX = 0.0;
@@ -142,7 +135,13 @@ namespace MxMotionUi
     public:
         explicit MxMotionPlotDockWidget(QWidget* parent = nullptr);
 
-        void setNamedDocument(const MotionOcc::NativeMotionDocument* doc) { m_namedDoc = doc; }
+        void setNamedDocument(const MotionOcc::NativeMotionDocument* doc,
+                              const MotionOcc::NativeMotionDocument* preferences=nullptr) {
+            m_namedDoc=doc;
+            m_curvePreferences=preferences;
+        }
+        int displayedScenarioId() const { return m_displayScenarioId; }
+        const QString& displayedRun() const { return m_displayRun; }
 
         void setResultData(const MotionOcc::RigidResult& result,
                            const QString& hotspotTitle = {},
@@ -153,6 +152,9 @@ namespace MxMotionUi
         void clearPlot();
         void setPlaybackCursorTime(double timeSec);
         void clearPlaybackCursor();
+        // 线缆时程不写入叠加列表，结束后恢复原通道、信号处理及横轴设置。
+        bool displayCableHistory(const MxMotionExt::CableHistory* lines);
+        bool hasCableHistory() const {return !m_inspection.isEmpty();}
 
         // 兼容接口 + 全功能信号处理模式切换
         void setSpectrumMode(bool fftMode);
@@ -162,10 +164,16 @@ namespace MxMotionUi
                    m_processMode == SignalProcessMode::FftDb ||
                    m_processMode == SignalProcessMode::Psd;
         }
-        void setSignalProcessMode(SignalProcessMode mode);
+        void setSignalProcessMode(SignalProcessMode mode, bool targetOnly = false);
         SignalProcessMode signalProcessMode() const noexcept { return m_processMode; }
 
         void setFftWindowKind(FftWindowKind winKind);
+        void setRegularFramesOnly(bool enabled);
+        bool regularFramesOnly() const noexcept {return m_regularFramesOnly;}
+        double recordedStepSizeSec() const noexcept {return m_recordedStep;}
+        QString processingIssue() const {return m_processingIssue;}
+        bool targetIsState() const noexcept {return m_targetIsState;}
+        QString targetStateText() const {return m_targetStateText;}
         FftWindowKind fftWindowKind() const noexcept { return m_fftWindow; }
 
         void setFilterParameters(double cutoffHz, int movingAvgWindow);
@@ -174,6 +182,10 @@ namespace MxMotionUi
 
         // 横轴通道选择（-1 = 时间 s；>=0 = 任意通道跨通道 X-Y 绘图）与时间窗截取
         void setXAxisChannelIndex(int channelIdx);
+        bool isHorizontalSource(int index) const noexcept
+        {
+            return index >= 0 && m_processMode == SignalProcessMode::TimeDomain && index == m_xAxisChannelIdx;
+        }
         int  xAxisChannelIndex() const noexcept { return m_xAxisChannelIdx; }
         void setTimeWindow(bool enabled, double tStartSec, double tEndSec);
         bool isTimeWindowEnabled() const noexcept { return m_timeWinEnabled; }
@@ -199,6 +211,8 @@ namespace MxMotionUi
         bool removeOverlayCurve(int overlayIdx);
         void clearOverlayCurves();
         const QVector<ActiveOverlayCurve>& overlayCurves() const { return m_overlays; }
+        void setAnalysisTargetUid(int uid);
+        int analysisTargetUid() const noexcept { return m_analysisTargetUid; }
 
         // 外部试验数据 CSV 同屏叠加与误差相关性评估 (RMSE / MAE / MaxError / Pearson r)
         bool importAndCompareExternalCsv(const QString& csvFilePath,
@@ -214,7 +228,8 @@ namespace MxMotionUi
 
         bool exportCurrentCsv(const QString& filePath,
                               QString* outError = nullptr,
-                              double resampleStepSec = 0.0) const;
+                              double resampleStepSec = 0.0,
+                              int skipSamples = 0) const;
         MxMotionExt::PublicationCurveSeries buildPublicationSeries() const;
         bool exportPublicationChart(const QString& filePath,
                                     QSize pixelSize = QSize(1600, 960),
@@ -229,11 +244,15 @@ namespace MxMotionUi
         void openConfigPanelRequested();
 
     private:
+        void discardTestComparison();
         void rebuildActivePlot();
+        void trimTimeWindow(QVector<double>& times, QVector<double>& values) const;
         void transformSingleSeries(const QVector<double>& inT,
                                    const QVector<double>& inY,
                                    const QString& baseTitle,
                                    const QString& baseUnit,
+                                   const MxMotionExt::FftVibroAcousticResult& fft,
+                                   QString& issue,
                                    QVector<double>& outX,
                                    QVector<double>& outY,
                                    QString& outTitle,
@@ -241,9 +260,19 @@ namespace MxMotionUi
                                    QString& outXTitle) const;
 
         const MotionOcc::NativeMotionDocument* m_namedDoc = nullptr;
+        const MotionOcc::NativeMotionDocument* m_curvePreferences = nullptr;
+        int m_displayScenarioId = -1;
+        QString m_displayRun;
         QVector<DiscoveredChannelInfo> m_channels;
         QVector<ActiveOverlayCurve> m_overlays;
         int m_nextOverlayUid = 1;
+        int m_analysisTargetUid = -1;
+        bool m_targetSpectrum = false;
+        bool m_regularFramesOnly = false;
+        bool m_targetIsState = false;
+        double m_recordedStep = 0.;
+        QString m_processingIssue;
+        QString m_targetStateText;
 
         SignalProcessMode m_processMode = SignalProcessMode::TimeDomain;
         FftWindowKind m_fftWindow = FftWindowKind::Hann;
@@ -256,6 +285,9 @@ namespace MxMotionUi
         double m_timeWinEnd = 10.0;
         double m_cursorTimeSec = 0.0;
 
+        QVector<PlotSeriesData> m_inspection;
+        QLabel* m_channelCaption = nullptr;
+        void resetHistoryControls();
         QComboBox* m_channelCombo = nullptr;
         QComboBox* m_modeCombo = nullptr;
         QPushButton* m_btnAddOverlay = nullptr;

@@ -1,0 +1,983 @@
+{
+  "entityIdWatermarks": {
+    "scalarForces": 4
+  },
+  "formatVersion": 1,
+  "motionData": {
+    "bodies": [
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 0,
+        "inertia": [
+          12000,
+          12000,
+          12000,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": true,
+        "mass": 2,
+        "name": "机架 A"
+      },
+      {
+        "centerOfMass": {
+          "x": 100,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 1,
+        "inertia": [
+          12000,
+          12000,
+          12000,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 2,
+        "name": "测量端 B"
+      },
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 150,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 2,
+        "inertia": [
+          12000,
+          12000,
+          12000,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 1000,
+        "name": "受力端 C"
+      }
+    ],
+    "drives": [
+      {
+        "controlMode": "Position",
+        "enabled": true,
+        "expression": "0",
+        "id": 0,
+        "motionType": "Translation",
+        "name": "锁销位移",
+        "targetJointId": 0,
+        "targetType": "Joint"
+      },
+      {
+        "controlMode": "Position",
+        "enabled": true,
+        "expression": "0deg",
+        "id": 1,
+        "motionType": "Rotation",
+        "name": "主铰转角",
+        "targetJointId": 1,
+        "targetType": "Joint"
+      }
+    ],
+    "joints": [
+      {
+        "actionBodyId": 1,
+        "axis": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "id": 0,
+        "jointType": "Translational",
+        "name": "锁销导轨",
+        "origin": {
+          "x": 100,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "actionBodyId": 2,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "id": 1,
+        "jointType": "Revolute",
+        "name": "主铰",
+        "origin": {
+          "x": 0,
+          "y": 150,
+          "z": 0
+        }
+      },
+      {
+        "actionBodyId": 2,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "id": 2,
+        "jointType": "Fixed",
+        "name": "未释放的保险销",
+        "origin": {
+          "x": 0,
+          "y": 150,
+          "z": 0
+        }
+      }
+    ],
+    "scalarForces": [],
+    "scenarios": [
+      {
+        "actionSequence": [
+          {
+            "driveId": 0,
+            "duration": 0.5,
+            "id": 1,
+            "name": "退锁",
+            "relative": true,
+            "start": 0,
+            "target": 10,
+            "trigger": "Time"
+          },
+          {
+            "driveId": 1,
+            "duration": 1,
+            "id": 2,
+            "name": "主铰展开",
+            "relative": true,
+            "sensorId": 12,
+            "start": 0,
+            "target": 30,
+            "threshold": 10,
+            "timeout": 0.8,
+            "trigger": "AtLeast"
+          }
+        ],
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "endTime": 2,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "id": 0,
+        "name": "退锁到位后仍有保险",
+        "presetMode": "AUTO",
+        "sequenceEnabled": true,
+        "stepSize": 0.01,
+        "usePreset": true
+      }
+    ],
+    "sensors": [
+      {
+        "componentMode": "X",
+        "enabled": true,
+        "id": 12,
+        "name": "锁销行程",
+        "pointA": {
+          "bodyId": 0,
+          "localPos": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "pointB": {
+          "bodyId": 1,
+          "localPos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "sensorType": "Distance",
+        "variable": "DeltaPosition"
+      }
+    ]
+  },
+  "geometryExchange": {
+    "stepFile": "interlock.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "安装螺栓 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": -35.85,
+          "y": -32.85,
+          "z": -28.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "安装螺栓 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": -35.85,
+          "y": 185.85,
+          "z": -28.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "安装螺栓 3",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": 185.85,
+          "y": -32.85,
+          "z": -28.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 4,
+        "occurrence": "4",
+        "name": "安装螺栓 4",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": 185.85,
+          "y": 185.85,
+          "z": -28.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 5,
+        "occurrence": "5",
+        "name": "台架安装板",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 461140.483184,
+        "centroidMm": {
+          "x": 75.0,
+          "y": 76.5,
+          "z": -34.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 6,
+        "occurrence": "6",
+        "name": "测量轨道 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 8280.0,
+        "centroidMm": {
+          "x": 90.0,
+          "y": -16.0,
+          "z": -25.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 7,
+        "occurrence": "7",
+        "name": "测量轨道 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 8280.0,
+        "centroidMm": {
+          "x": 90.0,
+          "y": 16.0,
+          "z": -25.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 8,
+        "occurrence": "8",
+        "name": "直线滑座 B",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 20736.0,
+        "centroidMm": {
+          "x": 100.0,
+          "y": 0.0,
+          "z": -14.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 9,
+        "occurrence": "9",
+        "name": "锁销导套",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 18421.858799,
+        "centroidMm": {
+          "x": 100.0,
+          "y": 0.0,
+          "z": 5.002752491181
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 10,
+        "occurrence": "10",
+        "name": "锁止销",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 13238.671442,
+        "centroidMm": {
+          "x": 98.0,
+          "y": -0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 11,
+        "occurrence": "11",
+        "name": "退锁缸安装座",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 25400.0,
+        "centroidMm": {
+          "x": 160.5,
+          "y": 0.0,
+          "z": -20.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 12,
+        "occurrence": "12",
+        "name": "退锁作动器",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 30410.616887,
+        "centroidMm": {
+          "x": 154.5,
+          "y": -0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 13,
+        "occurrence": "13",
+        "name": "销端导向环",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 1130.973355,
+        "centroidMm": {
+          "x": 125.5,
+          "y": 0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 14,
+        "occurrence": "14",
+        "name": "转动支座",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 50199.509012,
+        "centroidMm": {
+          "x": -0.0,
+          "y": 150.0,
+          "z": -20.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 15,
+        "occurrence": "15",
+        "name": "主铰轴",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 8482.300165,
+        "centroidMm": {
+          "x": -0.0,
+          "y": 150.0,
+          "z": 2.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 16,
+        "occurrence": "16",
+        "name": "回转支臂",
+        "color": [
+          201,
+          122,
+          49
+        ],
+        "volumeMm3": 82699.901249,
+        "centroidMm": {
+          "x": 19.0,
+          "y": 75.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 17,
+        "occurrence": "17",
+        "name": "锁孔衬套",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 3845.309408,
+        "centroidMm": {
+          "x": 38.0,
+          "y": 0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 18,
+        "occurrence": "18",
+        "name": "主轴压盖",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 4539.601384,
+        "centroidMm": {
+          "x": -0.0,
+          "y": 150.0,
+          "z": 18.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 19,
+        "occurrence": "19",
+        "name": "转轴压紧螺栓",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 997.661265,
+        "centroidMm": {
+          "x": -0.0,
+          "y": 150.0,
+          "z": 24.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 20,
+        "occurrence": "20",
+        "name": "第二保险销",
+        "color": [
+          169,
+          73,
+          56
+        ],
+        "volumeMm3": 7478.561312,
+        "centroidMm": {
+          "x": 38.0,
+          "y": -0.0,
+          "z": -5.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 21,
+        "occurrence": "21",
+        "name": "保险销端盖",
+        "color": [
+          169,
+          73,
+          56
+        ],
+        "volumeMm3": 1520.530844,
+        "centroidMm": {
+          "x": 38.0,
+          "y": 0.0,
+          "z": 22.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          11,
+          12,
+          13,
+          14,
+          15,
+          18,
+          19,
+          20,
+          21
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          8,
+          9,
+          10
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          16,
+          17
+        ]
+      }
+    ]
+  }
+}

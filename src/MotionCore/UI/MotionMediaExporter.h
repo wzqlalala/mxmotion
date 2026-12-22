@@ -27,6 +27,7 @@ namespace MxMotionExt
         QStringList titles;
         QVector<QColor> colors;
         bool showPeakAnnotations = true;
+        QVector<bool> actionStates; // 状态码按前一有效值保持至下一帧，不改变源数据。
         bool isValid() const
         {
             return !xs.isEmpty() && xs.size() == ys.size() && xs.size() == titles.size();

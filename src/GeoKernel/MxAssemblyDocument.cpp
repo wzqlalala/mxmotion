@@ -596,10 +596,10 @@ namespace MxGeo
         TopExp::MapShapes(shape, TopAbs_FACE,   proto.faceMap);
         TopExp::MapShapes(shape, TopAbs_SOLID,  proto.solidMap);
 
-        // 1. 提取精确单位密度质量属性（对 >48 面的复杂自由曲面零件启用已生成的三角网格积分，避免自适应高斯积分耗时百秒）
+        // 1. 单位密度质量、质心和惯量使用原始曲面积分，不随面数或显示网格精度切换。
+        // 使用常规积分重载，纯网格模型仍使用其三角面。
         GProp_GProps vProps;
-        const bool useTriForVolumeGProp = (proto.faceMap.Extent() > 48);
-        BRepGProp::VolumeProperties(shape, vProps, false, false, useTriForVolumeGProp);
+        BRepGProp::VolumeProperties(shape, vProps);
         proto.unitDensityMass.volumeMm3 = std::max(0.0, vProps.Mass());
         proto.unitDensityMass.massKg    = proto.unitDensityMass.volumeMm3;
         const gp_Pnt c = vProps.CentreOfMass();
@@ -3173,6 +3173,26 @@ namespace MxGeo
         }
 
         rep.inferredConstraintCount = static_cast<int>(coaxCandidates.size());
+        // 先按原始名称解析材料与约束，再替换导出器生成的名称。保留 cadSourceId 和真实产品名。
+        const QRegularExpression placeholder(
+            QStringLiteral(R"(^Open CASCADE STEP translator(?:\s+[\d.]+)*$)"),
+            QRegularExpression::CaseInsensitiveOption);
+        QSet<QString> usedNames;
+        for (const auto& n : m_nodes)
+            usedNames.insert(n.name);
+        int partNumber = 0, groupNumber = 0;
+        for (auto& n : m_nodes)
+        {
+            if (!placeholder.match(n.name.trimmed()).hasMatch()) continue;
+            int& counter = n.isSubAssembly ? groupNumber : partNumber;
+            do {
+                QString suffix;
+                for (int i = ++counter; i; i = (i - 1) / 26)
+                    suffix.prepend(QChar('A' + (i - 1) % 26));
+                n.name = (n.isSubAssembly ? QStringLiteral("子装配 ") : QStringLiteral("零件 ")) + suffix;
+            } while (usedNames.contains(n.name));
+            usedNames.insert(n.name);
+        }
         registerAllNodeMaterialsInCatalog();
         m_lastCadImportReport = std::move(rep);
         return totalLeafInstanceCount() > 0;
@@ -4080,7 +4100,8 @@ namespace MxGeo
             std::remove_if(m_assemblyMates.begin(), m_assemblyMates.end(),
                            [&](const AssemblyMateConstraint& mate) {
                                return isRemoved(mate.movingNodeId) ||
-                                      isRemoved(mate.referenceNodeId);
+                                      isRemoved(mate.referenceNodeId) ||
+                                      isRemoved(mate.thirdNodeId());
                            }),
             m_assemblyMates.end());
 

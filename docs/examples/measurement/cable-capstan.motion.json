@@ -1,0 +1,788 @@
+{
+  "formatVersion": 1,
+  "description": "双导轮拉索传力",
+  "geometryExchange": {
+    "stepFile": "cable-capstan.step",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "减重安装板",
+        "occurrence": "39",
+        "color": [
+          70,
+          82,
+          94
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 394978.96569014,
+        "centroidMm": {
+          "x": 60.0,
+          "y": 20.007880011201,
+          "z": 48.461094388775
+        }
+      },
+      {
+        "partId": 2,
+        "name": "左固定轮轴座",
+        "occurrence": "40",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 3760.48640635,
+        "centroidMm": {
+          "x": -0.0,
+          "y": 10.5,
+          "z": -0.0
+        }
+      },
+      {
+        "partId": 3,
+        "name": "左固定轮槽轮",
+        "occurrence": "41",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 20718.55222301,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "partId": 4,
+        "name": "左固定轮轴",
+        "occurrence": "42",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 4652.47451446,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -2.607885406578,
+          "z": 0.0
+        }
+      },
+      {
+        "partId": 5,
+        "name": "放绳端导轨",
+        "occurrence": "43",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 5976.0,
+        "centroidMm": {
+          "x": -24.0,
+          "y": 12.0,
+          "z": 92.5
+        }
+      },
+      {
+        "partId": 6,
+        "name": "放绳端螺钉 -30",
+        "occurrence": "44",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.14984227,
+        "centroidMm": {
+          "x": -30.0,
+          "y": -0.691552280417,
+          "z": 109.0
+        }
+      },
+      {
+        "partId": 7,
+        "name": "放绳端螺钉 -18",
+        "occurrence": "45",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.14984227,
+        "centroidMm": {
+          "x": -18.0,
+          "y": -0.691552280417,
+          "z": 109.0
+        }
+      },
+      {
+        "partId": 8,
+        "name": "放绳端线夹",
+        "occurrence": "46",
+        "color": [
+          53,
+          111,
+          161
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 5022.8675099,
+        "centroidMm": {
+          "x": -24.0,
+          "y": 1.540571896642,
+          "z": 109.0
+        }
+      },
+      {
+        "partId": 9,
+        "name": "右固定轮轴座",
+        "occurrence": "47",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 3760.48640635,
+        "centroidMm": {
+          "x": 120.0,
+          "y": 10.5,
+          "z": -0.0
+        }
+      },
+      {
+        "partId": 10,
+        "name": "右固定轮槽轮",
+        "occurrence": "48",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 20718.55222301,
+        "centroidMm": {
+          "x": 120.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "partId": 11,
+        "name": "右固定轮轴",
+        "occurrence": "49",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 4652.47451446,
+        "centroidMm": {
+          "x": 120.0,
+          "y": -2.607885406578,
+          "z": -0.0
+        }
+      },
+      {
+        "partId": 12,
+        "name": "收绳端导轨",
+        "occurrence": "50",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 5976.0,
+        "centroidMm": {
+          "x": 144.0,
+          "y": 12.0,
+          "z": 92.5
+        }
+      },
+      {
+        "partId": 13,
+        "name": "收绳端螺钉 138",
+        "occurrence": "51",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.14984227,
+        "centroidMm": {
+          "x": 138.0,
+          "y": -0.691552280417,
+          "z": 109.0
+        }
+      },
+      {
+        "partId": 14,
+        "name": "收绳端螺钉 150",
+        "occurrence": "52",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 143.14984227,
+        "centroidMm": {
+          "x": 150.0,
+          "y": -0.691552280417,
+          "z": 109.0
+        }
+      },
+      {
+        "partId": 15,
+        "name": "收绳端线夹",
+        "occurrence": "53",
+        "color": [
+          49,
+          136,
+          138
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 5022.8675099,
+        "centroidMm": {
+          "x": 144.0,
+          "y": 1.540571896642,
+          "z": 109.0
+        }
+      }
+    ],
+    "instanceOrder": "step",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          9,
+          10,
+          11,
+          12
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          6,
+          7,
+          8
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          13,
+          14,
+          15
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "joints": [
+      {
+        "id": 0,
+        "name": "放绳滑座",
+        "enabled": true,
+        "jointType": "Translational",
+        "actionBodyId": 1,
+        "baseBodyId": 0,
+        "origin": {
+          "x": -24,
+          "y": 0,
+          "z": 109
+        },
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        }
+      },
+      {
+        "id": 1,
+        "name": "收绳滑座",
+        "enabled": true,
+        "jointType": "Translational",
+        "actionBodyId": 2,
+        "baseBodyId": 0,
+        "origin": {
+          "x": 144,
+          "y": 0,
+          "z": 109
+        },
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 0,
+        "name": "放绳滑座位移",
+        "enabled": true,
+        "targetJointId": 0,
+        "targetType": "Joint",
+        "motionType": "Translation",
+        "controlMode": "Position",
+        "expression": "-step(t,0.02[s],0[mm],0.22[s],12[mm])"
+      },
+      {
+        "id": 1,
+        "name": "收绳滑座位移",
+        "enabled": true,
+        "targetJointId": 1,
+        "targetType": "Joint",
+        "motionType": "Translation",
+        "controlMode": "Position",
+        "expression": "step(t,0.02[s],0[mm],0.22[s],12[mm])"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "双导轮拉索传力",
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "endTime": 0.24,
+        "stepSize": 0.001,
+        "linearizedSubsteps": 1,
+        "integratorMaxIters": 50,
+        "integratorTol": 1e-07,
+        "integratorType": "EULER_IMPLICIT_LINEARIZED",
+        "solverType": "SPARSE_QR",
+        "usePreset": false
+      }
+    ],
+    "pulleyCables": [
+      {
+        "id": 0,
+        "name": "双轮牵引索",
+        "enabled": true,
+        "bodyIId": 1,
+        "bodyJId": 2,
+        "localI": {
+          "x": -24,
+          "y": 0,
+          "z": 100
+        },
+        "localJ": {
+          "x": 144,
+          "y": 0,
+          "z": 100
+        },
+        "tensionMode": "CapstanFriction",
+        "preloadMode": "PreloadForce",
+        "preloadForce": 40.0,
+        "initialSlack": 0.0,
+        "stiffness": 20.0,
+        "damping": 0.01,
+        "engagementWidth": 0.1,
+        "visualDiameter": 3.0,
+        "stressArea": 5.0,
+        "pulleys": [
+          {
+            "bodyId": 0,
+            "center": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "axis": {
+              "x": 0,
+              "y": -1,
+              "z": 0
+            },
+            "radius": 24,
+            "wrapSide": 1,
+            "frictionCoeff": 0.12,
+            "keepWrap": false
+          },
+          {
+            "bodyId": 0,
+            "center": {
+              "x": 120,
+              "y": 0,
+              "z": 0
+            },
+            "axis": {
+              "x": 0,
+              "y": -1,
+              "z": 0
+            },
+            "radius": 24,
+            "wrapSide": 1,
+            "frictionCoeff": 0.12,
+            "keepWrap": false
+          }
+        ]
+      }
+    ],
+    "bodies": [
+      {
+        "id": 0,
+        "name": "安装板与固定轮",
+        "enabled": true,
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 1.256023778339991,
+        "centerOfMass": {
+          "x": 60.0,
+          "y": 17.413852856929,
+          "z": 43.523074861332
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          3729.304010181986,
+          9417.04265221028,
+          5818.859023621267,
+          -8.046627044677734e-13,
+          6.437301635742187e-12,
+          -117.91444673350472
+        ],
+        "geoEntityIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          9,
+          10,
+          11,
+          12
+        ]
+      },
+      {
+        "id": 1,
+        "name": "放绳端滑座",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.01433475142498425,
+        "centerOfMass": {
+          "x": -24.0,
+          "y": 1.420203404873,
+          "z": 109.0
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          0.6691765404408618,
+          0.8744631084203571,
+          0.7755767476864418,
+          7.8580342233181e-17,
+          1.0058283805847168e-14,
+          0.0
+        ],
+        "geoEntityIds": [
+          6,
+          7,
+          8
+        ]
+      },
+      {
+        "id": 2,
+        "name": "收绳端滑座",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.01433475142498425,
+        "centerOfMass": {
+          "x": 144.0,
+          "y": 1.420203404873,
+          "z": 109.0
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          0.6691765404408618,
+          0.8744631084203571,
+          0.7755767476863563,
+          1.257285475730896e-15,
+          4.023313522338867e-14,
+          -3.14321368932724e-16
+        ],
+        "geoEntityIds": [
+          13,
+          14,
+          15
+        ]
+      }
+    ]
+  }
+}

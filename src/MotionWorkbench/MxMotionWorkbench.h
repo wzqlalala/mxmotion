@@ -25,6 +25,8 @@
 #include <vector>
 
 class QTreeWidget;
+namespace MotionOcc { struct NativeCablePolylineSample; }
+namespace MxUi { class MxExprBuilderWidget; }
 class QTreeWidgetItem;
 
 namespace ads
@@ -40,6 +42,7 @@ namespace MxMotionUi
     inline constexpr int kMotionTreeEntityIdRole   = Qt::UserRole + 32;
     inline constexpr int kMotionTreeWarnTextRole   = Qt::UserRole + 33;
 
+    class MxMotionResultMonitor;
     struct SurfaceClearanceSummary
     {
         bool valid = false;
@@ -155,20 +158,30 @@ namespace MxMotionUi
         {
             return m_hasSolvedResult ? &m_lastPreparedInput : nullptr;
         }
-        bool hasScenarioSolvedResult(int scenarioId) const
-        {
-            return m_resultsByScenario.find(scenarioId) != m_resultsByScenario.end();
-        }
+        // 只有方案、输入快照、运行结果成对匹配时，才可用于回放或写出。
         const MotionOcc::RigidResult* solvedResultForScenario(int scenarioId) const
         {
-            auto it = m_resultsByScenario.find(scenarioId);
-            return (it != m_resultsByScenario.end()) ? &it->second : nullptr;
+            const auto result=m_resultsByScenario.find(scenarioId);
+            const auto input=m_inputsByScenario.find(scenarioId);
+            if (scenarioId<0 || result==m_resultsByScenario.end() || input==m_inputsByScenario.end() ||
+                result->second.scenarioId!=scenarioId || input->second.scenario.id!=scenarioId ||
+                result->second.frames.empty()) return nullptr;
+            return &result->second;
         }
+        bool hasScenarioSolvedResult(int scenarioId) const
+        {
+            return solvedResultForScenario(scenarioId)!=nullptr;
+        }
+        bool ensureScenarioResult(int scenarioId,const QString& requiredRun={});
         const std::map<int, MotionOcc::RigidResult>& allSolvedScenarioResults() const
         {
             return m_resultsByScenario;
         }
         bool activateScenarioResult(int scenarioId);
+        bool activateResultRun(const QString& runId);
+        void openResultHistory();
+        int createScenarioFromFrame(int frame,bool velocities,bool repeatActions,QString* error=nullptr);
+        int savedRunCount() const { return int(m_resultsByScenario.size()+m_pastRuns.size()); }
         int activeScenarioId() const noexcept { return m_activeScenarioId; }
 
         MxMotionPlotDockWidget* plotDockWidget() const { return m_plotWidget; }
@@ -189,6 +202,7 @@ namespace MxMotionUi
         int createBodiesOneKey(bool groupBySubAssembly = false);
         int createBodyFromPartNode(uint32_t partNodeId, bool openPanel = true);
         int createCoaxialJointsOneKey(const QString& defaultJointType = QStringLiteral("Revolute"));
+        void openMateJointRecommendations();
         int createDefaultEntity(const QString& collection, const QString& subType = {}, bool openPanel = true);
         bool computeAssignedPartsMassProps(const std::vector<uint32_t>& nodeIds,
                                            double& outMassKg,
@@ -207,10 +221,14 @@ namespace MxMotionUi
         void openBodyDriveEditorPanel(int bodyDriveId);
         void openSpringEditorPanel(int springId);
         void openStopOrCableEditorPanel(const QString& collection, int id);
+        void openFlexibleCableEditorPanel(int cableId);
+        void openPulleyCableEditorPanel(int cableId);
         void openVectorForceOrBushingPanel(int forceId, const QString& forceCollection = QStringLiteral("vectorForces"));
         void openContactEditorPanel(int contactId);
         void openContactBatchPanel();
         void openAutoFlexEditorPanel(int autoFlexId);
+        void inspectFlexInterfaceGroups(int autoFlexId=-1);
+        void openFlexDeckDialog(int autoFlexId=-1);
         void openImportedMnfPanel(int mnfId);
         void openSensorEditorPanel(int sensorId);
         void openControllerEditorPanel(int controllerId);
@@ -221,6 +239,7 @@ namespace MxMotionUi
         void openScenarioEditorPanel(int scenarioId);
         void openQuickModelingWizardPanel();
         void openClearanceAnalysisPanel();
+        void openMotionGeometryPanel(bool startWithEnvelope=false);
         void openElectroImportPanel(int importId = -1);
         void openCoSimExportPanel(int exportId = -1);
         void openLoadExportPanel(int preselectedFormat = -1);
@@ -232,14 +251,24 @@ namespace MxMotionUi
         void openBatchScenarioPanel();
         void openOptimizationPanel(int initialMode = 0);
         void openTemplateLibraryPanel(int category = 0);
+        bool buildParameterizedDrivetrainTemplate(int drivetrainKind,
+                                                  const QVector<double>& params,
+                                                  QString* outError = nullptr);
         void openScriptAutomationPanel(int initialTab = 0);
         void showDiagnosticsDialog(int scenarioId = -1);
         void openVideoExportDialog();
         void openReportBuilderDialog();
-        void openAnimationAndContourPanel(bool defaultToVonMisesStress = false);
+        void openAnimationAndContourPanel(bool defaultToVonMisesStress = false, bool inspectCables = false, bool dynamics = false);
         void openModalInspectorPanel(int autoFlexId = -1);
         void openMultiphysicsSchematicDialog();
         void showCurvePlotDock(bool fftSpectrumMode = false);
+        void showMeasurementMonitor();
+        void openActionSequence(int scenarioId=-1,int actionId=-1);
+        bool editAcceptedCondition(QWidget* owner,const QString& unit,QString& expression);
+        bool isHistoricalResult() const noexcept { return m_resultIsHistorical; }
+        bool exportMeasurementCsv(const QString& filePath, QString* error=nullptr);
+        bool exportMeasurementSelectionCsv(const QString& path,bool currentFrame,QString* error=nullptr);
+    bool exportMeasurementGeometryCsv(const QString& filePath, QString* error=nullptr);
 
         // 三维视口几何拾取联动与三维多体符号射线点选
         bool onViewportPickForActivePanel(const MxGeo::SmartPickHit& hit);
@@ -289,7 +318,7 @@ namespace MxMotionUi
         MxMotionCore::FlexDynamicQuantity contourQuantity() const noexcept { return m_contourQuantity; }
         void setContourAdaptiveScale(bool adaptive) { m_contourAdaptiveScale = adaptive; syncViewportSymbolsAndPostFrame(); }
         bool contourAdaptiveScale() const noexcept { return m_contourAdaptiveScale; }
-        void setContourFlexScope(int scope) { m_contourFlexScope = scope; syncViewportSymbolsAndPostFrame(); }
+        void setContourFlexScope(int scope);
         int  contourFlexScope() const noexcept { return m_contourFlexScope; }
         void setContourColormap(MxRender::ContourColormapKind cmap, bool discreteBands = true);
         void setDeformationScale(double scale);
@@ -299,6 +328,10 @@ namespace MxMotionUi
         int  currentAnimationFrameIndex() const;
         double currentAnimationTimeSec() const noexcept { return m_currentAnimTimeSec; }
         bool jumpToPeakFlexHotspotFrame();
+        bool setFlexEnvelopeVisible(bool enabled);
+        bool flexEnvelopeVisible() const { return m_showFlexEnvelope; }
+        bool exportFlexEnvelope(const QString& path, QString& error);
+        const MxMotionCore::VirtualStrainGaugeReport& flexPeak() const { return m_latestHotspotReport; }
         void setAnimationPlaying(bool playing);
         bool isAnimationPlaying() const noexcept { return m_animTimer.isActive(); }
         void setAnimationLoopEnabled(bool loop) noexcept { m_animLoop = loop; }
@@ -341,18 +374,37 @@ namespace MxMotionUi
         void applyTemporaryFlexFocusGhosting(int targetBodyId);
         void restoreTemporaryFlexFocusGhosting();
 
+    Q_SIGNALS:
+        void playbackPositionChanged();
+
     private:
         QJsonObject buildDefaultEntityObject(const QString& collection, const QString& subType) const;
         QJsonObject buildDefaultMultiphysicsOrExtendedEntity(const QString& collection, const QString& subType) const;
         void enterPreProcessingViewportMode();
         void rebuildFlexEvaluatorsAndTrajectories();
         void ensurePlotDockCreated();
+        void refreshMeasurementMonitor(bool rebuild=true);
+        void synchronizeResultMeasurements();
+        void recordResultSource(int scenarioId,const MotionOcc::NativeMotionDocument& source);
+        bool m_resultIsHistorical=false;
+        QMap<int,QByteArray> m_resultSources;
+        struct SavedRun {
+            MotionOcc::RigidResult result;
+            MotionOcc::NativeMotionInput input;
+            QByteArray fingerprint;
+        };
+        std::vector<SavedRun> m_pastRuns;
+        void retainPreviousRun(int scenarioId,const QString& replacingId);
+        ads::CDockWidget* m_monitorDock=nullptr;
+        MxMotionResultMonitor* m_monitorWidget=nullptr;
+        void attachModelFunctionEditor(MxUi::MxExprBuilderWidget* editor, bool spring = false, bool drive = false);
         void logMessage(const QString& msg) const;
 
         HostWorkspaceBindings m_host;
         MechMainWindow::IRibbonHost* m_ribbonHost = nullptr;
 
         MotionOcc::NativeMotionDocument m_motionDoc;
+        void updatePlaybackBounds();
         MotionOcc::NativeMotionInput    m_lastPreparedInput;
         MotionOcc::RigidResult          m_lastResult;
         std::map<int, MotionOcc::RigidResult>       m_resultsByScenario;
@@ -365,6 +417,10 @@ namespace MxMotionUi
         // 柔性体动应力/应变高速评估器缓存（flexIndex -> Evaluator）
         std::vector<MxMotionCore::MxFlexStressEvaluator> m_flexEvaluators;
         MxMotionCore::VirtualStrainGaugeReport m_latestHotspotReport;
+        MxMotionCore::FlexFieldEnvelope m_flexEnvelope;
+        bool m_showFlexEnvelope = false;
+        int m_peakScope = -1;
+        void updateFlexPeak();
 
         // 模态振型实时预览态
         bool m_modalPreviewActive = false;
@@ -385,7 +441,7 @@ namespace MxMotionUi
         bool   m_followHasAnchor = false;
         MxMotionCore::FlexDynamicQuantity m_contourQuantity = MxMotionCore::FlexDynamicQuantity::DisplacementElastic;
         bool   m_contourAdaptiveScale = true;
-        int    m_contourFlexScope = -1; // -1=全部柔体统一量程, -2=各柔体独立归一化, >=0=指定单个柔体索引
+        int    m_contourFlexScope = -1; // -1=全部统一量程, -2=各柔体/线缆独立归一化, -3=仅结构柔体, -4=仅线缆与拉索, >=0=指定单个索引
         std::map<std::pair<int, int>, std::pair<float, float>> m_cachedFlexAllFrameRange;
         MxRender::ContourColormapKind m_colormapKind = MxRender::ContourColormapKind::CaeRainbow;
         bool m_discreteIsoBands = true;
@@ -410,13 +466,23 @@ namespace MxMotionUi
         // 当前激活参数面板与模型树分组选中过滤态
         QString m_activeEditCollection;
         int m_activeEditEntityId = -1;
+        // 布线视图只持有临时安装草稿与平衡外形。求解输入和存盘不读取。
+        QJsonObject m_cableRouteDraft;
+        std::shared_ptr<const MotionOcc::NativeCablePolylineSample> m_cableRouteShape;
+        bool m_cableRouteBendWarning=false;
+        bool m_cableRouteEnvelope=false;
         QString m_activeTreeFolderKey;
         float m_lastSymbolCamSpan = 0.0f;
         std::function<bool(const MxMotionCore::MxNextMotionBridge::SmartJointPickSeed&)> m_activePanelPickReceiver;
 
         // 停靠结果曲线窗与二维机电液原理图弹窗
+        int chooseAutoFlexBody(int requested);
+        bool prepareModalBody(int autoFlexId,MotionOcc::NativeMotionInput& prepared,QString& error) const;
+        void presentExercise(const QString& filePath,bool stepAssembly);
+        ads::CDockWidget* m_exerciseDock = nullptr;
         ads::CDockWidget* m_plotDock = nullptr;
         MxMotionPlotDockWidget* m_plotWidget = nullptr;
+        QPointer<QWidget> m_optimizationResults;
         QPointer<MotionOcc::MultiphysicsSchematicDialog> m_schematicDlg;
         std::unordered_map<uint32_t, int> m_savedFlexFocusTransparency;
         std::vector<std::shared_ptr<QTemporaryDir>> m_keptArchiveDirs;

@@ -207,6 +207,82 @@ def add_drive(name, joint_id, drive_type="Velocity", expression="0", **kwargs):
     return add_entity("drives", data)
 
 
+def _vec3_obj(val):
+    """将三维坐标/方向统一转换为 {x, y, z} 字典，匹配 NativeMotionDocument 严格校验。"""
+    if isinstance(val, dict):
+        return {
+            "x": float(val.get("x", 0.0)),
+            "y": float(val.get("y", 0.0)),
+            "z": float(val.get("z", 0.0)),
+        }
+    seq = list(val)
+    return {
+        "x": float(seq[0]) if len(seq) > 0 else 0.0,
+        "y": float(seq[1]) if len(seq) > 1 else 0.0,
+        "z": float(seq[2]) if len(seq) > 2 else 0.0,
+    }
+
+
+def add_tension_cable(name, body_i_id, body_j_id, local_i=None, local_j=None,
+                      stiffness=500.0, preload_mode="PreloadForce", preload_force=20.0, **kwargs):
+    """创建只拉绳索（支持自由长度/初始预张力双模式）。"""
+    data = {
+        "name": str(name),
+        "bodyIId": int(body_i_id),
+        "bodyJId": int(body_j_id),
+        "stiffness": float(stiffness),
+        "preloadMode": str(preload_mode),
+        "preloadForce": float(preload_force),
+    }
+    if local_i is not None:
+        data["localI"] = _vec3_obj(local_i)
+    if local_j is not None:
+        data["localJ"] = _vec3_obj(local_j)
+    data.update(kwargs)
+    return add_entity("tensionCables", data)
+
+
+def add_flexible_cable(name, body_i_id, body_j_id, local_i, local_j,
+                       formulation="CorotationalBeam", element_count=12, **kwargs):
+    """创建物理柔性线缆（共旋梁/ANCF索单元，支持Arch/Waypoints及曲率自适应离散）。"""
+    data = {
+        "name": str(name),
+        "bodyIId": int(body_i_id),
+        "bodyJId": int(body_j_id),
+        "localI": _vec3_obj(local_i),
+        "localJ": _vec3_obj(local_j),
+        "formulation": str(formulation),
+        "elementCount": int(element_count),
+    }
+    data.update(kwargs)
+    return add_entity("flexibleCables", data)
+
+
+def add_pulley_cable(name, body_i_id, body_j_id, local_i, local_j, pulleys,
+                     stiffness=500.0, tension_mode="CapstanFriction", **kwargs):
+    """创建多滑轮绕绳拉索（支持切点追踪与欧拉绞盘摩擦）。"""
+    norm_pulleys = []
+    for p in list(pulleys):
+        po = dict(p)
+        if "center" in po:
+            po["center"] = _vec3_obj(po["center"])
+        if "axis" in po:
+            po["axis"] = _vec3_obj(po["axis"])
+        norm_pulleys.append(po)
+    data = {
+        "name": str(name),
+        "bodyIId": int(body_i_id),
+        "bodyJId": int(body_j_id),
+        "localI": _vec3_obj(local_i),
+        "localJ": _vec3_obj(local_j),
+        "pulleys": norm_pulleys,
+        "stiffness": float(stiffness),
+        "tensionMode": str(tension_mode),
+    }
+    data.update(kwargs)
+    return add_entity("pulleyCables", data)
+
+
 def add_scenario(name, end_time=1.0, step_size=0.01, analysis_type="Dynamic", gravity=None, **kwargs):
     data = {
         "name": str(name),

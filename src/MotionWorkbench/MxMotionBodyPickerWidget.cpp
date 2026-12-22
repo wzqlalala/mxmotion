@@ -102,7 +102,7 @@ namespace MxMotionUi
                 painter.setPen(palette().color(QPalette::Text));
                 QStyleOptionComboBox opt;
                 initStyleOption(&opt);
-                const QString fullText = opt.currentText;
+                QString title = opt.currentText;
                 const QIcon curIcon    = opt.currentIcon;
                 opt.currentText.clear();
                 opt.currentIcon = QIcon();
@@ -110,7 +110,16 @@ namespace MxMotionUi
 
                 QRect editRect = style()->subControlRect(QStyle::CC_ComboBox, &opt, QStyle::SC_ComboBoxEditField, this);
                 editRect.adjust(2, 0, -1, 0);
-                if (!curIcon.isNull() && editRect.width() > 18)
+                // 窄栏优先显示运动体名称。
+                const auto& fm = painter.fontMetrics();
+                const auto bodyName = currentData(Qt::UserRole + 2).toString();
+                if (!bodyName.isEmpty() && fm.horizontalAdvance(title) > editRect.width())
+                {
+                    title = bodyName;
+                }
+                const int textWidth = fm.horizontalAdvance(title);
+                        if (!curIcon.isNull() &&
+                    editRect.width() >= iconSize().width() + 3 + textWidth)
                 {
                     const QSize isz = iconSize();
                     const QRect iconRect(editRect.left(),
@@ -121,9 +130,10 @@ namespace MxMotionUi
                                   isEnabled() ? QIcon::Normal : QIcon::Disabled);
                     editRect.setLeft(iconRect.right() + 3);
                 }
-                if (editRect.width() > 4 && !fullText.isEmpty())
+                if (editRect.width() > 4 && !title.isEmpty())
                 {
-                    const QString elided = painter.fontMetrics().elidedText(fullText, Qt::ElideRight, editRect.width());
+                    painter.setClipRect(editRect);
+                    const QString elided = painter.fontMetrics().elidedText(title, Qt::ElideRight, editRect.width());
                     painter.drawText(editRect, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, elided);
                 }
             }
@@ -181,6 +191,8 @@ namespace MxMotionUi
         m_combo = new ElidedBodyComboBox(this);
         m_combo->setFixedHeight(h);
         MxMotionExt::makeComboCompactShrinkable(m_combo, 4);
+        m_combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         m_combo->installEventFilter(this);
 
         m_pickBtn = new QToolButton(this);
@@ -241,6 +253,17 @@ namespace MxMotionUi
         });
     }
 
+    MxMotionBodyPickerWidget* MxMotionBodyPickerWidget::withRowLabel(const QString& label)
+    {
+        auto* row = static_cast<QHBoxLayout*>(layout());
+        auto* title = new QLabel(label, this);
+        title->setBuddy(m_combo);
+        title->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+        row->insertWidget(0, title);
+        row->insertSpacing(1, qMax(0, MxFunctions::UiMetrics::columnGap() - row->spacing()));
+        return this;
+    }
+
     MxMotionBodyPickerWidget::~MxMotionBodyPickerWidget()
     {
         if (MxUi::MxPickTargetHub::instance().isActiveOwner(this))
@@ -297,10 +320,12 @@ namespace MxMotionUi
 
         QSignalBlocker blk(m_combo);
         m_combo->clear();
+        int listWidth = 0;
         if (!m_minusOneText.isEmpty())
         {
             const bool isGround = allowsGroundDefault();
             m_combo->addItem(motionBodyIcon(isGround), m_minusOneText, -1);
+            m_combo->setItemData(0, m_minusOneText, Qt::ToolTipRole);
         }
         if (m_workbench)
         {
@@ -312,14 +337,17 @@ namespace MxMotionUi
                 const bool fixed = o.value(QStringLiteral("isFixed")).toBool(false);
                 if (m_excludeFixed && fixed)
                     continue;
-                QString name = o.value(QStringLiteral("name")).toString(QStringLiteral("运动体_%1").arg(bid + 1));
-                if (fixed)
-                    name += QStringLiteral(" [固定]");
+                const QString name = o.value(QStringLiteral("name")).toString(QStringLiteral("未命名运动体"));
                 const int itemIdx = m_combo->count();
-                m_combo->addItem(motionBodyIcon(fixed), name, bid);
-                m_combo->setItemData(itemIdx, name, Qt::ToolTipRole);
+                const auto title = fixed ? name + QStringLiteral(" [固定]") : name;
+                m_combo->addItem(motionBodyIcon(fixed), title, bid);
+                m_combo->setItemData(itemIdx, title, Qt::ToolTipRole);
+                if (fixed) m_combo->setItemData(itemIdx, name, Qt::UserRole + 1);
+                m_combo->setItemData(itemIdx, name, Qt::UserRole + 2);
+                listWidth = qMax(listWidth, m_combo->fontMetrics().horizontalAdvance(title));
             }
         }
+        m_combo->view()->setMinimumWidth(qMin(500, listWidth + m_combo->iconSize().width() + 40));
         const int idx = m_combo->findData(targetId);
         if (idx >= 0)
             m_combo->setCurrentIndex(idx);

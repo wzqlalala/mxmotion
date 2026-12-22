@@ -1023,7 +1023,7 @@ namespace MxMotionUi
 
         auto* lblFrfSummary = new QLabel(QStringLiteral("频响摘要: --"), foldFrf);
         lblFrfSummary->setWordWrap(true);
-        lblFrfSummary->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblFrfSummary->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
 
         auto* frfActWrap = new QWidget(foldFrf);
         auto* frfActLay  = new QHBoxLayout(frfActWrap);
@@ -1152,12 +1152,12 @@ namespace MxMotionUi
             {
                 lblFrfSummary->setText(QStringLiteral("频响摘要: --%1")
                     .arg(snaps.isEmpty() ? QString() : QStringLiteral(" · 已存对比 %1 组").arg(snaps.size())));
-                lblFrfSummary->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+                lblFrfSummary->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
             }
             else
             {
                 lblFrfSummary->setText(QStringLiteral("频响摘要: --"));
-                lblFrfSummary->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+                lblFrfSummary->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
             }
 
             tblModesCompact->setRowCount(0);

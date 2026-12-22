@@ -38,9 +38,11 @@
 #endif
 #endif
 
+#include "GeometryWorkbench/MxComponentPlacement.h"
 #include "Foundation/MxDomesticCompliance.h"
 #include "Foundation/MxLicenseManager.h"
 #include "MotionCore/MxNextMotionBridge.h"
+#include "PluginBridge/MxPluginHostImpl.h"
 #include "UiShell/MxAsyncTaskRunner.h"
 #include "UiShell/MxDomesticComplianceDialog.h"
 #include "UiShell/MxCaseLibraryDialog.h"
@@ -56,6 +58,11 @@
 #include "MyTabBar.h"
 #include "ThemeManager.h"
 #include "UiMetrics.h"
+#include "MxKeyboardPreferences.h"
+#include "mPreferencesUi.h"
+#include "MxViewportToolStrip.h"
+#include "../Foundation/Chrome/Common/mCommandIcon.h"
+#include <QScopedValueRollback>
 #include "UiPalette.h"
 #include "mFloatingDockFrameless.h"
 #include "mFoldSection.h"
@@ -74,6 +81,7 @@
 
 #include <QAbstractSpinBox>
 #include <QActionGroup>
+#include <QMenu>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -272,29 +280,35 @@ namespace MxUi
             if (m_statusPickLbl) m_statusPickLbl->setText(txt);
         });
 
-        auto* gizmoShortcut = new QShortcut(QKeySequence(Qt::Key_W), this);
-        connect(gizmoShortcut, &QShortcut::activated, this, [this] {
-            m_geometryWorkbench->setTransformGizmoEnabled(!m_session.transformGizmo.isEnabled());
-        });
         auto* newProjShortcut = new QShortcut(QKeySequence::New, this);
         connect(newProjShortcut, &QShortcut::activated, this, &MxMainWindow::newEmptyProject);
         auto* openProjShortcut = new QShortcut(QKeySequence::Open, this);
         connect(openProjShortcut, &QShortcut::activated, this, &MxMainWindow::promptOpenProjectOrCadFile);
+        auto dismissPreview=[this] {
+            auto* p=mainWidget();
+            if(p && (p->objectName()=="mate_create" || p->objectName()=="mate_edit" ||
+                     p->objectName()=="mxComponentPlacement"))unEditInfoWindow();
+        };
         auto* undoShortcut = new QShortcut(QKeySequence::Undo, this);
-        connect(undoShortcut, &QShortcut::activated, this, [this] {
+        connect(undoShortcut, &QShortcut::activated, this, [this,dismissPreview] {
+            dismissPreview();
             if (m_session.undoStack.canUndo())
                 m_session.undoStack.undo();
         });
         auto* redoShortcut = new QShortcut(QKeySequence::Redo, this);
-        connect(redoShortcut, &QShortcut::activated, this, [this] {
+        connect(redoShortcut, &QShortcut::activated, this, [this,dismissPreview] {
+            dismissPreview();
             if (m_session.undoStack.canRedo())
                 m_session.undoStack.redo();
         });
-        auto* redoAltShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Y), this);
-        connect(redoAltShortcut, &QShortcut::activated, this, [this] {
-            if (m_session.undoStack.canRedo())
-                m_session.undoStack.redo();
-        });
+        // Windows 上 Redo 通常已包含 Ctrl+Y，避免两条窗口快捷键互相遮蔽。
+        if (redoShortcut->key()!=QKeySequence(Qt::CTRL | Qt::Key_Y)) {
+            auto* redoAltShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Y), this);
+            connect(redoAltShortcut,&QShortcut::activated,this,[this,dismissPreview] {
+                dismissPreview();
+                if (m_session.undoStack.canRedo()) m_session.undoStack.redo();
+            });
+        }
 
         // 2. 顶部无边框标题栏与基础壳层 Ribbon（主页 | ...各业务工作台动态挂载... | 显示 | 选择）
         auto* menuWrapper = new QWidget(this);
@@ -586,6 +600,7 @@ namespace MxUi
         MechCommon::registerWorkbenchModule(m_xiaoMaiWorkbench.get());
         MechCommon::registerModelStreamParticipant(m_motionWorkbench.get());
 
+        MxPlugin::MxPluginHostImpl::instance().bindHostWindow(this);
         m_pluginSummary = MxPlugin::initializeAndQueryExtensions();
         for (auto* mod : MechCommon::workbenchModules())
         {
@@ -610,6 +625,7 @@ namespace MxUi
         ThemeManager::instance()->applyGlobalQss();
         ThemeManager::instance()->applyAll(m_ribbonWidget);
         applyDockTheme();
+        m_syncingPreferences = false;
         loadUserPreferences();
 
         qApp->installEventFilter(this);
@@ -634,6 +650,11 @@ namespace MxUi
     // ==================== IRibbonHost & IPanelHost 插件门面实现 ====================
     RibbonPage* MxMainWindow::createRibbonPage(const QString& name)
     {
+        return createRibbonPageAt(name, QString());
+    }
+
+    RibbonPage* MxMainWindow::createRibbonPageAt(const QString& name, const QString& insertBeforeName)
+    {
         if (m_ribbonPagesByName.contains(name))
             return m_ribbonPagesByName.value(name);
         if (!m_ribbonStack || !m_ribbonTabBar)
@@ -642,13 +663,28 @@ namespace MxUi
         auto* page = new RibbonPage(m_ribbonStack);
         m_ribbonPagesByName.insert(name, page);
 
-        int insertIdx = m_ribbonTabBar->count();
-        for (int i = 0; i < m_ribbonTabBar->count(); ++i)
+        int insertIdx = -1;
+        if (!insertBeforeName.trimmed().isEmpty())
         {
-            if (m_ribbonTabBar->tabText(i) == QLatin1String("显示"))
+            for (int i = 0; i < m_ribbonTabBar->count(); ++i)
             {
-                insertIdx = i;
-                break;
+                if (m_ribbonTabBar->tabText(i) == insertBeforeName)
+                {
+                    insertIdx = i;
+                    break;
+                }
+            }
+        }
+        if (insertIdx < 0)
+        {
+            insertIdx = m_ribbonTabBar->count();
+            for (int i = 0; i < m_ribbonTabBar->count(); ++i)
+            {
+                if (m_ribbonTabBar->tabText(i) == QLatin1String("显示"))
+                {
+                    insertIdx = i;
+                    break;
+                }
             }
         }
         m_ribbonStack->insertWidget(insertIdx, page);
@@ -1099,6 +1135,47 @@ namespace MxUi
                 }
             }
         }
+        if (event && (event->type()==QEvent::KeyPress || event->type()==QEvent::ShortcutOverride)) {
+            auto* target = qobject_cast<QWidget*>(watched);
+            if (!target || target->window()!=this || QApplication::activeModalWidget()
+                || QApplication::activePopupWidget() || MxInput::inEditor(target)
+                || (target!=m_primaryViewport && target!=m_secondaryViewport &&
+                    MxInput::inEditor(QApplication::focusWidget())))
+                return QMainWindow::eventFilter(watched,event);
+            auto* key = static_cast<QKeyEvent*>(event);
+            const auto cmd = MxInput::lookup(key);
+            const bool inView = target==m_primaryViewport || target==m_secondaryViewport;
+            const bool sketch = m_session.activeSketch() && m_session.activeSketch()->isActiveInViewport();
+            if (cmd >= MxInput::ToggleTree && (cmd != MxInput::Gizmo || inView)
+                && !(sketch && cmd != MxInput::ToggleTree && cmd != MxInput::ToggleMouse)
+                && !(qobject_cast<QAbstractItemView*>(target) && !key->modifiers() &&
+                     key->key()>=Qt::Key_A && key->key()<=Qt::Key_Z)) {
+                event->accept();
+                if (event->type()==QEvent::ShortcutOverride || key->isAutoRepeat()) return true;
+                using Nav = MxRender::ViewportNavigationPreset;
+                switch (cmd) {
+                case MxInput::ToggleTree:
+                    if (m_treeDock) {
+                        m_treeDock->toggleView(m_treeDock->isClosed());
+                        if (!m_treeDock->isClosed()) m_treeDock->raise();
+                    }
+                    break;
+                case MxInput::ToggleMouse:
+                    setNavigationPreset(navigationPreset()==Nav::MiddleChordStyle ? m_previousNavigation : Nav::MiddleChordStyle);
+                    break;
+                case MxInput::Place: openComponentPlacement(this); break;
+                case MxInput::Mate: openModelingCommandPanel(ModelingCommandKind::AssemblyMate); break;
+                case MxInput::NewForce:
+                    if (m_motionWorkbench) m_motionWorkbench->createDefaultEntity("scalarForces","CustomForce");
+                    break;
+                case MxInput::Gizmo:
+                    setTransformGizmoEnabled(!m_session.transformGizmo.isEnabled());
+                    break;
+                default: break;
+                }
+                return true;
+            }
+        }
         if (event && event->type() == QEvent::KeyPress && m_primaryViewport)
         {
             MxRender::MxBgfxViewport* targetVp = m_session.activeViewport ? m_session.activeViewport : m_primaryViewport;
@@ -1439,8 +1516,20 @@ namespace MxUi
         m_mainFileMenu = fileMenu;
         fileMenu->addAction(resIcon(QStringLiteral("homepage/xinjian.png")), QStringLiteral("新建空白工程"), this, &MxMainWindow::newEmptyProject);
         fileMenu->addAction(resIcon(QStringLiteral("homepage/dakai.png")),   QStringLiteral("打开工程或几何模型..."), this, &MxMainWindow::promptOpenProjectOrCadFile);
+        auto* savePackage = fileMenu->addAction(resIcon("homepage/baocun.png"),"保存装配与运动工程包…",
+            this,&MxMainWindow::promptSaveMotionPackage);
+        savePackage->setObjectName("mxSaveMotionPackage");
+        savePackage->setShortcut(QKeySequence::Save);
+        savePackage->setAutoRepeat(false);
+        savePackage->setToolTip("另存装配及运动模型，求解结果请单独导出");
+        addAction(savePackage);
         fileMenu->addAction(resIcon(QStringLiteral("BrowserTree/moxing3x.png")), QStringLiteral("内置案例库..."), this, &MxMainWindow::openCaseLibraryDialog);
         fileMenu->addAction(resIcon(QStringLiteral("homepage/dakai3x.png")), QStringLiteral("打开案例库文件夹"), this, &MxMainWindow::openCaseLibraryFolder);
+        auto* exercises=fileMenu->addAction(resIcon("BrowserTree/motion.png"),"试用练习...",this,[this] {
+            std::unique_ptr<QDialog> dlg(MxUi::createCaseLibraryDialog(this,true));
+            dlg->exec();
+        });
+        exercises->setObjectName("mxOpenMotionExercises");
         fileMenu->addAction(resIcon(QStringLiteral("BrowserTree/shanchusuoyou.png")), QStringLiteral("清空当前几何模型"), this, &MxMainWindow::clearAllGeometryModelsWithUndo);
         fileMenu->addSeparator();
         m_fileImportSubMenu = fileMenu->addMenu(resIcon(QStringLiteral("homepage/daoru3x.png")), QStringLiteral("导入"));
@@ -1542,9 +1631,9 @@ namespace MxUi
 
         makeQuickBtn("QuickNewBtn",  QStringLiteral("homepage/xinjian.png"), QStringLiteral("新建空白工程，快捷键 Ctrl+N"), [this] { newEmptyProject(); });
         makeQuickBtn("QuickOpenBtn", QStringLiteral("homepage/dakai.png"),   QStringLiteral("打开多体工程、算例包或三维 CAD 几何模型，快捷键 Ctrl+O"), [this] { promptOpenProjectOrCadFile(); });
-        makeQuickBtn("QuickSaveBtn", QStringLiteral("homepage/baocun.png"),  QStringLiteral("导出保存 STEP 装配模型"), [this] {
-            const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("导出 STEP"), QStringLiteral("assembly_model.step"), QStringLiteral("STEP (*.step)"));
-            if (!p.isEmpty()) exportStepFile(p, 0);
+        makeQuickBtn("QuickSaveBtn",QStringLiteral("homepage/baocun.png"),
+                     QStringLiteral("保存装配与运动工程包   Ctrl+S"),[this] {
+            promptSaveMotionPackage();
         });
         topLay->addLayout(quickLay);
         addTopSep();
@@ -1594,10 +1683,8 @@ namespace MxUi
             addRibbonActionBtn(gFile, QStringLiteral("打开"), QStringLiteral("homepage/dakai3x.png"),   0, 1, true, 2,
                                [this] { promptOpenProjectOrCadFile(); },
                                QStringLiteral("打开多体仿真工程或国产及主流三维 CAD 几何模型，快捷键 Ctrl+O"));
-            addRibbonActionBtn(gFile, QStringLiteral("保存"), QStringLiteral("homepage/baocun3x.png"), 0, 2, false, 1, [this] {
-                const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("保存 STEP 装配"), QStringLiteral("assembly_model.step"), QStringLiteral("STEP (*.step)"));
-                if (!p.isEmpty()) exportStepFile(p, 0);
-            }, QStringLiteral("将当前装配几何导出保存为 STEP 文件"));
+            addRibbonActionBtn(gFile,QStringLiteral("保存"),QStringLiteral("homepage/baocun3x.png"),0,2,false,1,
+                [this] { promptSaveMotionPackage(); },QStringLiteral("保存装配与运动工程包   Ctrl+S\n求解结果请单独导出"));
             addRibbonActionBtn(gFile, QStringLiteral("另存网格"), QStringLiteral("homepage/lingcunwei3x.png"), 1, 2, false, 1, [this] {
                 const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("导出有限元网格"), QStringLiteral("flexible_part_mesh.inp"), QStringLiteral("FEA Input (*.inp)"));
                 if (!p.isEmpty()) exportSelectedPartMeshInp(p);
@@ -1673,18 +1760,22 @@ namespace MxUi
             mGroupWidget* gMode = addRibbonGroup(pages[1], QStringLiteral("模型样式"));
             addRibbonActionBtn(gMode, QStringLiteral("着色带边"), QStringLiteral("CenterMainWindow/wanggemoxing.png"), 0, 0, true, 2, [this] {
                 if (m_session.activeViewport) m_session.activeViewport->renderSettings().displayMode = MxRender::DisplayMode::ShadedWithEdges;
+                emit viewportToolsChanged();
                 MxRender::MxBgfxContext::instance().requestFrame();
             }, QStringLiteral("以实体着色叠加精确拓扑轮廓边模式显示模型"));
             addRibbonActionBtn(gMode, QStringLiteral("纯着色"), QStringLiteral("CenterMainWindow/lunkuoxian.png"), 0, 1, true, 2, [this] {
                 if (m_session.activeViewport) m_session.activeViewport->renderSettings().displayMode = MxRender::DisplayMode::ShadedOnly;
+                emit viewportToolsChanged();
                 MxRender::MxBgfxContext::instance().requestFrame();
             }, QStringLiteral("以无轮廓边的光滑实体着色模式显示模型"));
             addRibbonActionBtn(gMode, QStringLiteral("线框模式"), QStringLiteral("CenterMainWindow/xiankuangmoxing.png"), 0, 2, false, 1, [this] {
                 if (m_session.activeViewport) m_session.activeViewport->renderSettings().displayMode = MxRender::DisplayMode::Wireframe;
+                emit viewportToolsChanged();
                 MxRender::MxBgfxContext::instance().requestFrame();
             }, QStringLiteral("以纯拓扑边线框模式显示模型"));
             addRibbonActionBtn(gMode, QStringLiteral("消隐虚线"), QStringLiteral("CenterMainWindow/yincangxianmoxing.png"), 1, 2, false, 1, [this] {
                 if (m_session.activeViewport) m_session.activeViewport->renderSettings().displayMode = MxRender::DisplayMode::HiddenLineDash;
+                emit viewportToolsChanged();
                 MxRender::MxBgfxContext::instance().requestFrame();
             }, QStringLiteral("以前景实线、遮挡边虚线的工程消隐模式显示模型"));
 
@@ -1799,9 +1890,6 @@ namespace MxUi
 
         m_secondaryViewportDock = new ads::CDockWidget(QStringLiteral("剖切视图"));
         m_secondaryViewportDock->setWidget(buildViewportContainer(m_secondaryViewport, true), ads::CDockWidget::ForceNoScrollArea);
-        m_dockManager->addDockWidget(ads::RightDockWidgetArea, m_secondaryViewportDock, centerArea);
-        m_secondaryViewportDock->toggleView(false);
-
         m_session.primaryViewport   = m_primaryViewport;
         m_session.secondaryViewport = m_secondaryViewport;
         m_session.activeViewport    = m_primaryViewport;
@@ -1823,6 +1911,15 @@ namespace MxUi
             bottomLogArea->setCurrentDockWidget(m_logDock);
             m_dockManager->setSplitterSizes(bottomLogArea, {850, 210});
         }
+
+        // 先布置底部信息区，再在上方视图区内左右分屏，输出和曲线保持全宽。
+        m_dockManager->addDockWidget(ads::RightDockWidgetArea, m_secondaryViewportDock, centerArea);
+        connect(m_secondaryViewportDock,&ads::CDockWidget::viewToggled,this,[this](bool visible) {
+            if (!visible && m_session.activeViewport==m_secondaryViewport) m_session.activeViewport=m_primaryViewport;
+            emit viewportToolsChanged();
+        });
+        m_secondaryViewportDock->toggleView(false);
+        emit viewportToolsChanged();
 
         m_inspectorDock = new ads::CDockWidget(QStringLiteral("参数"));
         m_inspectorStack = new QStackedWidget(this);
@@ -1881,9 +1978,11 @@ namespace MxUi
         auto bindViewportSignals = [this](MxRender::MxBgfxViewport* vp) {
             connect(vp, &MxRender::MxBgfxViewport::viewportActivated, this, [this](MxRender::MxBgfxViewport* active) {
                 m_session.activeViewport = active;
+                if (m_defaultInspector && active)
+                    m_defaultInspector->syncSectionCheckbox(active->renderSettings().sectionEnabled);
             });
             connect(vp, &MxRender::MxBgfxViewport::hoverHitChanged, this,
-                    [this](const MxGeo::SmartPickHit& hit, int, int) {
+                    [this](const MxGeo::SmartPickHit& hit, int depth, int total) {
                 if (!hit.isValid())
                 {
                     if (m_statusPickLbl) m_statusPickLbl->setText(QStringLiteral("就绪"));
@@ -1893,6 +1992,15 @@ namespace MxUi
                     const MxGeo::AssemblyNode* n = m_session.document.node(hit.instanceNodeId);
                     QString msg = QStringLiteral("%1 · %2")
                         .arg(n ? n->name : QStringLiteral("部件"), topoKindDisplayName(hit.topoKind));
+                    if(m_session.selectionState.pickingAssemblyMate) {
+                        if(hit.hasAnalyticInference) {
+                            using Feature=MxGeo::AnalyticFeatureMeta::FeatureKind;
+                            if(hit.worldFeature.kind==Feature::Sphere)msg+=" · 球心";
+                            else if(hit.worldFeature.hasInferredAxis())msg+=" · 轴线";
+                            else if(hit.worldFeature.kind==Feature::Plane)msg+=" · 平面";
+                        }
+                        if(total>1)msg+=QString(" · 候选 %1/%2").arg(depth).arg(total);
+                    }
                     if (hit.hasAnalyticInference && hit.worldFeature.radius > 0.05)
                         msg += QStringLiteral(" · 直径 %1 mm").arg(hit.worldFeature.radius * 2.0, 0, 'f', 2);
                     if (m_statusPickLbl) m_statusPickLbl->setText(msg);
@@ -1935,29 +2043,18 @@ namespace MxUi
                 m_geometryWorkbench->syncTransformGizmoToSelection();
                 refreshPropertyAndSemanticPanels();
             });
+            vp->setAssemblyDragPreview([this](uint32_t id,const QMatrix4x4& pose) {
+                return previewGizmoPlacement(this,id,pose);
+            });
             connect(vp, &MxRender::MxBgfxViewport::gizmoDragging, this, [this](const QString& liveStatus) {
                 if (m_statusPickLbl)
                     m_statusPickLbl->setText(QStringLiteral("三维变换：%1，按住 Shift 步进吸附").arg(liveStatus));
             });
             connect(vp, &MxRender::MxBgfxViewport::gizmoTransformCommitted, this,
                     [this](uint32_t nodeId, const QMatrix4x4& startWorldMtx, const QMatrix4x4& finalWorldMtx) {
-                const MxGeo::AssemblyNode* n = m_session.document.node(nodeId);
-                const QString partName = n ? n->name : QStringLiteral("#%1").arg(nodeId);
-                m_session.undoStack.push(
-                    QStringLiteral("空间变换: %1").arg(partName),
-                    [this, nodeId, finalWorldMtx] {
-                        m_session.document.setNodeWorldTransform(nodeId, finalWorldMtx);
-                        m_geometryWorkbench->syncTransformGizmoToSelection();
-                        refreshPropertyAndSemanticPanels();
-                        MxRender::MxBgfxContext::instance().requestFrame();
-                    },
-                    [this, nodeId, startWorldMtx] {
-                        m_session.document.setNodeWorldTransform(nodeId, startWorldMtx);
-                        m_geometryWorkbench->syncTransformGizmoToSelection();
-                        refreshPropertyAndSemanticPanels();
-                        MxRender::MxBgfxContext::instance().requestFrame();
-                    });
-                appendLog(QStringLiteral("空间变换：已提交 %1 位姿变换").arg(partName));
+                const auto message=commitGizmoPlacement(this,nodeId,startWorldMtx,finalWorldMtx);
+                if(!message.isEmpty())appendLog(message);
+                if(m_statusPickLbl)m_statusPickLbl->setText(message);
             });
             connect(vp, &MxRender::MxBgfxViewport::sketchModified, this, [this] {
                 if (auto* sk = m_session.activeSketch())
@@ -1993,6 +2090,7 @@ namespace MxUi
                     m_sketchWorkbench->openInteractiveSketchPanel(false);
                 }
             });
+            vp->setMiddleClickConfirmTarget([this]() -> QWidget* { return m_activeExtensionPanel; });
             connect(vp, &MxRender::MxBgfxViewport::middleClickConfirmRequested, this, [this] {
                 if (auto* actPanel = qobject_cast<MxActionPanelFrame*>(m_activeExtensionPanel))
                 {
@@ -2021,8 +2119,7 @@ namespace MxUi
                     }
                 }
                 syncRotationCenterButtonsUi();
-                if (!(qApp && qApp->property("mxmotion_automated_smoke").toBool()))
-                    saveUserPreferences();
+                saveUserPreferences();
             });
         };
         bindViewportSignals(m_primaryViewport);
@@ -2052,9 +2149,7 @@ namespace MxUi
         lay->setContentsMargins(0, 0, 0, 0);
         lay->setSpacing(0);
 
-        auto* topStrip = new QWidget(host);
-        topStrip->setObjectName(QStringLiteral("mxViewportTopBar"));
-        topStrip->setFixedHeight(30);
+        auto* topStrip = new ViewportToolStrip(host);
         auto* barLay = new QHBoxLayout(topStrip);
         barLay->setContentsMargins(5, 2, 6, 2);
         barLay->setSpacing(1);
@@ -2064,8 +2159,6 @@ namespace MxUi
             b->setObjectName(QStringLiteral("mxVpIconBtn"));
             b->setToolButtonStyle(Qt::ToolButtonIconOnly);
             b->setIcon(resIcon(iconRel));
-            b->setIconSize(QSize(18, 18));
-            b->setFixedSize(21, 22);
             b->setToolTip(tip);
             b->setCheckable(checkable);
             barLay->addWidget(b);
@@ -2076,12 +2169,10 @@ namespace MxUi
             sep->setObjectName(QStringLiteral("mxVpBarSep"));
             sep->setFrameShape(QFrame::VLine);
             sep->setFixedSize(1, 15);
-            barLay->addSpacing(1);
             barLay->addWidget(sep);
-            barLay->addSpacing(1);
         };
 
-        connect(addIconBtn(QStringLiteral("CenterMainWindow/zishiyingshitu.png"), QStringLiteral("自适应视图，快捷键 F")),
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/zishiyingshitu.png"), QStringLiteral("适应窗口")),
                 &QToolButton::clicked, viewport, &MxRender::MxBgfxViewport::fitAll);
         connect(addIconBtn(QStringLiteral("CenterMainWindow/suoxiaoyibei.png"), QStringLiteral("缩小视图")),
                 &QToolButton::clicked, viewport, [viewport] {
@@ -2175,7 +2266,7 @@ namespace MxUi
             MxRender::MxBgfxContext::instance().requestFrame();
         });
 
-        auto* btnGizmo = addIconBtn(QStringLiteral("geometry/移动_小@3x.png"), QStringLiteral("三维变换操纵器，快捷键 W"), true);
+        auto* btnGizmo = addIconBtn(QStringLiteral("geometry/移动_小@3x.png"), QStringLiteral("移动与旋转"), true);
         connect(btnGizmo, &QToolButton::clicked, this, [this] {
             setTransformGizmoEnabled(!m_session.transformGizmo.isEnabled());
         });
@@ -2185,32 +2276,32 @@ namespace MxUi
 
         auto* pickCombo = new QComboBox(topStrip);
         pickCombo->setObjectName(QStringLiteral("mxVpToolbarCombo"));
-        pickCombo->setFixedHeight(22);
-        pickCombo->setMinimumWidth(108);
+        pickCombo->setProperty("mxPickerModes",true);
         pickCombo->setToolTip(QStringLiteral("切换当前视口三维几何拓扑拾取过滤模式"));
         pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/zhinengxuanze3x.png")), QStringLiteral("智能拾取"));
         pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/shiqumian3x.png")),     QStringLiteral("拾取曲面"));
         pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/shiqubian3x.png")),     QStringLiteral("拾取拓扑边"));
         pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/shiqudingdian3x.png")), QStringLiteral("拾取顶点"));
         pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/shiqubujian3x.png")),   QStringLiteral("拾取部件"));
-        connect(pickCombo, qOverload<int>(&QComboBox::currentIndexChanged), viewport, [viewport](int idx) {
-            const MxRender::PickFilterMode modes[] = {
-                MxRender::PickFilterMode::SmartAll,
-                MxRender::PickFilterMode::FaceOnly,
-                MxRender::PickFilterMode::EdgeOnly,
-                MxRender::PickFilterMode::VertexOnly,
-                MxRender::PickFilterMode::PartOnly
-            };
-            if (idx >= 0 && idx < 5)
-                viewport->setPickFilterMode(modes[idx]);
+        const QList<MxRender::PickFilterMode> modes = {
+            MxRender::PickFilterMode::SmartAll, MxRender::PickFilterMode::FaceOnly,
+            MxRender::PickFilterMode::EdgeOnly, MxRender::PickFilterMode::VertexOnly, MxRender::PickFilterMode::PartOnly
+        };
+        const auto refreshFilter = [=] {
+            QSignalBlocker hold(pickCombo);
+            pickCombo->setCurrentIndex(modes.indexOf(viewport->pickFilterMode()));
+        };
+        connect(pickCombo,qOverload<int>(&QComboBox::currentIndexChanged),viewport,[=](int i) {
+            if (i>=0 && i<modes.size()) viewport->setPickFilterMode(modes.at(i));
         });
+        connect(viewport,&MxRender::MxBgfxViewport::pickFilterChanged,pickCombo,refreshFilter);
+        refreshFilter();
         barLay->addWidget(pickCombo);
         barLay->addSpacing(4);
 
         auto* projCombo = new QComboBox(topStrip);
         projCombo->setObjectName(QStringLiteral("mxVpToolbarCombo"));
-        projCombo->setFixedHeight(22);
-        projCombo->setMinimumWidth(98);
+        projCombo->setProperty("mxProjectionModes",true);
         projCombo->setToolTip(QStringLiteral("切换三维视口正交投影或透视投影"));
         projCombo->addItem(QStringLiteral("正交投影"));
         projCombo->addItem(QStringLiteral("透视投影"));
@@ -2223,31 +2314,36 @@ namespace MxUi
         barLay->addWidget(projCombo);
         barLay->addSpacing(4);
 
-        auto* pageCombo = new QComboBox(topStrip);
-        pageCombo->setObjectName(QStringLiteral("mxVpToolbarCombo"));
-        pageCombo->setFixedHeight(22);
-        pageCombo->setMinimumWidth(96);
-        pageCombo->setToolTip(QStringLiteral("当前视口页面名称"));
-        pageCombo->addItem(isSecondarySectionView ? QStringLiteral("剖切视图") : QStringLiteral("视图页 1"));
-        barLay->addWidget(pageCombo);
-        barLay->addSpacing(4);
-
-        auto* splitBtn = addIconBtn(isSecondarySectionView
-            ? QStringLiteral("CenterMainWindow/2@纵分.svg")
-            : QStringLiteral("CenterMainWindow/1.svg"),
-            QStringLiteral("切换单视口 / 双视口剖切分屏"));
-        connect(splitBtn, &QToolButton::clicked, this, [this, splitBtn] {
-            const bool dualNow = m_secondaryViewportDock && !m_secondaryViewportDock->isClosed();
-            setDualViewportVisible(!dualNow);
-            splitBtn->setIcon(resIcon(!dualNow ? QStringLiteral("CenterMainWindow/2@纵分.svg")
-                                               : QStringLiteral("CenterMainWindow/1.svg")));
+        auto* splitBtn = addIconBtn(QStringLiteral("CenterMainWindow/1.svg"),"打开剖切对照视口");
+        splitBtn->setProperty("mxViewSplit",true);
+        connect(splitBtn,&QToolButton::clicked,this,[this] {
+            setDualViewportVisible(m_secondaryViewportDock && m_secondaryViewportDock->isClosed());
         });
-
-        auto* pageIdxLbl = new QLabel(isSecondarySectionView ? QStringLiteral("2/2") : QStringLiteral("1/1"), topStrip);
-        pageIdxLbl->setObjectName(QStringLiteral("mxVpPageLabel"));
-        pageIdxLbl->setMinimumWidth(30);
-        pageIdxLbl->setAlignment(Qt::AlignCenter);
-        barLay->addWidget(pageIdxLbl);
+        const auto sync = [=] {
+            const bool dual = m_secondaryViewportDock && !m_secondaryViewportDock->isClosed();
+            if (!splitBtn->property("dual").isValid() || dual!=splitBtn->property("dual").toBool()) {
+                splitBtn->setProperty("dual",dual);
+                splitBtn->setIcon(resIcon(dual ? "CenterMainWindow/2@纵分.svg" : "CenterMainWindow/1.svg"));
+                MxCommandIcon::prepare(splitBtn);
+                splitBtn->setToolTip(dual ? "关闭剖切对照视口" : "打开剖切对照视口");
+            }
+            const auto& settings = viewport->renderSettings();
+            const auto check = [](QToolButton* b,bool value) {
+                const QSignalBlocker guard(b);
+                b->setChecked(value);
+            };
+            check(btnSection,settings.sectionEnabled);
+            check(btnWire,settings.displayMode==MxRender::DisplayMode::Wireframe);
+            check(btnShadeEdge,settings.displayMode==MxRender::DisplayMode::ShadedWithEdges);
+            check(btnShaded,settings.displayMode==MxRender::DisplayMode::ShadedOnly);
+            check(btnHlr,settings.displayMode==MxRender::DisplayMode::HiddenLineDash);
+            check(btnMeshVis,settings.showFiniteElementMesh);
+            check(btnGizmo,m_session.transformGizmo.isEnabled());
+        };
+        connect(this,&MxMainWindow::viewportToolsChanged,topStrip,sync);
+        connect(this,&MxMainWindow::viewportMetricsChanged,topStrip,&ViewportToolStrip::refresh);
+        topStrip->finish(barLay,pickCombo,projCombo,splitBtn);
+        sync();
 
         lay->addWidget(topStrip);
         lay->addWidget(viewport, 1);
@@ -2279,10 +2375,12 @@ namespace MxUi
         m_session.postRenderState.clearPostResults();
         if (m_motionWorkbench)
             m_motionWorkbench->clearModel(1);
+        MxPlugin::MxPluginHostImpl::instance().clearAllPluginsModelData(1);
         if (m_activeExtensionPanel)
             unEditInfoWindow();
 
         m_session.document.resetToEmptyAssembly(QStringLiteral("新建装配总成"));
+        m_session.selectionState.activeAssemblyId=0;
         MxRender::MxBgfxContext::instance().syncDocumentGpuCache(m_session.document);
 
         if (m_primaryViewport)
@@ -2572,6 +2670,7 @@ namespace MxUi
         m_session.postRenderState.clearPostResults();
         if (m_motionWorkbench)
             m_motionWorkbench->clearModel(1);
+        MxPlugin::MxPluginHostImpl::instance().clearAllPluginsModelData(1);
         if (m_activeExtensionPanel)
             unEditInfoWindow();
 
@@ -2602,6 +2701,32 @@ namespace MxUi
         appendLog(QStringLiteral("工作台就绪：已加载精密行星齿轮减速器总成，共 %1 份原型驱动 %2 个部件实例")
                   .arg(m_session.document.uniquePrototypeCount())
                   .arg(m_session.document.totalLeafInstanceCount()));
+    }
+
+    bool MxMainWindow::saveMotionPackage(const QString& path, QString* error)
+    {
+        if (!m_motionWorkbench || QFileInfo(path).suffix().compare("zip",Qt::CaseInsensitive)!=0) {
+            if (error) *error = m_motionWorkbench ? "工程包请使用 .zip 扩展名。" : "运动工作台不可用。";
+            return false;
+        }
+        return m_motionWorkbench->exportMotionModelFile(path,error);
+    }
+
+    void MxMainWindow::promptSaveMotionPackage()
+    {
+        // 不复用上次导入的路径，避免覆盖案例和用户导入的原始文件。
+        QFileDialog dialog(this,"保存装配与运动工程包",QString(),"装配与运动工程包 (*.zip)");
+        dialog.setAcceptMode(QFileDialog::AcceptSave);
+        dialog.setDefaultSuffix("zip");
+        dialog.selectFile("装配与运动工程.zip");
+        if (dialog.exec()!=QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
+        const QString path = dialog.selectedFiles().first();
+        QString error;
+        if (!saveMotionPackage(path,&error)) {
+            MechMainWindow::mFramelessMessageBox::warning(this,"保存工程包失败",error);
+        } else if (m_statusPickLbl) {
+            m_statusPickLbl->setText(QStringLiteral("已保存工程包  %1").arg(QDir::toNativeSeparators(path)));
+        }
     }
 
     bool MxMainWindow::openProjectOrCadFile(const QString& filePath)
@@ -2697,8 +2822,11 @@ namespace MxUi
         {
             MotionOcc::NativeMotionDocument syncedMotionDoc;
             QStringList syncLogs;
+            // 中性几何应先核对候选配合，不能把所有同轴面默认为旋转副。
+            const auto suffix = QFileInfo(filePath).suffix().toLower();
+            const bool isStep = suffix == "stp" || suffix == "step" || suffix == "p21";
             const auto syncSum = MxMotionCore::MxNextMotionBridge::syncImportedCadToMotionDocument(
-                m_session.document, syncedMotionDoc, true, &syncLogs);
+                m_session.document, syncedMotionDoc, !isStep, &syncLogs);
             m_motionWorkbench->commitMotionDocument(
                 std::move(syncedMotionDoc),
                 QStringLiteral("导入 CAD 模型与装配属性"));
@@ -2779,6 +2907,7 @@ namespace MxUi
         ThemeManager::applyTitleBarTheme(this);
         FoldSection::applyThemeToAll();
         applyDockTheme();
+        saveUserPreferences();
         update();
         MxRender::MxBgfxContext::instance().requestFrame();
     }
@@ -2810,8 +2939,7 @@ namespace MxUi
             m_actProjPersp->setChecked(!orthographic);
         }
 
-        if (!(qApp && qApp->property("mxmotion_automated_smoke").toBool()))
-            saveUserPreferences();
+        saveUserPreferences();
         if (m_statusPickLbl)
             m_statusPickLbl->setText(orthographic ? QStringLiteral("相机投影：正交投影") : QStringLiteral("相机投影：透视投影"));
         MxRender::MxBgfxContext::instance().requestFrame();
@@ -2872,6 +3000,8 @@ namespace MxUi
 
     void MxMainWindow::setNavigationPreset(MxRender::ViewportNavigationPreset preset, bool persist)
     {
+        if(navigationPreset()!=MxRender::ViewportNavigationPreset::MiddleChordStyle)
+            m_previousNavigation=navigationPreset();
         if (m_primaryViewport)   m_primaryViewport->setNavigationPreset(preset);
         if (m_secondaryViewport) m_secondaryViewport->setNavigationPreset(preset);
         if (m_statusPickLbl)
@@ -2879,7 +3009,7 @@ namespace MxUi
             m_statusPickLbl->setText(QStringLiteral("交互风格：%1")
                 .arg(MxRender::MxBgfxViewport::navigationPresetDisplayName(preset)));
         }
-        if (persist && !(qApp && qApp->property("mxmotion_automated_smoke").toBool()))
+        if (persist)
             saveUserPreferences();
     }
 
@@ -2892,29 +3022,37 @@ namespace MxUi
 
     void MxMainWindow::setRotationCenterMode(MxRender::RotationCenterMode mode, bool persist)
     {
-        if (m_primaryViewport)   m_primaryViewport->setRotationCenterMode(mode);
-        if (m_secondaryViewport) m_secondaryViewport->setRotationCenterMode(mode);
+        {
+            QScopedValueRollback<bool> hold(m_syncingPreferences,true);
+            if (m_primaryViewport)   m_primaryViewport->setRotationCenterMode(mode);
+            if (m_secondaryViewport) m_secondaryViewport->setRotationCenterMode(mode);
+        }
         syncRotationCenterButtonsUi();
         if (m_statusPickLbl)
         {
             m_statusPickLbl->setText(QStringLiteral("旋转中心：%1")
                 .arg(MxRender::MxBgfxViewport::rotationCenterModeDisplayName(mode)));
         }
-        if (persist && !(qApp && qApp->property("mxmotion_automated_smoke").toBool()))
+        if (persist)
             saveUserPreferences();
     }
 
     void MxMainWindow::setCustomRotationCenter(const QVector3D& worldPt, bool persist)
     {
-        if (m_primaryViewport)   m_primaryViewport->setCustomRotationCenter(worldPt);
-        if (m_secondaryViewport) m_secondaryViewport->setCustomRotationCenter(worldPt);
+        {
+            QScopedValueRollback<bool> hold(m_syncingPreferences,true);
+            if (m_primaryViewport)   m_primaryViewport->setCustomRotationCenter(worldPt);
+            if (m_secondaryViewport) m_secondaryViewport->setCustomRotationCenter(worldPt);
+        }
         syncRotationCenterButtonsUi();
-        if (persist && !(qApp && qApp->property("mxmotion_automated_smoke").toBool()))
+        if (persist)
             saveUserPreferences();
     }
 
     void MxMainWindow::saveUserPreferences(const QString& customIniPath) const
     {
+        if (m_syncingPreferences || (customIniPath.trimmed().isEmpty() && qApp &&
+            qApp->property("mxmotion_automated_smoke").toBool() && !qEnvironmentVariableIsSet("MX_INPUT_CHECK"))) return;
         const QString iniPath = customIniPath.trimmed().isEmpty() ? userPreferencesFilePath() : customIniPath;
         QFileInfo(iniPath).dir().mkpath(QStringLiteral("."));
         QSettings s(iniPath, QSettings::IniFormat);
@@ -2923,6 +3061,8 @@ namespace MxUi
             ? m_primaryViewport->renderSettings()
             : MxRender::ViewportRenderSettings{};
 
+        MxInput::profile().save(s);
+        s.setValue("interaction/previousNavigation",int(m_previousNavigation));
         s.setValue(QStringLiteral("interaction/navigationPreset"), static_cast<int>(rs.navigationPreset));
         s.setValue(QStringLiteral("interaction/rotationCenterMode"), static_cast<int>(rs.rotationCenterMode));
         s.setValue(QStringLiteral("interaction/hasCustomRotCenter"), rs.hasCustomRotationCenter);
@@ -2945,7 +3085,8 @@ namespace MxUi
 
     void MxMainWindow::loadUserPreferences(const QString& customIniPath)
     {
-        if (customIniPath.trimmed().isEmpty() &&
+        QScopedValueRollback<bool> hold(m_syncingPreferences,true);
+        if (customIniPath.trimmed().isEmpty() && !qEnvironmentVariableIsSet("MX_INPUT_CHECK") &&
             qApp && qApp->property("mxmotion_automated_smoke").toBool())
         {
             setNavigationPreset(MxRender::ViewportNavigationPreset::MxSimStyle, false);
@@ -2958,7 +3099,11 @@ namespace MxUi
         const QString iniPath = customIniPath.trimmed().isEmpty() ? userPreferencesFilePath() : customIniPath;
         QSettings s(iniPath, QSettings::IniFormat);
 
-        const int navIdx = qBound(0, s.value(QStringLiteral("interaction/navigationPreset"), 0).toInt(), 3);
+        MxInput::profile().read(s);
+        const int stored = s.value("interaction/navigationPreset",0).toInt();
+        const int navIdx = stored >= 0 && stored <= 4 ? stored : 0;
+        const int previous = s.value("interaction/previousNavigation",0).toInt();
+        m_previousNavigation = MxRender::ViewportNavigationPreset(previous >= 0 && previous < 4 ? previous : 0);
         const int rotIdx = qBound(0, s.value(QStringLiteral("interaction/rotationCenterMode"), 0).toInt(), 2);
         const bool hasCustomPivot = s.value(QStringLiteral("interaction/hasCustomRotCenter"), false).toBool();
         const QVector3D customPivot(
@@ -3001,15 +3146,18 @@ namespace MxUi
         }
 
         setCameraOrthographic(ortho);
-        if (themeIdx != static_cast<int>(UiPalette::theme()))
+        const int level = qBound(1,s.value("appearance/uiLevel",UiMetrics::level()).toInt(),5);
+        if (themeIdx != static_cast<int>(UiPalette::theme()) || level!=UiMetrics::level()) {
+            UiMetrics::setLevel(level);
             switchUiTheme(themeIdx);
+        }
         syncRotationCenterButtonsUi();
         MxRender::MxBgfxContext::instance().requestFrame();
     }
 
     void MxMainWindow::openCameraAndDisplaySettingsDialog()
     {
-        openPreferencesDialog(0);
+        openPreferencesDialog(1);
     }
 
     QDialog* MxMainWindow::createPreferencesDialog(int initialPage)
@@ -3018,39 +3166,9 @@ namespace MxUi
         dlg->setObjectName(QStringLiteral("mxPreferencesDialog"));
         dlg->setProperty(ThemeManager::kSelfStyledProp, true);
         dlg->setWindowTitle(QStringLiteral("首选项"));
-        dlg->resize(740, 510);
-
-        const QString fontFam = UiMetrics::uiFontFamily();
-        const int bodyPx = std::max(12, UiMetrics::bodyFontSize());
-        const int ctrlH  = std::max(28, UiMetrics::controlHeight());
-        const int rad    = UiMetrics::zoneRadius();
-
+        dlg->resize(780,550);
         auto* content = new QWidget(dlg);
-        content->setObjectName(QStringLiteral("mxPrefContent"));
-        auto refreshDialogQss = [content, fontFam, bodyPx, ctrlH, rad]() {
-            content->setStyleSheet(QStringLiteral(
-                "QWidget#mxPrefContent { background-color:%1; color:%2; font-family:'%3'; font-size:%4px; }"
-                "QLabel, QCheckBox { color:%2; background:transparent; border:none; font-family:'%3'; font-size:%4px; }"
-                "QLabel#mxPrefSectionTitle { font-weight:600; color:%2; padding-bottom:2px; }"
-                "QLineEdit, QComboBox, QDoubleSpinBox { background-color:%1; color:%2; border:1px solid %5; border-radius:%6px; padding:0 8px; min-height:%7px; font-family:'%3'; font-size:%4px; }"
-                "QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus { border:1px solid %8; }"
-                "QTreeWidget { background-color:%9; color:%2; border:1px solid %5; border-radius:0px; font-family:'%3'; font-size:%4px; outline:none; }"
-                "QTreeWidget::item { height:28px; padding-left:4px; }"
-                "QTreeWidget::item:selected { background-color:%8; color:#FFFFFF; }"
-                "QTableWidget { background-color:%1; color:%2; border:1px solid %5; border-radius:0px; gridline-color:%5; font-family:'%3'; font-size:%4px; }"
-                "QHeaderView::section { background-color:%9; color:%2; border:none; border-bottom:1px solid %5; border-right:1px solid %5; padding:4px 8px; font-family:'%3'; font-size:%4px; font-weight:600; }"
-                "QPushButton { width:86px; min-width:86px; min-height:%7px; padding:0 10px; background-color:%9; color:%2; border:1px solid %5; border-radius:%6px; font-family:'%3'; font-size:%4px; }"
-                "QPushButton:hover { background-color:%10; border-color:%8; }"
-                "QPushButton#mxPrefWideBtn { width:114px; min-width:114px; }"
-                "QPushButton#mxPrimaryDlgBtn { width:72px; min-width:72px; background-color:%8; color:#FFFFFF; border:1px solid %8; font-weight:600; }")
-                .arg(UiPalette::surfaceHex(), UiPalette::textHex(), fontFam)
-                .arg(bodyPx)
-                .arg(UiPalette::borderHex())
-                .arg(rad)
-                .arg(ctrlH)
-                .arg(UiPalette::primaryHex(), UiPalette::panelHex(), UiPalette::hoverHex()));
-        };
-        refreshDialogQss();
+        content->setObjectName("mxPrefContent");
         dlg->setContentWidget(content);
 
         auto* rootHl = new QHBoxLayout(content);
@@ -3059,7 +3177,6 @@ namespace MxUi
 
         // 左侧：原版首选项分类树 + 搜索过滤框
         auto* leftCol = new QWidget(content);
-        leftCol->setFixedWidth(182);
         auto* leftVl = new QVBoxLayout(leftCol);
         leftVl->setContentsMargins(0, 0, 0, 0);
         leftVl->setSpacing(6);
@@ -3072,8 +3189,11 @@ namespace MxUi
         navTree->setHeaderHidden(true);
         navTree->setIndentation(14);
         auto* catInteract = new QTreeWidgetItem(navTree, QStringList{QStringLiteral("交互")});
-        auto* leafMouse   = new QTreeWidgetItem(catInteract, QStringList{QStringLiteral("鼠标与旋转中心")});
+        auto* leafMouse   = new QTreeWidgetItem(catInteract, QStringList{QStringLiteral("鼠标操作")});
         leafMouse->setData(0, Qt::UserRole, 0);
+        leafMouse->setData(0,Qt::UserRole+1,"视口 旋转中心 中键组合 平移 缩放 导航 鼠标预设");
+        auto* leafKeys = new QTreeWidgetItem(catInteract,QStringList{"快捷键"});
+        leafKeys->setData(0,Qt::UserRole+1,"键盘 按键 热键 快捷键设置 自定义");
         auto* catViewport = new QTreeWidgetItem(navTree, QStringList{QStringLiteral("视口")});
         auto* leafCamera  = new QTreeWidgetItem(catViewport, QStringList{QStringLiteral("相机与辅助显示")});
         leafCamera->setData(0, Qt::UserRole, 1);
@@ -3098,13 +3218,13 @@ namespace MxUi
             ? m_primaryViewport->renderSettings()
             : MxRender::ViewportRenderSettings{};
 
-        // ==================== 页 0：鼠标与旋转中心 ====================
+        // ==================== 页 0：鼠标操作 ====================
         auto* pageInteract = new QWidget(stack);
         auto* p0Vl = new QVBoxLayout(pageInteract);
         p0Vl->setContentsMargins(4, 2, 4, 2);
         p0Vl->setSpacing(8);
 
-        auto* p0Title = new QLabel(QStringLiteral("三维视口鼠标交互模板与旋转中心"), pageInteract);
+        auto* p0Title = new QLabel(QStringLiteral("鼠标操作"), pageInteract);
         p0Title->setObjectName(QStringLiteral("mxPrefSectionTitle"));
         p0Vl->addWidget(p0Title);
 
@@ -3114,12 +3234,13 @@ namespace MxUi
 
         auto* navCombo = new QComboBox(pageInteract);
         navCombo->setObjectName(QStringLiteral("mxPrefNavPresetCombo"));
-        navCombo->addItem(QStringLiteral("迈曦风格"),                 static_cast<int>(MxRender::ViewportNavigationPreset::MxSimStyle));
-        navCombo->addItem(QStringLiteral("三维造型中键旋转风格"),     static_cast<int>(MxRender::ViewportNavigationPreset::MidOrbitCadStyle));
-        navCombo->addItem(QStringLiteral("仿真前处理右键旋转风格"),   static_cast<int>(MxRender::ViewportNavigationPreset::RightOrbitCaeStyle));
-        navCombo->addItem(QStringLiteral("组合键协同前处理风格"),     static_cast<int>(MxRender::ViewportNavigationPreset::CtrlModCaeStyle));
-        navCombo->setCurrentIndex(qBound(0, static_cast<int>(curRs.navigationPreset), 3));
-        p0Form->addRow(QStringLiteral("交互风格模板："), navCombo);
+        navCombo->setToolTip("切换三维视口的旋转、平移和缩放方式");
+        using Nav = MxRender::ViewportNavigationPreset;
+        for (auto preset : {Nav::MxSimStyle,Nav::MidOrbitCadStyle,Nav::RightOrbitCaeStyle,Nav::CtrlModCaeStyle,Nav::MiddleChordStyle})
+            navCombo->addItem(MxRender::MxBgfxViewport::navigationPresetDisplayName(preset),int(preset));
+        navCombo->setCurrentIndex(navCombo->findData(int(curRs.navigationPreset)));
+        p0Form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        p0Form->addRow("鼠标预设",navCombo);
 
         auto* rotCombo = new QComboBox(pageInteract);
         rotCombo->setObjectName(QStringLiteral("mxPrefRotCenterCombo"));
@@ -3127,7 +3248,14 @@ namespace MxUi
         rotCombo->addItem(QStringLiteral("自定义旋转中心"), static_cast<int>(MxRender::RotationCenterMode::CustomCenter));
         rotCombo->addItem(QStringLiteral("视图旋转中心"),   static_cast<int>(MxRender::RotationCenterMode::ViewCenter));
         rotCombo->setCurrentIndex(qBound(0, static_cast<int>(curRs.rotationCenterMode), 2));
-        p0Form->addRow(QStringLiteral("默认旋转中心："), rotCombo);
+        auto* centerLine = new QHBoxLayout;
+        centerLine->setSpacing(6);
+        centerLine->addWidget(rotCombo,1);
+        auto* btnPickPivotInVp = new QPushButton(QStringLiteral("视口拾取"), pageInteract);
+        btnPickPivotInVp->setObjectName(QStringLiteral("mxPrefWideBtn"));
+        btnPickPivotInVp->setToolTip(QStringLiteral("应用设置并关闭窗口，再在视口拾取旋转中心。按 Esc 取消拾取"));
+        centerLine->addWidget(btnPickPivotInVp);
+        p0Form->addRow(QStringLiteral("旋转中心"), centerLine);
 
         auto* customPivotRow = new QWidget(pageInteract);
         auto* cpHl = new QHBoxLayout(customPivotRow);
@@ -3136,7 +3264,7 @@ namespace MxUi
         auto makeCoordSpin = [&](double initVal) {
             auto* sp = new QDoubleSpinBox(customPivotRow);
             sp->setRange(-1.0e6, 1.0e6);
-            sp->setDecimals(2);
+            sp->setDecimals(4);
             sp->setButtonSymbols(QAbstractSpinBox::NoButtons);
             sp->setValue(initVal);
             return sp;
@@ -3147,98 +3275,93 @@ namespace MxUi
         auto* spinPivX = makeCoordSpin(initPiv.x());
         auto* spinPivY = makeCoordSpin(initPiv.y());
         auto* spinPivZ = makeCoordSpin(initPiv.z());
-        auto* btnPickPivotInVp = new QPushButton(QStringLiteral("视口拾取中心"), customPivotRow);
-        btnPickPivotInVp->setObjectName(QStringLiteral("mxPrefWideBtn"));
-        btnPickPivotInVp->setToolTip(QStringLiteral("关闭首选项并在三维视口点击模型表面或特征点指定旋转中心"));
-        cpHl->addWidget(new QLabel(QStringLiteral("X"), customPivotRow));
-        cpHl->addWidget(spinPivX, 1);
-        cpHl->addWidget(new QLabel(QStringLiteral("Y"), customPivotRow));
-        cpHl->addWidget(spinPivY, 1);
-        cpHl->addWidget(new QLabel(QStringLiteral("Z"), customPivotRow));
-        cpHl->addWidget(spinPivZ, 1);
-        cpHl->addWidget(btnPickPivotInVp);
-        p0Form->addRow(QStringLiteral("自定义中心 mm："), customPivotRow);
+        // 坐标占用整行。大字号下也保留数值区，用户无需横向滚动寻找拾取按钮。
+        const auto addCoordinate = [=](const QString& axis, QDoubleSpinBox* value) {
+            auto* label = new QLabel(axis,customPivotRow);
+            label->setBuddy(value);
+            value->setAccessibleName(axis + QStringLiteral(" 坐标（mm）"));
+            value->setToolTip(value->accessibleName());
+            cpHl->addWidget(label);
+            cpHl->addWidget(value,1);
+        };
+        addCoordinate(QStringLiteral("X"),spinPivX);
+        addCoordinate(QStringLiteral("Y"),spinPivY);
+        addCoordinate(QStringLiteral("Z"),spinPivZ);
+        cpHl->addWidget(new QLabel(QStringLiteral("mm"),customPivotRow));
+        p0Form->addRow(customPivotRow);
         p0Vl->addLayout(p0Form);
 
-        // 当前所选交互风格键鼠映射明细表
         auto* gestureTable = new QTableWidget(6, 2, pageInteract);
-        gestureTable->setObjectName(QStringLiteral("mxPrefGestureTable"));
-        gestureTable->setHorizontalHeaderLabels({QStringLiteral("视口交互动作"), QStringLiteral("当前模板键鼠方式")});
-        gestureTable->verticalHeader()->setVisible(false);
+        gestureTable->setObjectName("mxPrefGestureTable");
+        gestureTable->setHorizontalHeaderLabels({"视口操作","鼠标与按键"});
+        gestureTable->verticalHeader()->hide();
         gestureTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         gestureTable->setSelectionMode(QAbstractItemView::NoSelection);
         gestureTable->setFocusPolicy(Qt::NoFocus);
-        gestureTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-        gestureTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-        gestureTable->setFixedHeight(196);
-        for (int r = 0; r < 6; ++r)
-            gestureTable->setRowHeight(r, 27);
+        gestureTable->setWordWrap(false);
+        gestureTable->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        gestureTable->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
+        gestureTable->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);
+        p0Vl->addWidget(gestureTable,1);
 
-        auto populateGestureTable = [gestureTable](int presetIdx) {
-            struct RowSpec { const char* action; const char* binding; };
-            static const RowSpec kSpecs[4][6] = {
-                { // 0: 迈曦风格
-                    {"空间旋转视图",   "按住鼠标左键拖动"},
-                    {"平移视图",       "按住鼠标中键拖动"},
-                    {"缩放与自适应",   "滚动鼠标滚轮缩放，双击中键或按 F 键自适应视图"},
-                    {"单选拾取对象",   "Ctrl 加左键单击拾取，Ctrl 加 Shift 加左键累加多选"},
-                    {"矩形框选对象",   "Shift 加左键拖框批量选中"},
-                    {"减选与快捷菜单", "Ctrl 加右键单击或 Shift 加右键拖框移除，右键轻点打开菜单"}
-                },
-                { // 1: 三维造型中键旋转风格
-                    {"空间旋转视图",   "按住鼠标中键或右键拖动"},
-                    {"平移视图",       "Shift 加中键拖动或 Alt 加左键拖动"},
-                    {"缩放与自适应",   "滚动滚轮或 Ctrl 加中键拖动，双击中键自适应视图"},
-                    {"单选拾取对象",   "鼠标左键单击拾取，Ctrl 加左键增减多选"},
-                    {"矩形框选对象",   "鼠标左键拖框或 Shift 加左键拖框批量选中"},
-                    {"减选与快捷菜单", "Shift 加右键拖框批量移除，右键轻点打开快捷菜单"}
-                },
-                { // 2: 仿真前处理右键旋转风格
-                    {"空间旋转视图",   "按住鼠标右键拖动"},
-                    {"平移视图",       "按住鼠标中键拖动"},
-                    {"缩放与自适应",   "滚动滚轮或 Ctrl 加中键拖动，双击中键自适应视图"},
-                    {"单选拾取对象",   "鼠标左键单击拾取，Ctrl 加左键增减多选"},
-                    {"矩形框选对象",   "鼠标左键拖框或 Shift 加左键拖框批量选中"},
-                    {"减选与快捷菜单", "Shift 加右键拖框批量移除，右键轻点打开快捷菜单"}
-                },
-                { // 3: 组合键协同前处理风格
-                    {"空间旋转视图",   "Ctrl 加中键拖动或 Alt 加左键拖动"},
-                    {"平移视图",       "按住鼠标中键拖动或 Ctrl 加右键拖动"},
-                    {"缩放与自适应",   "滚动滚轮或 Ctrl 加左键拖动，双击中键自适应视图"},
-                    {"单选拾取对象",   "鼠标左键单击拾取，Shift 加左键增减多选"},
-                    {"矩形框选对象",   "鼠标左键拖框批量选中"},
-                    {"减选与快捷菜单", "Shift 加右键拖框批量移除，右键轻点打开快捷菜单"}
-                }
-            };
-            const int idx = qBound(0, presetIdx, 3);
-            for (int r = 0; r < 6; ++r)
-            {
-                gestureTable->setItem(r, 0, new QTableWidgetItem(QString::fromUtf8(kSpecs[idx][r].action)));
-                gestureTable->setItem(r, 1, new QTableWidgetItem(QString::fromUtf8(kSpecs[idx][r].binding)));
-            }
-        };
-        populateGestureTable(navCombo->currentIndex());
-        connect(navCombo, qOverload<int>(&QComboBox::currentIndexChanged), dlg, populateGestureTable);
-        p0Vl->addWidget(gestureTable);
-
-        auto* chkCtrlAdd  = new QCheckBox(QStringLiteral("迈曦风格下 Ctrl 加左键点选时连续累加多选"), pageInteract);
-        auto* chkDblPivot = new QCheckBox(QStringLiteral("双击三维几何表面时原位设为自定义旋转中心"), pageInteract);
-        auto* chkInvWheel = new QCheckBox(QStringLiteral("反向鼠标滚轮缩放方向"), pageInteract);
+        auto* chkCtrlAdd = new QCheckBox("Ctrl 点选增减，Shift 框选追加",pageInteract);
+        auto* chkDblPivot = new QCheckBox(pageInteract);
+        auto* chkInvWheel = new QCheckBox("反向滚轮缩放",pageInteract);
+        chkCtrlAdd->setObjectName("mxPrefAdditive");
+        chkCtrlAdd->setToolTip("仅适用于迈曦风格。关闭后点选和框选替换当前选择");
+        chkDblPivot->setToolTip("双击几何表面设定旋转中心，保持当前视图");
+        chkInvWheel->setToolTip("仅改变滚轮方向，不改变按键拖动缩放");
         chkCtrlAdd->setChecked(curRs.ctrlClickAdditiveInMxStyle);
         chkDblPivot->setChecked(curRs.doubleClickSetsCustomPivot);
         chkInvWheel->setChecked(curRs.invertWheelZoom);
         p0Vl->addWidget(chkCtrlAdd);
         p0Vl->addWidget(chkDblPivot);
         p0Vl->addWidget(chkInvWheel);
-        p0Vl->addStretch(1);
-        stack->addWidget(pageInteract);
+        const auto populateGestureTable = [=] {
+            using Nav = MxRender::ViewportNavigationPreset;
+            const auto preset = Nav(navCombo->currentData().toInt());
+            const bool mx = preset==Nav::MxSimStyle;
+            const bool mid = preset==Nav::MidOrbitCadStyle;
+            const bool ctrl = preset==Nav::CtrlModCaeStyle;
+            const bool chord = preset==Nav::MiddleChordStyle;
+            chkCtrlAdd->setVisible(mx);
+            chkDblPivot->setText(mx ? "Ctrl + 左键双击设置旋转中心" : "左键双击设置旋转中心");
+            const auto set = [=](int i, const QString& action, const QString& text) {
+                gestureTable->setItem(i,0,new QTableWidgetItem(action));
+                auto* item = new QTableWidgetItem(text);
+                item->setToolTip(text);
+                gestureTable->setItem(i,1,item);
+            };
+            set(0,"旋转", mx ? "左键拖动" : mid ? "中键或右键拖动" : ctrl ? "Ctrl + 中键拖动或 Alt + 左键拖动" :
+                chord ? "按住中键，再按住左键或右键拖动" : "右键拖动");
+            set(1,"平移", mid ? "Shift + 中键拖动或 Alt + 左键拖动" : ctrl ? "中键拖动或 Ctrl + 右键拖动" : "中键拖动");
+            set(2,"缩放", chord ? "按住中键，轻点左键或右键后上下拖动，或滚轮" :
+                ctrl ? "滚轮或 Ctrl + 左键拖动" : "滚轮或 Ctrl + 中键拖动");
+            set(3,"单击中键", chord ? "单击几何表面设置旋转中心" : "确认当前操作面板");
+            set(4,"适应窗口","双击中键");
+            set(5,"点选与框选", mx ? (chkCtrlAdd->isChecked() ? "Ctrl + 左键增减，Shift + 左键拖框追加" :
+                 "Ctrl + 左键点选，Shift + 左键拖框，配合 Ctrl + Shift 多选") :
+                 (ctrl ? "左键单击或拖框，配合 Shift 多选" : "左键单击或拖框，配合 Ctrl 或 Shift 多选"));
+        };
+        const auto updatePivot = [=] {
+            const bool custom = rotCombo->currentData().toInt()==int(MxRender::RotationCenterMode::CustomCenter);
+            customPivotRow->setVisible(custom);
+            btnPickPivotInVp->setVisible(custom);
+        };
+        connect(navCombo,qOverload<int>(&QComboBox::currentIndexChanged),dlg,populateGestureTable);
+        connect(chkCtrlAdd,&QCheckBox::toggled,dlg,populateGestureTable);
+        connect(rotCombo,qOverload<int>(&QComboBox::currentIndexChanged),dlg,updatePivot);
+        populateGestureTable();
+        updatePivot();
+        p0Vl->addStretch();
+        stack->addWidget(MxPreferences::mousePage(pageInteract));
 
         // ==================== 页 1：相机与辅助显示 ====================
         auto* pageCam = new QWidget(stack);
         auto* p1Vl = new QVBoxLayout(pageCam);
         p1Vl->setContentsMargins(4, 2, 4, 2);
         p1Vl->setSpacing(10);
-        auto* p1Title = new QLabel(QStringLiteral("相机投影与三维视口辅助元素"), pageCam);
+        auto* p1Title = new QLabel(QStringLiteral("相机与辅助显示"), pageCam);
         p1Title->setObjectName(QStringLiteral("mxPrefSectionTitle"));
         p1Vl->addWidget(p1Title);
 
@@ -3249,7 +3372,7 @@ namespace MxUi
         projCombo->addItem(QStringLiteral("正交投影"));
         projCombo->addItem(QStringLiteral("透视投影"));
         projCombo->setCurrentIndex(m_cameraOrthographic ? 0 : 1);
-        p1Form->addRow(QStringLiteral("相机投影模式："), projCombo);
+        p1Form->addRow(QStringLiteral("投影方式"), projCombo);
 
         auto* gridChk  = new QCheckBox(QStringLiteral("显示基准平面网格"), pageCam);
         auto* triadChk = new QCheckBox(QStringLiteral("显示左下角三维坐标轴"), pageCam);
@@ -3257,7 +3380,7 @@ namespace MxUi
         gridChk->setChecked(curRs.showGroundGrid);
         triadChk->setChecked(curRs.showCoordTriad);
         logoChk->setChecked(curRs.showBrandLogo);
-        p1Form->addRow(QStringLiteral("视口辅助显示："), gridChk);
+        p1Form->addRow(QStringLiteral("辅助显示"), gridChk);
         p1Form->addRow(QString(), triadChk);
         p1Form->addRow(QString(), logoChk);
         p1Vl->addLayout(p1Form);
@@ -3269,7 +3392,7 @@ namespace MxUi
         auto* p2Vl = new QVBoxLayout(pageTheme);
         p2Vl->setContentsMargins(4, 2, 4, 2);
         p2Vl->setSpacing(10);
-        auto* p2Title = new QLabel(QStringLiteral("界面尺寸密度与外观主题"), pageTheme);
+        auto* p2Title = new QLabel(QStringLiteral("尺寸与主题"), pageTheme);
         p2Title->setObjectName(QStringLiteral("mxPrefSectionTitle"));
         p2Vl->addWidget(p2Title);
 
@@ -3277,6 +3400,7 @@ namespace MxUi
         p2Form->setHorizontalSpacing(14);
         p2Form->setVerticalSpacing(10);
         auto* sizeCombo = new QComboBox(pageTheme);
+        sizeCombo->setObjectName("mxPrefSizeCombo");
         const QStringList sizeNames{
             QStringLiteral("特小"), QStringLiteral("小号"), QStringLiteral("标准"),
             QStringLiteral("大号"), QStringLiteral("特大")
@@ -3286,177 +3410,114 @@ namespace MxUi
         sizeCombo->setCurrentIndex(qBound(0, UiMetrics::level() - 1, 4));
 
         auto* themeCombo = new QComboBox(pageTheme);
+        themeCombo->setObjectName("mxPrefThemeCombo");
         themeCombo->addItem(QStringLiteral("浅色"));
         themeCombo->addItem(QStringLiteral("深色"));
         themeCombo->addItem(QStringLiteral("护眼"));
         themeCombo->setCurrentIndex(static_cast<int>(UiPalette::theme()));
 
-        p2Form->addRow(QStringLiteral("界面尺寸档位："), sizeCombo);
-        p2Form->addRow(QStringLiteral("界面外观主题："), themeCombo);
+        p2Form->addRow(QStringLiteral("界面尺寸"), sizeCombo);
+        p2Form->addRow(QStringLiteral("主题"), themeCombo);
         p2Vl->addLayout(p2Form);
         p2Vl->addStretch(1);
         stack->addWidget(pageTheme);
 
-        rightVl->addWidget(stack, 1);
-
-        // 底部按钮行：全部默认 / 本页默认 / 确定 / 应用
-        auto* btnLay = new QHBoxLayout();
+        auto* keyboard = new MxInput::KeyboardPage(stack);
+        const int keyPage = stack->addWidget(keyboard);
+        leafKeys->setData(0,Qt::UserRole,keyPage);
+        rightVl->addWidget(stack,1);
+        auto* btnLay = new QHBoxLayout;
         btnLay->setSpacing(8);
-        auto* btnResetAll  = new QPushButton(QStringLiteral("全部默认"), rightCol);
-        btnResetAll->setToolTip(QStringLiteral("将全部首选项恢复为迈曦风格与工程正交默认配置"));
-        auto* btnResetPage = new QPushButton(QStringLiteral("置为默认"), rightCol);
-        btnResetPage->setToolTip(QStringLiteral("将当前首选项分类页恢复为默认配置"));
-        auto* btnOk        = new QPushButton(QStringLiteral("确定"), rightCol);
-        btnOk->setObjectName(QStringLiteral("mxPrimaryDlgBtn"));
-        btnOk->setToolTip(QStringLiteral("应用并保存首选项配置后关闭窗口"));
-        auto* btnApply     = new QPushButton(QStringLiteral("应用"), rightCol);
-        btnApply->setToolTip(QStringLiteral("立即应用并持久化保存当前首选项配置"));
-
+        auto* btnResetAll = new QPushButton(rightCol);
+        auto* btnResetPage = new QPushButton(rightCol);
+        auto* btnOk = new QPushButton("确定",rightCol);
+        auto* btnCancel = new QPushButton("取消",rightCol);
+        auto* btnApply = new QPushButton("应用",rightCol);
+        MxPreferences::buttons(btnResetAll,btnResetPage,btnOk,btnCancel,btnApply);
         btnLay->addWidget(btnResetAll);
         btnLay->addWidget(btnResetPage);
         btnLay->addStretch(1);
         btnLay->addWidget(btnOk);
+        btnLay->addWidget(btnCancel);
         btnLay->addWidget(btnApply);
         rightVl->addLayout(btnLay);
-        rootHl->addWidget(rightCol, 1);
+        rootHl->addWidget(rightCol,1);
+        MxPreferences::setupNavigation(navTree,searchEdit,stack,btnResetPage);
+        navTree->setCurrentItem(initialPage==1 ? leafCamera : initialPage==2 ? leafTheme :
+            initialPage==keyPage ? leafKeys : leafMouse);
+        MxPreferences::polish(content);
 
-        auto selectPage = [stack, navTree, leafMouse, leafCamera, leafTheme](int pageIdx) {
-            const int clamped = qBound(0, pageIdx, 2);
-            stack->setCurrentIndex(clamped);
-            QTreeWidgetItem* targetLeaf = (clamped == 0) ? leafMouse : ((clamped == 1) ? leafCamera : leafTheme);
-            navTree->setCurrentItem(targetLeaf);
-        };
-        selectPage(initialPage);
-
-        connect(navTree, &QTreeWidget::itemClicked, dlg, [stack](QTreeWidgetItem* item, int) {
-            if (!item) return;
-            QTreeWidgetItem* leaf = (item->childCount() > 0) ? item->child(0) : item;
-            if (leaf && leaf->data(0, Qt::UserRole).isValid())
-                stack->setCurrentIndex(leaf->data(0, Qt::UserRole).toInt());
-        });
-
-        connect(searchEdit, &QLineEdit::textChanged, dlg, [navTree](const QString& kw) {
-            const QString q = kw.trimmed();
-            for (int i = 0; i < navTree->topLevelItemCount(); ++i)
+        // 先同步两块视口和界面，再统一保存，信号处理器不写入中间状态。
+        const auto applyAllValues = [=](bool pick = false) {
+            const auto preset = MxRender::ViewportNavigationPreset(navCombo->currentData().toInt());
+            const auto center = MxRender::RotationCenterMode(rotCombo->currentData().toInt());
+            const QVector3D customPt(float(spinPivX->value()),float(spinPivY->value()),float(spinPivZ->value()));
             {
-                QTreeWidgetItem* top = navTree->topLevelItem(i);
-                bool anyMatch = q.isEmpty() || top->text(0).contains(q, Qt::CaseInsensitive);
-                for (int j = 0; j < top->childCount(); ++j)
-                {
-                    QTreeWidgetItem* ch = top->child(j);
-                    const bool m = q.isEmpty() || top->text(0).contains(q, Qt::CaseInsensitive) || ch->text(0).contains(q, Qt::CaseInsensitive);
-                    ch->setHidden(!m);
-                    anyMatch = anyMatch || m;
+                QScopedValueRollback<bool> hold(m_syncingPreferences,true);
+                keyboard->apply();
+                for (auto* vp : {m_primaryViewport, m_secondaryViewport}) {
+                    if (!vp) continue;
+                    auto& rs = vp->renderSettings();
+                    rs.ctrlClickAdditiveInMxStyle = chkCtrlAdd->isChecked();
+                    rs.doubleClickSetsCustomPivot = chkDblPivot->isChecked();
+                    rs.invertWheelZoom = chkInvWheel->isChecked();
+                    rs.showGroundGrid = gridChk->isChecked();
+                    rs.showCoordTriad = triadChk->isChecked();
+                    rs.showBrandLogo = logoChk->isChecked();
                 }
-                top->setHidden(!anyMatch);
-                if (anyMatch) top->setExpanded(true);
-            }
-        });
-
-        auto applyAllValues = [this, dlg, navCombo, rotCombo, spinPivX, spinPivY, spinPivZ,
-                               chkCtrlAdd, chkDblPivot, chkInvWheel, projCombo, gridChk, triadChk, logoChk,
-                               sizeCombo, themeCombo, refreshDialogQss]() {
-            const auto preset = static_cast<MxRender::ViewportNavigationPreset>(qBound(0, navCombo->currentIndex(), 3));
-            const auto rotMode = static_cast<MxRender::RotationCenterMode>(qBound(0, rotCombo->currentIndex(), 2));
-            const QVector3D customPt(static_cast<float>(spinPivX->value()),
-                                     static_cast<float>(spinPivY->value()),
-                                     static_cast<float>(spinPivZ->value()));
-
-            for (MxRender::MxBgfxViewport* vp : {m_primaryViewport, m_secondaryViewport})
-            {
-                if (!vp) continue;
-                auto& rs = vp->renderSettings();
-                rs.ctrlClickAdditiveInMxStyle = chkCtrlAdd->isChecked();
-                rs.doubleClickSetsCustomPivot = chkDblPivot->isChecked();
-                rs.invertWheelZoom            = chkInvWheel->isChecked();
-                rs.showGroundGrid             = gridChk->isChecked();
-                rs.showCoordTriad             = triadChk->isChecked();
-                rs.showBrandLogo              = logoChk->isChecked();
-                if (rotMode == MxRender::RotationCenterMode::CustomCenter)
-                {
-                    rs.customRotationCenterWorld = customPt;
-                    rs.hasCustomRotationCenter = true;
+                if (navigationPreset()!=preset) setNavigationPreset(preset,false);
+                if (!pick) {
+                    if (center==MxRender::RotationCenterMode::CustomCenter) {
+                        if (rotationCenterMode()!=center || !m_primaryViewport ||
+                            m_primaryViewport->renderSettings().customRotationCenterWorld!=customPt)
+                            setCustomRotationCenter(customPt,false);
+                    } else if (center!=rotationCenterMode()) setRotationCenterMode(center,false);
+                }
+                if (m_cameraOrthographic!=(projCombo->currentIndex()==0)) setCameraOrthographic(projCombo->currentIndex()==0);
+                const int level = qBound(1,sizeCombo->currentData().toInt(),5);
+                if (level!=UiMetrics::level() || themeCombo->currentIndex()!=int(UiPalette::theme())) {
+                    UiMetrics::setLevel(level);
+                    switchUiTheme(themeCombo->currentIndex());
+                    MxPreferences::polish(content);
+                    ThemeManager::applyTitleBarTheme(dlg);
                 }
             }
-
-            setNavigationPreset(preset, false);
-            if (rotMode == MxRender::RotationCenterMode::CustomCenter)
-                setCustomRotationCenter(customPt, false);
-            else
-                setRotationCenterMode(rotMode, false);
-
-            setCameraOrthographic(projCombo->currentIndex() == 0);
-
-            const int targetLevel = qBound(1, sizeCombo->currentIndex() + 1, 5);
-            const int targetTheme = qBound(0, themeCombo->currentIndex(), 2);
-            if (targetLevel != UiMetrics::level())
-                UiMetrics::setLevel(targetLevel);
-            if (targetTheme != static_cast<int>(UiPalette::theme()))
-            {
-                switchUiTheme(targetTheme);
-                refreshDialogQss();
-                ThemeManager::applyTitleBarTheme(dlg);
-            }
-
             saveUserPreferences();
             MxRender::MxBgfxContext::instance().requestFrame();
         };
-
-        connect(btnResetPage, &QPushButton::clicked, dlg,
-                [stack, navCombo, rotCombo, chkCtrlAdd, chkDblPivot, chkInvWheel,
-                 projCombo, gridChk, triadChk, logoChk, sizeCombo, themeCombo]() {
-            const int pg = stack->currentIndex();
-            if (pg == 0)
-            {
+        const auto resetValues = [=](int index) {
+            if (index==0 || index<0) {
                 navCombo->setCurrentIndex(0);
                 rotCombo->setCurrentIndex(0);
+                spinPivX->setValue(0);
+                spinPivY->setValue(0);
+                spinPivZ->setValue(0);
                 chkCtrlAdd->setChecked(false);
                 chkDblPivot->setChecked(true);
                 chkInvWheel->setChecked(false);
             }
-            else if (pg == 1)
-            {
+            if (index==1 || index<0) {
                 projCombo->setCurrentIndex(0);
                 gridChk->setChecked(false);
                 triadChk->setChecked(true);
                 logoChk->setChecked(true);
             }
-            else
-            {
+            if (index==2 || index<0) {
                 sizeCombo->setCurrentIndex(2);
                 themeCombo->setCurrentIndex(0);
             }
-        });
-
-        connect(btnResetAll, &QPushButton::clicked, dlg,
-                [navCombo, rotCombo, chkCtrlAdd, chkDblPivot, chkInvWheel,
-                 projCombo, gridChk, triadChk, logoChk, sizeCombo, themeCombo, applyAllValues]() {
-            navCombo->setCurrentIndex(0);
-            rotCombo->setCurrentIndex(0);
-            chkCtrlAdd->setChecked(false);
-            chkDblPivot->setChecked(true);
-            chkInvWheel->setChecked(false);
-            projCombo->setCurrentIndex(0);
-            gridChk->setChecked(false);
-            triadChk->setChecked(true);
-            logoChk->setChecked(true);
-            sizeCombo->setCurrentIndex(2);
-            themeCombo->setCurrentIndex(0);
-            applyAllValues();
-        });
-
-        connect(btnPickPivotInVp, &QPushButton::clicked, dlg, [dlg, rotCombo, applyAllValues]() {
-            rotCombo->setCurrentIndex(static_cast<int>(MxRender::RotationCenterMode::CustomCenter));
-            applyAllValues();
-            dlg->setProperty("mxArmPickCustomAfterClose", true);
+            if (index==keyPage || index<0) keyboard->load(MxInput::Profile{});
+        };
+        connect(btnResetPage,&QPushButton::clicked,dlg,[=]{resetValues(stack->currentIndex());});
+        connect(btnResetAll,&QPushButton::clicked,dlg,[=]{resetValues(-1);});
+        connect(btnPickPivotInVp,&QPushButton::clicked,dlg,[=] {
+            applyAllValues(true);
+            dlg->setProperty("mxArmPickCustomAfterClose",true);
             dlg->accept();
         });
-
-        connect(btnApply, &QPushButton::clicked, dlg, applyAllValues);
-        connect(btnOk, &QPushButton::clicked, dlg, [dlg, applyAllValues]() {
-            applyAllValues();
-            dlg->accept();
-        });
+        connect(btnApply,&QPushButton::clicked,dlg,[=]{applyAllValues();});
+        connect(btnCancel,&QPushButton::clicked,dlg,&QDialog::reject);
+        connect(btnOk,&QPushButton::clicked,dlg,[=]{ applyAllValues(); dlg->accept(); });
 
         connect(dlg, &QDialog::accepted, this, [this, dlg]() {
             if (dlg->property("mxArmPickCustomAfterClose").toBool())
@@ -3592,11 +3653,11 @@ namespace MxUi
             "QWidget[mxSurface=\"true\"], QWidget#mxTreeFilterBar { background:%6; color:%4; border:none; }"
             "QWidget#mxViewportTopBar { background:%13; color:%4; border:none; border-bottom:1px solid %2; }"
             "QFrame#mxVpBarSep { background:%2; color:%2; border:none; }"
-            "QToolButton#mxVpIconBtn { background:transparent; border:1px solid transparent; border-radius:4px; padding:2px; }"
-            "QToolButton#mxVpIconBtn:hover { background:%7; border-color:%2; }"
+            "QToolButton#mxVpIconBtn, QToolButton#mxVpMore { background:transparent; border:1px solid transparent; border-radius:3px; padding:1px; }"
+            "QToolButton#mxVpIconBtn:hover, QToolButton#mxVpMore:hover { background:%7; border-color:%2; }"
             "QToolButton#mxVpIconBtn:checked { background:%10; border-color:%9; }"
             "QComboBox#mxVpToolbarCombo { background:%6; color:%4; border:1px solid %2; border-radius:4px; padding:1px 6px; font-family:'%8'; font-size:%5px; }"
-            "QLabel#mxVpPageLabel { color:%12; font-family:'%8'; font-size:%5px; padding:0 4px; }"
+            "QComboBox#mxVpToolbarCombo:hover, QComboBox#mxVpToolbarCombo:focus { border-color:%9; }QToolButton#mxVpMore::menu-indicator { image:none; width:0; }"
             "QTreeWidget#mxModelTree { background:%6; color:%4; border:none; outline:none; font-family:'%8'; font-size:%5px; }"
             "QTableWidget { background:%6; color:%4; border:1px solid %2; gridline-color:%2; font-family:'%8'; font-size:%5px; }"
             "QTableWidget::item:selected { background:%10; color:%11; }"
@@ -3624,6 +3685,7 @@ namespace MxUi
                  UiPalette::selectedHex(), UiPalette::selectedTextHex(), UiPalette::labelHex(), vpTopBg, UiPalette::workspaceHex());
 
         m_dockManager->setStyleSheet(css);
+        emit viewportMetricsChanged();
         for (auto* sp : m_dockManager->findChildren<QSplitter*>())
         {
             if (sp && sp->objectName() != QStringLiteral("mxOutputSplitter"))
@@ -3675,13 +3737,28 @@ namespace MxUi
             "QStatusBar { font-family:'%4'; font-size:%5px; font-weight:400; background:%1; color:%2; border-top:1px solid %3; }"
             "QStatusBar::item { border:none; }"
             "QStatusBar QLabel { font-family:'%4'; font-size:%5px; font-weight:400; color:%2; padding:0 6px; }"
-            "QStatusBar QToolButton { width:auto; min-width:0px; font-family:'%4'; font-size:%5px; font-weight:400; background:transparent; color:%6; border:1px solid transparent; border-radius:3px; padding:0 8px; }"
+            "QStatusBar QToolButton { font-family:'%4'; font-size:%5px; font-weight:400; background:transparent; color:%6; border:1px solid transparent; border-radius:3px; padding:0 8px; }"
             "QStatusBar QToolButton:hover { background:%7; border-color:%3; }"
             "QStatusBar QToolButton:checked { background:%8; color:%9; border-color:%9; }"
             "QToolTip { background-color:%10; color:%2; border:1px solid %3; border-radius:3px; padding:4px 8px; font-family:'%4'; font-size:%5px; }")
             .arg(UiPalette::workspaceHex(), UiPalette::textHex(), UiPalette::borderHex(), UiMetrics::uiFontFamily())
             .arg(UiMetrics::bodyFontSize())
             .arg(UiPalette::labelHex(), UiPalette::hoverHex(), UiPalette::selectedHex(), UiPalette::primaryHex(), UiPalette::surfaceHex()));
+
+        // 停靠区切换字号时，状态栏同步按实际字宽和图标宽度重新排布。
+        int buttonHeight = UiMetrics::statusButtonHeight();
+        for (auto* button : {m_statusSelectBtn, m_statusLogBtn, m_statusXiaoMaiBtn})
+        {
+            if (!button) continue;
+            button->ensurePolished();
+            const QFontMetrics fm(button->font());
+            const int icon = button->icon().isNull() ? 0 : button->iconSize().width() + 6;
+            button->setMinimumWidth(fm.horizontalAdvance(button->text()) + icon + 22);
+            buttonHeight = qMax(buttonHeight, fm.height() + 4);
+        }
+        for (auto* button : {m_statusSelectBtn, m_statusLogBtn, m_statusXiaoMaiBtn})
+            if (button) button->setFixedHeight(buttonHeight);
+        statusBar()->setFixedHeight(qMax(UiMetrics::statusBarHeight(), buttonHeight + 4));
 
         if (m_xiaoMaiWorkbench)
             m_xiaoMaiWorkbench->syncTheme();
@@ -3703,8 +3780,9 @@ namespace MxUi
     {
         if (m_defaultInspector)
             m_defaultInspector->syncSectionCheckbox(enabled);
-        if (m_primaryViewport)
-            m_primaryViewport->renderSettings().sectionEnabled = enabled;
+        if (auto* vp = m_session.activeViewport ? m_session.activeViewport : m_primaryViewport)
+            vp->renderSettings().sectionEnabled = enabled;
+        emit viewportToolsChanged();
         MxRender::MxBgfxContext::instance().requestFrame();
     }
 
@@ -3720,10 +3798,26 @@ namespace MxUi
         if (m_secondaryViewportDock)
         {
             m_secondaryViewportDock->toggleView(dual);
-            if (dual && m_primaryViewportDock)
-            {
-                if (ads::CDockAreaWidget* mainArea = m_primaryViewportDock->dockAreaWidget())
-                    m_dockManager->setSplitterSizes(mainArea, {570, 570});
+            if (dual && m_primaryViewport && m_secondaryViewport) {
+                // 输出区可能与主视口共用纵向分隔条。仅均分同时包含两个视口的横向分隔条。
+                for (auto* p=m_primaryViewport->parentWidget(); p; p=p->parentWidget()) {
+                    auto* split = qobject_cast<QSplitter*>(p);
+                    if (!split || split->orientation()!=Qt::Horizontal) continue;
+                    int left = -1, right = -1;
+                    for (int i=0;i<split->count();++i) {
+                        if (split->widget(i)->isAncestorOf(m_primaryViewport)) left=i;
+                        if (split->widget(i)->isAncestorOf(m_secondaryViewport)) right=i;
+                    }
+                    if (left<0 || right<0 || left==right) continue;
+                    auto sizes = split->sizes();
+                    const int total = sizes[left]+sizes[right];
+                    if (total>0) {
+                        sizes[left]=(total+1)/2;
+                        sizes[right]=total/2;
+                        split->setSizes(sizes);
+                    }
+                    break;
+                }
             }
         }
         updateViewportDockChrome();
@@ -3732,6 +3826,7 @@ namespace MxUi
 
     void MxMainWindow::refreshPropertyAndSemanticPanels()
     {
+        emit viewportToolsChanged();
         if (m_defaultInspector)
             m_defaultInspector->refresh();
         if (m_selectInfoWindow)
@@ -4105,8 +4200,9 @@ namespace MxUi
     void MxMainWindow::setSnapshotCanvasSize(int pixelWidth, int pixelHeight)
     {
         const qreal dpr = std::max(devicePixelRatioF(), 1.0);
-        const int logW = std::max(1024, static_cast<int>(std::lround(pixelWidth  / dpr)));
-        const int logH = std::max(640,  static_cast<int>(std::lround(pixelHeight / dpr)));
+        const int logW = std::max(1024, static_cast<int>(std::ceil(pixelWidth  / dpr)));
+        const int logH = std::max(640,  static_cast<int>(std::ceil(pixelHeight / dpr)));
+        setProperty("mxSnapshotCanvasPixels", QSize(pixelWidth, pixelHeight));
 
         setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
         resize(logW, logH);
@@ -4134,7 +4230,7 @@ namespace MxUi
         QImage composite = winPix.toImage().convertToFormat(QImage::Format_RGB32);
 
         QPainter painter(&composite);
-        const qreal winDpr = std::max(composite.devicePixelRatio(), 1.0);
+        // QPainter 已按窗口像素比缩放，以下坐标均为实际控件的逻辑坐标。
 
         auto overlayViewport = [&](MxRender::MxBgfxViewport* vp) {
             if (!vp || !vp->isVisible() || vp->window() != this)
@@ -4143,12 +4239,16 @@ namespace MxUi
             if (gpuImg.isNull())
                 return;
             const QPoint topLeftLogical = vp->mapTo(this, QPoint(0, 0));
-            const QRect targetRect(
-                static_cast<int>(std::lround(topLeftLogical.x() * winDpr)),
-                static_cast<int>(std::lround(topLeftLogical.y() * winDpr)),
-                static_cast<int>(std::lround(vp->width()  * winDpr)),
-                static_cast<int>(std::lround(vp->height() * winDpr)));
-            painter.drawImage(targetRect, gpuImg);
+            const QRect targetRect(topLeftLogical, vp->size());
+            painter.save();
+            if (auto* host=vp->parentWidget()) {
+                QRect clip(host->mapTo(this,QPoint(0,0)),host->size());
+                if (auto* strip=host->findChild<QWidget*>("mxViewportTopBar",Qt::FindDirectChildrenOnly))
+                    clip.setTop(strip->mapTo(this,QPoint(0,strip->height())).y());
+                painter.setClipRect(clip);
+            }
+            painter.drawImage(targetRect,gpuImg);
+            painter.restore();
         };
 
         overlayViewport(m_primaryViewport);
@@ -4164,20 +4264,18 @@ namespace MxUi
             const QPixmap dlgPix = dlg->grab();
             if (dlgPix.isNull())
                 continue;
-            QPoint localPos = mapFromGlobal(dlg->mapToGlobal(QPoint(0, 0)));
-            localPos.setX(std::clamp(localPos.x(), 24, std::max(24, width()  - dlg->width()  - 24)));
-            localPos.setY(std::clamp(localPos.y(), 64, std::max(64, height() - dlg->height() - 24)));
-            const QRect targetRect(
-                static_cast<int>(std::lround(localPos.x() * winDpr)),
-                static_cast<int>(std::lround(localPos.y() * winDpr)),
-                static_cast<int>(std::lround(dlg->width()  * winDpr)),
-                static_cast<int>(std::lround(dlg->height() * winDpr)));
-            painter.fillRect(targetRect.adjusted(-3, -3, 5, 5), QColor(15, 23, 42, 55));
-            painter.drawPixmap(targetRect, dlgPix);
-            painter.setPen(QPen(QColor(100, 116, 139, 180), 1.5));
-            painter.drawRect(targetRect);
+            const QPoint localPos = mapFromGlobal(dlg->mapToGlobal(QPoint(0,0)));
+            painter.drawPixmap(localPos, dlgPix);
         }
         painter.end();
+        // 分数缩放将物理尺寸向上取整到逻辑像素，再抓取时可能多出一个边缘像素。
+        // 只在画布大小仍匹配时去掉舍入余量。普通截屏和用户调整过的窗口保持原尺寸。
+        const auto pixels = property("mxSnapshotCanvasPixels").toSize();
+        const int edge = static_cast<int>(std::ceil(composite.devicePixelRatioF()));
+        const auto diff = composite.size() - pixels;
+        if (pixels.isValid() && !pixels.isEmpty() && composite.size() != pixels &&
+            diff.width() >= 0 && diff.height() >= 0 && diff.width() < edge && diff.height() < edge)
+            return composite.copy(QRect(QPoint(), pixels));
         return composite;
     }
 } // namespace MxUi

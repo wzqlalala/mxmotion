@@ -17,7 +17,11 @@ MxSim.Motion (next-occ-bgfx) Win7 SP1 / Win10 / Win11 单包通跑组装与全�
 from __future__ import annotations
 
 import argparse
+import filecmp
+import hashlib
+import io
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -25,19 +29,125 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BUILD_DIR = REPO_ROOT / "build-next"
 DEFAULT_DIST_DIR = REPO_ROOT / "dist"
 LOCKED_BACKUP_DIR = REPO_ROOT / ".local" / "old_locked_bins"
 
-WIN7_UCRT_DIR = Path(r"C:\Program Files (x86)\Windows Kits\10\Redist\ucrt\DLLs\x64")
-MSVC_REDIST_ROOT = Path(r"D:\Program Files\Siemens\ChronoDev\BuildTools\VC\Redist\MSVC")
+WIN7_UCRT_DIR = Path(
+    os.environ.get("MX_WIN7_UCRT_DIR", r"C:\Program Files (x86)\Windows Kits\10\Redist\ucrt\DLLs\x64")
+)
+
+
+def find_msvc_redist_root() -> Path:
+    if os.environ.get("MX_MSVC_REDIST_ROOT"):
+        p = Path(os.environ["MX_MSVC_REDIST_ROOT"])
+        if p.exists():
+            return p
+    if os.environ.get("VCToolsRedistDir"):
+        p = Path(os.environ["VCToolsRedistDir"]).parent
+        if p.exists():
+            return p
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if vswhere.exists():
+        out = subprocess.check_output(
+            [str(vswhere), "-all", "-products", "*", "-property", "installationPath"],
+            text=True,
+        )
+        for line in out.splitlines():
+            cand = Path(line.strip()) / "VC" / "Redist" / "MSVC"
+            if cand.exists():
+                return cand
+    for ed in ("Enterprise", "Professional", "Community", "BuildTools"):
+        for yr in ("2022", "2019"):
+            cand = Path(fr"C:\Program Files\Microsoft Visual Studio\{yr}\{ed}\VC\Redist\MSVC")
+            if cand.exists():
+                return cand
+    raise FileNotFoundError("未找到 MSVC Redist 目录；请安装 VS 2022 C++ Redistributable 组件或设置 MX_MSVC_REDIST_ROOT。")
 
 FORBIDDEN_MSVC_DLLS = {
     "vccorlib140.dll",   # 引入 Win8+ WinRT RoInitialize / api-ms-win-core-winrt-*
     "vcamp140.dll",      # 未使用的 C++ AMP 运行库
 }
+REQUIRED_MSVC_DLLS = {name + ".dll" for name in (
+    "concrt140", "msvcp140", "msvcp140_1", "msvcp140_2", "msvcp140_atomic_wait",
+    "msvcp140_codecvt_ids", "vcomp140", "vcruntime140", "vcruntime140_1", "vcruntime140_threads",
+)}
+GL_DLLS = ("opengl32.dll", "opengl32sw.dll")
+MANUALS = ("MxSim_Motion_操作手册.pdf", "MxSim_Motion_设计手册.pdf")
+# Windows Kits 10 Redist/ucrt/DLLs/x64 10.0.10240.16384 全集，按小写文件名排序。
+UCRT_SHA256 = "6b3e2462e51b482e3bcd83a3261ba1e46cff1fe843ec36d26bd333b2c45499b1"
+PRIVATE_DIRS = {"license", "logfiles", "configfiles", "setting", "workingdir", "__pycache__",
+                "users", "appdata", ".local", ".git", "user data", "logs", "cache"}
+PRIVATE_EXTS = {".lic", ".license", ".key", ".pfx", ".p12", ".pem", ".dmp", ".pdb",
+                ".pyc", ".pyo", ".log", ".mxmres", ".bak", ".tmp", ".user", ".sqlite", ".sqlite3"}
+
+
+def private_file(rel: Path) -> bool:
+    parts = rel.as_posix().lower().split("/")
+    return (bool(PRIVATE_DIRS.intersection(parts[:-1])) or rel.suffix.lower() in PRIVATE_EXTS
+            or parts[-1] in {"license.dat", "credentials.json", "id_rsa", ".env"}
+            or any("西飞" in part or "a380" in part or part.startswith(".env.") for part in parts))
+
+
+def check_archive(archive: ZipFile, depth: int = 0) -> bool:
+    for entry in archive.infolist():
+        if entry.is_dir():
+            continue
+        name = Path(entry.filename)
+        if private_file(name):
+            return False
+        if name.suffix.lower() in {".zip", ".fmu"}:
+            if depth >= 3 or entry.file_size > 64 * 1024 * 1024:
+                return False
+            with ZipFile(io.BytesIO(archive.read(entry))) as nested:
+                if not check_archive(nested, depth + 1):
+                    return False
+    return True
+
+
+def publishable(rel: Path, src: Path) -> bool:
+    if private_file(rel):
+        return False
+    if src.suffix.lower() in {".zip", ".fmu"}:
+        try:
+            with ZipFile(src) as archive:
+                if not check_archive(archive):
+                    raise RuntimeError(f"压缩包包含禁带文件或无法安全核查，请重新生成：{rel}")
+        except BadZipFile as exc:
+            raise RuntimeError(f"无法读取压缩包：{rel}") from exc
+    return True
+
+
+def check_ucrt(dlls: list[Path], folder: Path) -> None:
+    manifest = "".join(f"{p.name.lower()}:{hashlib.sha256(p.read_bytes()).hexdigest()}\n"
+                       for p in sorted(dlls, key=lambda p: p.name.lower()))
+    if len(dlls) != 41 or hashlib.sha256(manifest.encode()).hexdigest() != UCRT_SHA256:
+        raise RuntimeError(f"{folder} 的 {len(dlls)} 个 UCRT 文件与 10.0.10240.16384 x64 标准 41 项不符")
+
+
+def check_msvc(dlls: list[Path], root: Path | None = None) -> None:
+    missing = REQUIRED_MSVC_DLLS - {p.name.lower() for p in dlls if root is None or p.parent == root}
+    if missing:
+        raise RuntimeError(f"MSVC 14.44+ 缺少运行库：{sorted(missing)}")
+    for dll in dlls:
+        info = parse_pe_info(dll)
+        if not info.get("x64") or info.get("version", ()) < (14, 44):
+            raise RuntimeError(f"{dll} 需要 x64 MSVC 14.44+，实际版本 {info.get('version')}")
+
+
+def locate_gl_dlls(build_dir: Path, gl_dir: Path | None) -> list[Path]:
+    candidates = [gl_dir] if gl_dir else [build_dir / "bin", REPO_ROOT / "tools" / "win7_gl_router"]
+    for folder in candidates:
+        pair = [folder / name for name in GL_DLLS]
+        if all(p.is_file() for p in pair):
+            for dll in pair:
+                if not parse_pe_info(dll).get("gl_ok"):
+                    raise RuntimeError(f"OpenGL 路由或软件库校验失败：{dll}")
+            return pair
+    raise FileNotFoundError("缺少 opengl32.dll 路由和 opengl32sw.dll，请用 --gl-dir 或 MX_WIN7_GL_DIR 指定双库目录")
 
 # Windows 8 / 8.1 / 10+ 新增且在未打补丁 Windows 7 SP1 x64 上不存在的典型系统导出符号
 WIN8_PLUS_FORBIDDEN_IMPORTS = {
@@ -77,6 +187,8 @@ WIN8_PLUS_FORBIDDEN_IMPORTS = {
 
 SKIP_BUILD_BIN_NAMES = {
     "mxstudio.exe",
+    "mxtirecheck.exe",  # 独立轮胎校核程序只在构建目录运行。
+    "custom.bat", "custom_vc14_64.bat", "env.bat", "freetype-config",
     "mxstudio.pdb",
     "mxstudio.ilk",
     "mxstudio.exp",
@@ -93,12 +205,20 @@ SKIP_BUILD_BIN_DIRS = {
     "xiaomai_v2_smoke_out",
     "fps_bench_out",
     "legacy_examples_out",
+    "cable_next_smoke_out",
 }
 
 
 def safe_copy_file(src: Path, dst: Path) -> None:
     """同卷锁安全拷贝：绝不强杀用户正在运行的交互进程，若遇占用则原子改名移至 .local/old_locked_bins/。"""
     dst.parent.mkdir(parents=True, exist_ok=True)
+    # 运行中的工作台可能同时使用整套运行库，只轮换内容有变化的文件。
+    if dst.is_file():
+        try:
+            if filecmp.cmp(src, dst, shallow=False):
+                return
+        except PermissionError:
+            pass
     try:
         shutil.copy2(src, dst)
     except PermissionError:
@@ -121,14 +241,14 @@ def ensure_win7_tbb_shim() -> tuple[Path, Path]:
 
 
 def locate_msvc_redist_dlls() -> list[Path]:
-    if not MSVC_REDIST_ROOT.exists():
-        raise FileNotFoundError(f"未找到 MSVC Redist 根目录: {MSVC_REDIST_ROOT}")
+    redist_root = find_msvc_redist_root()
     ver_dirs = sorted(
-        [d for d in MSVC_REDIST_ROOT.iterdir() if d.is_dir() and d.name[0].isdigit()],
+        [d for d in redist_root.iterdir() if d.is_dir() and re.fullmatch(r"\d+(?:\.\d+)+", d.name)],
+        key=lambda d: tuple(map(int, d.name.split("."))),
         reverse=True,
     )
     if not ver_dirs:
-        raise FileNotFoundError(f"未在 {MSVC_REDIST_ROOT} 下找到版本号子目录")
+        raise FileNotFoundError(f"未在 {redist_root} 下找到版本号子目录")
     picked = ver_dirs[0] / "x64"
     dlls: list[Path] = []
     for sub_name in ("Microsoft.VC143.CRT", "Microsoft.VC143.OpenMP"):
@@ -137,6 +257,7 @@ def locate_msvc_redist_dlls() -> list[Path]:
             for f in sorted(sub.glob("*.dll")):
                 if f.name.lower() not in FORBIDDEN_MSVC_DLLS:
                     dlls.append(f)
+    check_msvc(dlls)
     return dlls
 
 
@@ -144,21 +265,25 @@ def locate_win7_ucrt_dlls() -> list[Path]:
     if not WIN7_UCRT_DIR.exists():
         raise FileNotFoundError(f"未找到 Win7 10.0.10240 UCRT 目录: {WIN7_UCRT_DIR}")
     dlls = sorted(WIN7_UCRT_DIR.glob("*.dll"))
-    if len(dlls) != 41:
-        raise RuntimeError(
-            f"Win7 App-Local UCRT DLL 数量异常：期望 41 个 (10.0.10240.16384)，实际 {len(dlls)} 个 ({WIN7_UCRT_DIR})"
-        )
+    check_ucrt(dlls, WIN7_UCRT_DIR)
     return dlls
 
 
-def find_qt_vista_style_plugin() -> Path | None:
-    cand = Path(
-        r"E:\codex\UG\mxmotion\.local\base-ws-20261127\ThirdLib\thirdparty_release\Qt\plugins\styles\qwindowsvistastyle.dll"
-    )
-    return cand if cand.exists() else None
+def find_qt_vista_style_plugin(build_dir: Path) -> Path | None:
+    candidates = [
+        build_dir / "bin" / "styles" / "qwindowsvistastyle.dll",
+        REPO_ROOT / ".local" / "sdk" / "Qt" / "plugins" / "styles" / "qwindowsvistastyle.dll",
+        REPO_ROOT / "third_party" / "sdk" / "Qt" / "plugins" / "styles" / "qwindowsvistastyle.dll",
+    ]
+    if os.environ.get("MX_QT_ROOT"):
+        candidates.insert(1, Path(os.environ["MX_QT_ROOT"]) / "plugins" / "styles" / "qwindowsvistastyle.dll")
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return None
 
 
-def stage_dist(build_dir: Path, dist_dir: Path) -> None:
+def stage_dist(build_dir: Path, dist_dir: Path, gl_dir: Path | None = None) -> None:
     launcher_src = build_dir / "MotionLauncher.exe"
     main_exe_src = build_dir / "bin" / "MxMotion.exe"
     if not launcher_src.exists():
@@ -166,6 +291,7 @@ def stage_dist(build_dir: Path, dist_dir: Path) -> None:
     if not main_exe_src.exists():
         raise FileNotFoundError(f"缺少构建产物: {main_exe_src}")
 
+    gl_dlls = locate_gl_dlls(build_dir, gl_dir)
     tbb_patched, tbb_k32 = ensure_win7_tbb_shim()
     msvc_dlls = locate_msvc_redist_dlls()
     ucrt_dlls = locate_win7_ucrt_dlls()
@@ -173,17 +299,9 @@ def stage_dist(build_dir: Path, dist_dir: Path) -> None:
     for sub in ("Config", "ConfigFiles", "Examples", "License", "LogFiles", "Setting", "WorkingDir", "bin", "docs", "案例库"):
         (dist_dir / sub).mkdir(parents=True, exist_ok=True)
 
-    # 清除早期测试遗留的 256 字节自动生成占位 license.lic，确保发布包严格执行真实许可证校验
-    for stale_lic_dir in (dist_dir / "License", build_dir / "License"):
-        cand_lic = stale_lic_dir / "license.lic"
-        if cand_lic.exists() and cand_lic.stat().st_size == 256:
-            try:
-                cand_lic.unlink()
-            except OSError:
-                pass
-
     # 1. 启动器与快捷启动批处理、launcher.config
     safe_copy_file(launcher_src, dist_dir / "MotionLauncher.exe")
+    safe_copy_file(REPO_ROOT / "tools" / "启动与许可说明.txt", dist_dir / "启动与许可说明.txt")
     (dist_dir / "启动MxMotion.bat").write_bytes(b'@echo off\r\nstart "" "%~dp0MotionLauncher.exe" %*\r\n')
     launcher_cfg = (
         '{\n'
@@ -232,17 +350,24 @@ def stage_dist(build_dir: Path, dist_dir: Path) -> None:
         except PermissionError:
             pass
 
+    managed = {p.name.lower() for p in [*gl_dlls, *msvc_dlls, tbb_patched, tbb_k32]}
     for item in sorted(build_bin.rglob("*")):
         rel = item.relative_to(build_bin)
-        if rel.parts[0] in SKIP_BUILD_BIN_DIRS:
+        if rel.parts[0].lower() in SKIP_BUILD_BIN_DIRS:
             continue
         if item.is_dir():
             continue
         if item.name.lower() in SKIP_BUILD_BIN_NAMES or item.suffix.lower() in SKIP_BUILD_BIN_EXTS:
             continue
+        if item.name.lower() in FORBIDDEN_MSVC_DLLS or not publishable(rel, item):
+            continue
+        if rel.parent == Path(".") and item.name.lower() in managed:
+            continue
+        if rel.parent in (Path("."), Path("mxlibi")) and is_ucrt(item):
+            continue
         safe_copy_file(item, dist_bin / rel)
 
-    vista_style = find_qt_vista_style_plugin()
+    vista_style = find_qt_vista_style_plugin(build_dir)
     if vista_style is not None:
         safe_copy_file(vista_style, dist_bin / "styles" / vista_style.name)
 
@@ -258,23 +383,25 @@ def stage_dist(build_dir: Path, dist_dir: Path) -> None:
     forbidden_dst = dist_bin / "vccorlib140.dll"
     if forbidden_dst.exists():
         forbidden_dst.unlink()
-    for dll in msvc_dlls:
+    for dll in [*msvc_dlls, *gl_dlls]:
         safe_copy_file(dll, dist_bin / dll.name)
     for dll in ucrt_dlls:
         safe_copy_file(dll, dist_bin / dll.name)
+        safe_copy_file(dll, dist_bin / "mxlibi" / dll.name)
 
     # 4. 纯净外发文档目录 dist/docs/（严格遵守 AGENTS.md：仅保留两份正式手册 PDF 与 examples/，绝不混入 .md 源文件）
     docs_src = REPO_ROOT / "docs"
     docs_dst = dist_dir / "docs"
     for stale_md in list(docs_dst.rglob("*.md")):
         stale_md.unlink()
-    for pdf_name in ("MxSim_Motion_操作手册.pdf", "MxSim_Motion_设计手册.pdf"):
+    for pdf_name in MANUALS:
         pdf_src = docs_src / pdf_name
         if pdf_src.exists():
             safe_copy_file(pdf_src, docs_dst / pdf_name)
     if (docs_src / "examples").exists():
         for ex_file in sorted((docs_src / "examples").rglob("*")):
-            if ex_file.is_file() and ex_file.suffix.lower() != ".md":
+            if (ex_file.is_file() and ex_file.suffix.lower() != ".md"
+                    and publishable(ex_file.relative_to(docs_src), ex_file)):
                 safe_copy_file(ex_file, docs_dst / "examples" / ex_file.relative_to(docs_src / "examples"))
 
     # 5. 内置《案例库/》（按四大工程领域归档的三维几何、多体、刚柔耦合与机电液完整案例）及 Examples/
@@ -282,23 +409,29 @@ def stage_dist(build_dir: Path, dist_dir: Path) -> None:
     case_lib_dst = dist_dir / "案例库"
     if case_lib_src.exists():
         for cf in sorted(case_lib_src.rglob("*")):
-            if cf.is_file():
+            if cf.is_file() and publishable(cf.relative_to(case_lib_src), cf):
                 safe_copy_file(cf, case_lib_dst / cf.relative_to(case_lib_src))
 
     ex_root = REPO_ROOT / "examples"
     if ex_root.exists():
         for ex_file in sorted(ex_root.glob("*.mxmotion")):
-            safe_copy_file(ex_file, dist_dir / "Examples" / ex_file.name)
+            if publishable(Path(ex_file.name), ex_file):
+                safe_copy_file(ex_file, dist_dir / "Examples" / ex_file.name)
 
     print(
         f"[STAGE] dist/ 组装完成: {dist_dir} "
-        f"(MSVC CRT={len(msvc_dlls)}, Win7 UCRT={len(ucrt_dlls)}, TBB Win7 shim=2)"
+        f"(MSVC CRT={len(msvc_dlls)}, Win7 UCRT=2×{len(ucrt_dlls)}, TBB Win7 shim=2, GL=2)"
     )
+
+
+def is_ucrt(path: Path) -> bool:
+    name = path.name.lower()
+    return name == "ucrtbase.dll" or (name.startswith("api-ms-win-") and name.endswith(".dll"))
 
 
 def parse_pe_info(path: Path) -> dict:
     data = path.read_bytes()
-    if data[:2] != b"MZ":
+    if len(data) < 64 or data[:2] != b"MZ":
         return {"valid": False}
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
     if data[pe_off : pe_off + 4] != b"PE\x00\x00":
@@ -308,6 +441,7 @@ def parse_pe_info(path: Path) -> dict:
     opt_off = pe_off + 24
     magic = struct.unpack_from("<H", data, opt_off)[0]
     is64 = magic == 0x20B
+    x64 = is64 and struct.unpack_from("<H", data, pe_off + 4)[0] == 0x8664
     maj_os, min_os, _, _, maj_sub, min_sub = struct.unpack_from("<HHHHHH", data, opt_off + 40)
     dd_off = opt_off + (112 if is64 else 96)
     sec_off = opt_off + opt_size
@@ -382,6 +516,7 @@ def parse_pe_info(path: Path) -> dict:
     # Directory 2: Top-level Resource Types (3=RT_ICON, 14=RT_GROUP_ICON, 16=RT_VERSION, 24=RT_MANIFEST)
     rsrc_rva, rsrc_sz = struct.unpack_from("<II", data, dd_off + 2 * 8)
     rsrc_types: set[int] = set()
+    version = ()
     if rsrc_rva and rsrc_sz:
         roff = rva_to_off(rsrc_rva)
         if roff is not None and roff + 16 <= len(data):
@@ -392,9 +527,37 @@ def parse_pe_info(path: Path) -> dict:
                     rid, _ = struct.unpack_from("<II", data, entry_off)
                     rsrc_types.add(rid)
                 entry_off += 8
+            if 16 in rsrc_types:
+                # VS_VERSION_INFO 的固定头紧跟 UTF-16 键名和对齐填充。
+                marker = "VS_VERSION_INFO\0".encode("utf-16le") + b"\0\0" + struct.pack("<I", 0xFEEF04BD)
+                pos = data.find(marker, roff, roff + rsrc_sz)
+                if pos >= 0:
+                    ms, ls = struct.unpack_from("<II", data, pos + len(marker) + 4)
+                    version = (ms >> 16, ms & 65535, ls >> 16, ls & 65535)
+
+    exports = set()
+    name = path.name.lower()
+    if name in (*GL_DLLS, "tbb_k32.dll"):
+        export_rva = struct.unpack_from("<I", data, dd_off)[0]
+        table = rva_to_off(export_rva)
+        if table is not None:
+            count, _, names_rva = struct.unpack_from("<III", data, table + 24)
+            names = rva_to_off(names_rva)
+            if names is not None and count <= 65536:
+                for i in range(count):
+                    addr = struct.unpack_from("<I", data, names + 4 * i)[0]
+                    exports.add(read_cstr(rva_to_off(addr)))
+    gl_ok = x64 and "wglCreateContext" in exports
+    if name == "opengl32.dll":
+        gl_ok = gl_ok and "wglGetProcAddress" in exports and (
+            b"opengl32sw.dll" in data.lower() or "opengl32sw.dll".encode("utf-16le") in data.lower())
 
     return {
         "valid": True,
+        "x64": x64,
+        "version": version,
+        "exports": exports,
+        "gl_ok": gl_ok,
         "os_ver": (maj_os, min_os),
         "subsys_ver": (maj_sub, min_sub),
         "imports": imports,
@@ -412,15 +575,30 @@ def audit_dist_win7_compat(dist_dir: Path, require_clean_license: bool = False) 
         [p for p in dist_bin.rglob("*") if p.is_file() and p.suffix.lower() in (".exe", ".dll", ".pyd")]
     )
 
+    required = {dist_dir / "MotionLauncher.exe", dist_bin / "MxMotion.exe",
+                dist_bin / "tbb12.dll", dist_bin / "tbb_k32.dll", *(dist_bin / n for n in GL_DLLS)}
+    checked = {}
     for bp in binaries:
         if not bp.exists():
             errors.append(f"缺少必要二进制文件: {bp}")
             continue
         rel = bp.relative_to(dist_dir)
-        info = parse_pe_info(bp)
+        try:
+            info = parse_pe_info(bp)
+        except struct.error:
+            errors.append(f"{rel}: PE 数据截断")
+            continue
         if not info.get("valid"):
             errors.append(f"{rel}: 非法 PE 头")
             continue
+        if bp in required:
+            checked[bp] = info
+            if not info["x64"]:
+                errors.append(f"{rel}: 需要 x64 架构")
+            if bp.name.lower() in GL_DLLS and not info["gl_ok"]:
+                errors.append(f"{rel}: 缺少 OpenGL 路由标记或 WGL 导出")
+        if bp.name.lower() in FORBIDDEN_MSVC_DLLS:
+            errors.append(f"禁止携带 {rel}")
 
         # 1) Windows CreateProcess 仅对 .exe 主程序校验 SubsystemVersion <= 6.1 (Windows 7 SP1 为 6.1；微软官方 10.0.10240 UCRT DLL 头为 10.0 但 LdrLoadDll 不校验 DLL 子系统号)
         sub_maj, sub_min = info["subsys_ver"]
@@ -428,7 +606,7 @@ def audit_dist_win7_compat(dist_dir: Path, require_clean_license: bool = False) 
             errors.append(f"{rel}: EXE PE SubsystemVersion={sub_maj}.{sub_min} 超出 Windows 7 SP1 上限 (6.1)")
 
         # 2) 检查导入 DLL 与函数符号（跳过微软官方签名 10.0.10240 UCRT 内部 api-ms 互指，以及已由 tbb_k32.dll 代理的 TEB 栈界限符号）
-        is_ucrt_file = bp.name.lower().startswith("api-ms-win-") or bp.name.lower() == "ucrtbase.dll"
+        is_ucrt_file = is_ucrt(bp)
         for dll_name, fns in info["imports"].items():
             dl = dll_name.lower()
             if dl.startswith("api-ms-win-core-winrt"):
@@ -441,7 +619,10 @@ def audit_dist_win7_compat(dist_dir: Path, require_clean_license: bool = False) 
                         errors.append(f"{rel}: 存在未代理的 Win8+ 导入符号 {dll_name}!{fn}")
 
     # 3) 专项校验 MotionLauncher.exe 纯静态零 CRT + 内嵌图标
-    launcher_info = parse_pe_info(dist_dir / "MotionLauncher.exe")
+    for missing in required - checked.keys():
+        errors.append(f"必要组件缺失或无效：{missing.relative_to(dist_dir)}")
+    empty = {"imports": {}, "rsrc_types": set(), "exports": set()}
+    launcher_info = checked.get(dist_dir / "MotionLauncher.exe", empty)
     launcher_dlls = {d.lower() for d in launcher_info["imports"].keys()}
     allowed_launcher_dlls = {"kernel32.dll", "user32.dll", "shell32.dll"}
     extra_launcher_dlls = launcher_dlls - allowed_launcher_dlls
@@ -451,40 +632,62 @@ def audit_dist_win7_compat(dist_dir: Path, require_clean_license: bool = False) 
         errors.append("MotionLauncher.exe 未内嵌 RT_GROUP_ICON / RT_ICON 图标资源")
 
     # 4) 专项校验 MxMotion.exe 内嵌图标与版本信息资源
-    main_info = parse_pe_info(dist_bin / "MxMotion.exe")
+    main_info = checked.get(dist_bin / "MxMotion.exe", empty)
     for req_rt, rt_name in ((3, "RT_ICON"), (14, "RT_GROUP_ICON"), (16, "RT_VERSION")):
         if req_rt not in main_info["rsrc_types"]:
             errors.append(f"bin/MxMotion.exe 缺少 {rt_name} 资源")
 
     # 5) 专项校验 tbb12.dll 已重定向至 tbb_k32.dll 且 tbb_k32.dll 零 CRT
-    tbb_info = parse_pe_info(dist_bin / "tbb12.dll")
+    tbb_info = checked.get(dist_bin / "tbb12.dll", empty)
     tbb_dlls = {d.lower() for d in tbb_info["imports"].keys()}
     if "tbb_k32.dll" not in tbb_dlls:
         errors.append(f"bin/tbb12.dll 未重定向至 tbb_k32.dll (当前导入: {sorted(tbb_dlls)})")
-    shim_info = parse_pe_info(dist_bin / "tbb_k32.dll")
+    shim_info = checked.get(dist_bin / "tbb_k32.dll", empty)
+    for dll, calls in tbb_info["imports"].items():
+        if dll.lower() == "tbb_k32.dll" and set(calls) - shim_info["exports"]:
+            errors.append("bin/tbb_k32.dll 缺少 tbb12.dll 所需导出")
     shim_dlls = {d.lower() for d in shim_info["imports"].keys()}
     if shim_dlls != {"kernel32.dll"}:
         errors.append(f"bin/tbb_k32.dll 必须仅依赖 KERNEL32.dll，实际: {sorted(shim_dlls)}")
 
-    # 6) 专项校验 Win7 10.0.10240 App-Local UCRT 数量严格为 41 个且不存在 vccorlib140.dll
-    api_ms_count = len(list(dist_bin.glob("api-ms-win-*.dll")))
-    if api_ms_count != 40 or not (dist_bin / "ucrtbase.dll").exists():
-        errors.append(f"dist/bin Win7 UCRT 集合不完整: api-ms-win-*.dll={api_ms_count} (期望 40) + ucrtbase.dll")
-    if (dist_bin / "vccorlib140.dll").exists():
-        errors.append("dist/bin 严禁包含 vccorlib140.dll")
+    # 6) 独立核对包内运行库，审计机无需安装 SDK。
+    for folder in (dist_bin, dist_bin / "mxlibi"):
+        try:
+            check_ucrt([p for p in folder.glob("*.dll") if is_ucrt(p)], folder)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+    try:
+        check_msvc([p for p in binaries if re.fullmatch(
+            r"(?:vcruntime|msvcp|msvcr|concrt|vcomp)\d+d?(?:_\w+)?\.dll", p.name.lower())], dist_bin)
+    except (RuntimeError, struct.error) as exc:
+        errors.append(str(exc))
     if (dist_bin / "RobustPredicates.dll").exists():
         errors.append("dist/bin 严禁携带 RobustPredicates.dll，几何精确谓词已由自研无传染许可证 MxExactPredicates 接管")
 
-    # 7) 专项校验 dist/docs 发布纯净性及 dist/License 无自动伪造 license.lic（保留开发者已手动激活的 MxLicense.lic，--clean-license 外发模式下严格零 .lic）
-    md_leaks = list((dist_dir / "docs").rglob("*.md"))
-    if md_leaks:
-        errors.append(f"dist/docs 混入 Markdown 源文件: {[str(p.relative_to(dist_dir)) for p in md_leaks]}")
+    if (dist_bin / "MxTireCheck.exe").exists():
+        errors.append("不应将轮胎校核工具随应用发布。")
+    # 7) 保留开发者本机授权文件，外发时对整个目录执行严格检查。
+    docs = dist_dir / "docs"
+    for manual in MANUALS:
+        if not (docs / manual).is_file():
+            errors.append(f"缺少正式手册：docs/{manual}")
+    for p in dist_dir.rglob("*"):
+        rel = p.relative_to(dist_dir)
+        if p.name.lower() == "__pycache__" or p.suffix.lower() in {".pyc", ".pyo"}:
+            errors.append(f"包含 Python 缓存：{rel}")
+        if p.parent == docs and p.name not in MANUALS and not (p.is_dir() and p.name.lower() == "examples"):
+            errors.append(f"手册发布目录多余项目：{rel}")
+        elif rel.parts[0].lower() == "docs" and p.suffix.lower() == ".md":
+            errors.append(f"手册发布目录混入 Markdown：{rel}")
+        if require_clean_license and p.is_file():
+            try:
+                if (p.parent == dist_dir and p.suffix.lower() == ".zip") or not publishable(rel, p):
+                    errors.append(f"外发包包含专用资料、授权文件或运行残留：{rel.parts[0]}")
+            except RuntimeError as exc:
+                errors.append(str(exc))
     forged_lic = dist_dir / "License" / "license.lic"
     if forged_lic.exists():
         errors.append(f"dist/License 严禁存在自动生成的占位许可证文件: {forged_lic}")
-    if require_clean_license:
-        for any_lic in sorted((dist_dir / "License").glob("*.lic")):
-            errors.append(f"外发纯净模式下 dist/License 严禁包含任何许可证文件: {any_lic}")
 
     if errors:
         print("[AUDIT FAILED] Windows 7/10/11 静态兼容性审计发现问题：")
@@ -594,13 +797,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="组装并审计 MxSim.Motion Win7/10/11 单一发布包 dist/")
     ap.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD_DIR)
     ap.add_argument("--dist-dir", type=Path, default=DEFAULT_DIST_DIR)
+    ap.add_argument("--gl-dir", type=Path, default=os.environ.get("MX_WIN7_GL_DIR"),
+                    help="包含 opengl32.dll 路由与 opengl32sw.dll 的目录（可设置 MX_WIN7_GL_DIR）")
     ap.add_argument("--audit-only", action="store_true", help="仅对现有 dist/ 执行全量静态 PE 审计")
-    ap.add_argument("--clean-license", action="store_true", help="外发纯净审计模式：要求 dist/License 下不含任何已激活 .lic")
+    ap.add_argument("--clean-license", action="store_true", help="外发纯净审计模式：禁止专用资料、许可证和运行残留")
     ap.add_argument("--smoke", action="store_true", help="组装并审计后执行硬件 D3D11 + WARP 纯软光栅双模式启动器冒烟")
     args = ap.parse_args()
 
     if not args.audit_only:
-        stage_dist(args.build_dir, args.dist_dir)
+        stage_dist(args.build_dir, args.dist_dir, args.gl_dir)
     audit_dist_win7_compat(args.dist_dir, require_clean_license=args.clean_license)
     if args.smoke:
         run_dual_mode_smoke(args.dist_dir)

@@ -1,4 +1,5 @@
 #include "GeoKernel/MxAssemblyDocument.h"
+#include "MxAssemblyKinematics.h"
 
 #include <BRepAdaptor_CompCurve.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -759,6 +760,28 @@ namespace MxGeo
             if (!invOk)
                 return;
 
+            // A previous preview may have temporarily moved the picked occurrence.
+            // Use the persisted face/edge in its own part frame, including its actual centreline.
+            if(const auto* part=doc.prototype(n->protoId); part && n->protoId==hit.protoId && hit.subShapeIndex) {
+                const auto k=hit.subShapeIndex;
+                if (hit.topoKind==TopoKind::Vertex && k<part->topoVertexPoints.size()) {
+                    outLocalPt=part->topoVertexPoints[k];
+                    return;
+                }
+                const AnalyticFeatureMeta* feature=nullptr;
+                if(hit.topoKind==TopoKind::Face && k<part->faceMeta.size()) feature=&part->faceMeta[k];
+                if(hit.topoKind==TopoKind::Edge && k<part->edgeMeta.size()) feature=&part->edgeMeta[k];
+                if (feature && feature->kind==AnalyticFeatureMeta::FeatureKind::Sphere) {
+                    outLocalPt=feature->origin;
+                    return;
+                }
+                if(feature && feature->kind!=AnalyticFeatureMeta::FeatureKind::Other &&
+                   feature->axis.lengthSquared()>1.e-8f) {
+                    outLocalPt=feature->origin;
+                    outLocalAxis=feature->axis.normalized();
+                    return;
+                }
+            }
             if (hit.hasAnalyticInference)
             {
                 outLocalPt = invW.map(hit.worldFeature.origin);
@@ -862,24 +885,22 @@ namespace MxGeo
 
             switch (mate.kind)
             {
+            case AssemblyMateKind::PointCoincidence:
+            {
+                QMatrix4x4 tr;
+                tr.translate(pRef-pMov);
+                ioMovingWorldTr=tr*ioMovingWorldTr;
+                outResidual=(ioMovingWorldTr.map(mate.movingLocalPoint)-pRef).length();
+                return true;
+            }
             case AssemblyMateKind::Concentric:
             {
                 // 1. 旋转使运动件回转轴与参考回转轴严格共线（默认同向，flipAlignment 时反向）
-                QVector3D targetDir = mate.flipAlignment ? -uRef : uRef;
-                if (!mate.flipAlignment && QVector3D::dotProduct(uMov, uRef) < 0.0f)
-                {
-                    // 默认优先选择最小旋转角同轴对齐，若显式勾选 flipAlignment 则强制取反
-                    targetDir = -uRef;
-                }
-                else if (mate.flipAlignment && QVector3D::dotProduct(uMov, uRef) < 0.0f)
-                {
-                    targetDir = uRef;
-                }
-
+                const QVector3D targetDir = mate.flipAlignment ? -uRef : uRef;
                 const QQuaternion qAlign = QQuaternion::rotationTo(uMov, targetDir);
                 ioMovingWorldTr = buildRotationAroundPoint(pMov, qAlign) * ioMovingWorldTr;
 
-                // 重新评估旋转后的轴点，将 pMov 垂直平移投影到参考轴线 (pRef, uRef) 上（保留轴向位置！）
+                // 重新评估旋转后的轴点，将 pMov 投影到参考轴，可选定位轴向距离。
                 resolveMateWorldGeometry(doc, mate, ioMovingWorldTr, pMov, uMov, pRef, uRef);
                 const QVector3D delta = pMov - pRef;
                 const QVector3D axialProj = QVector3D::dotProduct(delta, uRef) * uRef;
@@ -887,7 +908,9 @@ namespace MxGeo
 
                 QMatrix4x4 trShift;
                 trShift.setToIdentity();
-                trShift.translate(-radialErr);
+                const QVector3D axialShift = mate.axialOffsetEnabled
+                    ? float(mate.offsetOrAngle) * uRef - axialProj : QVector3D();
+                trShift.translate(-radialErr + axialShift);
                 ioMovingWorldTr = trShift * ioMovingWorldTr;
 
                 ioLock.hasAxisLock = true;
@@ -896,7 +919,9 @@ namespace MxGeo
 
                 resolveMateWorldGeometry(doc, mate, ioMovingWorldTr, pMov, uMov, pRef, uRef);
                 const QVector3D rem = (pMov - pRef) - QVector3D::dotProduct(pMov - pRef, uRef) * uRef;
-                outResidual = rem.length() + (1.0 - std::abs(QVector3D::dotProduct(uMov, uRef))) * 50.0;
+                outResidual = rem.length() + (uMov - targetDir).length() * 50.0;
+                if (mate.axialOffsetEnabled)
+                    outResidual += std::abs(QVector3D::dotProduct(pMov - pRef, uRef) - mate.offsetOrAngle);
                 return true;
             }
             case AssemblyMateKind::TouchAlign:
@@ -1027,6 +1052,16 @@ namespace MxGeo
             extractPickLocalAnchorAndAxis(*this, refHit, m.referenceLocalPoint, m.referenceLocalAxis);
         }
 
+        // 第一次拾取以最小转角确定运动件局部轴的正向。多轮求解和编辑一律沿用该约定，
+        // 翻转一次只改变目标方向，不随每次松弛再次反向。偏置始终以参考轴为正。
+        if (kind == AssemblyMateKind::Concentric)
+        {
+            QVector3D p, a, q, b;
+            const auto* moving = node(m.movingNodeId);
+            if (moving && resolveMateWorldGeometry(*this, m, moving->worldTransform, p, a, q, b)
+                && QVector3D::dotProduct(a, b) < 0)
+                m.movingLocalAxis = -m.movingLocalAxis;
+        }
         m.offsetOrAngle = offsetOrAngle;
         m.flipAlignment = flipAlignment;
         return m;
@@ -1036,6 +1071,16 @@ namespace MxGeo
                                                           QMatrix4x4& outNewMovingWorldTr,
                                                           double* outResidualError) const
     {
+        if (draftMate.advanced() || std::any_of(m_assemblyMates.begin(),m_assemblyMates.end(),
+                                               [](const auto& m){return !m.suppressed && m.advanced();})) {
+            auto trial=*this;
+            QString error;
+            const auto id=draftMate.mateId;
+            if (!(id ? trial.updateAssemblyMate(id,draftMate,error) : bool(trial.addAssemblyMate(draftMate,error)))) return false;
+            outNewMovingWorldTr=trial.node(draftMate.movingNodeId)->worldTransform;
+            if(outResidualError)*outResidualError=trial.assemblyMate(id?id:trial.assemblyMates().back().mateId)->maxError;
+            return true;
+        }
         const AssemblyNode* movNode = node(draftMate.movingNodeId);
         if (!movNode)
             return false;
@@ -1059,6 +1104,8 @@ namespace MxGeo
         return ok;
     }
 
+    static bool independentMate(const MxAssemblyDocument& doc,uint32_t id,QString& issue);
+
     uint32_t MxAssemblyDocument::addAssemblyMate(const AssemblyMateConstraint& mate, QString& outError)
     {
         if (mate.movingNodeId == 0 || !node(mate.movingNodeId))
@@ -1080,6 +1127,7 @@ namespace MxGeo
             }
         }
 
+        const auto before = capturePositions();
         AssemblyMateConstraint copy = mate;
         copy.mateId = m_nextMateId++;
         if (copy.name.trimmed().isEmpty())
@@ -1093,12 +1141,20 @@ namespace MxGeo
             case AssemblyMateKind::Parallel:       kindLabel = QStringLiteral("平行配合"); break;
             case AssemblyMateKind::Perpendicular:  kindLabel = QStringLiteral("垂直配合"); break;
             case AssemblyMateKind::Angle:          kindLabel = QStringLiteral("角度配合"); break;
+            case AssemblyMateKind::PointCoincidence: kindLabel = QStringLiteral("点重合"); break;
             case AssemblyMateKind::FixComponent:   kindLabel = QStringLiteral("固定组件"); break;
+            default:kindLabel=advancedMateLabel(copy.kind);break;
             }
-            copy.name = QStringLiteral("%1_%2").arg(kindLabel).arg(copy.mateId);
+            copy.name = kindLabel;
+            if(const auto* first=node(copy.movingNodeId))copy.name+=" · "+first->name;
+            if(const auto* second=node(copy.referenceNodeId))copy.name+=" / "+second->name;
         }
         m_assemblyMates.push_back(copy);
-        solveAssemblyMates(&outError);
+        if (!solveAssemblyMates(&outError) || !independentMate(*this,copy.mateId,outError))
+        {
+            restorePositions(before);
+            return 0;
+        }
         ++m_revision;
         return copy.mateId;
     }
@@ -1111,11 +1167,16 @@ namespace MxGeo
         {
             if (m.mateId == mateId)
             {
+                const auto before = capturePositions();
                 const QString keepName = updated.name.trimmed().isEmpty() ? m.name : updated.name;
                 m = updated;
                 m.mateId = mateId;
                 m.name = keepName;
-                solveAssemblyMates(&outError);
+                if (!solveAssemblyMates(&outError) || !independentMate(*this,mateId,outError))
+                {
+                    restorePositions(before);
+                    return false;
+                }
                 ++m_revision;
                 return true;
             }
@@ -1141,8 +1202,13 @@ namespace MxGeo
         {
             if (m.mateId == mateId)
             {
+                const auto before = capturePositions();
                 m.suppressed = suppressed;
-                solveAssemblyMates(&outError);
+                if (!solveAssemblyMates(&outError))
+                {
+                    restorePositions(before);
+                    return false;
+                }
                 ++m_revision;
                 return true;
             }
@@ -1151,50 +1217,275 @@ namespace MxGeo
         return false;
     }
 
+    AssemblyPositionSnapshot MxAssemblyDocument::capturePositions() const
+    {
+        AssemblyPositionSnapshot result;
+        for (const auto& n : m_nodes)
+            result.localPoses.emplace(n.nodeId, n.localTransform);
+        result.mates = m_assemblyMates;
+        return result;
+    }
+
+    void MxAssemblyDocument::restorePositions(const AssemblyPositionSnapshot& snapshot)
+    {
+        for (auto& n : m_nodes)
+        {
+            const auto p = snapshot.localPoses.find(n.nodeId);
+            if (p != snapshot.localPoses.end())
+                n.localTransform = p->second;
+        }
+        m_assemblyMates = snapshot.mates;
+        for (const auto& m : m_assemblyMates)
+            m_nextMateId = std::max(m_nextMateId, m.mateId + 1);
+        updateWorldTransformsAndExplosion();
+        ++m_revision;
+    }
+
+    // 一轮中后应用的配合可能破坏前一项。必须在同一最终位姿核查所有约束。
+    static double finalMateResidual(const MxAssemblyDocument& doc, const AssemblyMateConstraint& mate)
+    {
+        const auto* node = doc.node(mate.movingNodeId);
+        if (!node) return 1e10;
+        if (mate.kind == AssemblyMateKind::FixComponent) return 0;
+        QVector3D p, a, q, b;
+        if (!resolveMateWorldGeometry(doc, mate, node->worldTransform, p, a, q, b)) return 1e10;
+        const double axial = QVector3D::dotProduct(p - q, b);
+        const double angle = std::atan2(double(QVector3D::crossProduct(a, b).length()),
+                                        double(QVector3D::dotProduct(a, b))) * (180.0 / kPiDetail);
+        const double direction = mate.flipAlignment ? 180.0 - angle : angle;
+        switch (mate.kind)
+        {
+        case AssemblyMateKind::Concentric:
+            return std::max({direction, double(((p - q) - float(axial) * b).length()),
+                             mate.axialOffsetEnabled ? std::abs(axial - mate.offsetOrAngle) : 0.0});
+        case AssemblyMateKind::DistanceOffset:
+        case AssemblyMateKind::TouchAlign:
+        {
+            const double desired = mate.kind == AssemblyMateKind::DistanceOffset
+                ? (mate.flipAlignment ? -mate.offsetOrAngle : mate.offsetOrAngle) : 0;
+            return std::max(180.0 - direction, std::abs(axial - desired));
+        }
+        case AssemblyMateKind::PointCoincidence: return (p-q).length();
+        case AssemblyMateKind::Parallel: return direction;
+        case AssemblyMateKind::Perpendicular: return std::abs(angle - 90.0);
+        case AssemblyMateKind::Angle: return std::abs(direction - mate.offsetOrAngle);
+        default: return 1e10;
+        }
+    }
+
+    // 将持久化的局部点和轴转换为联立约束。保留原工程中面偏置反向的符号约定。
+    static bool collectNetwork(const MxAssemblyDocument& doc, AssemblyKinematics::Network& net, QString& error)
+    {
+        namespace AK=AssemblyKinematics;
+        for (const auto& m:doc.assemblyMates()) {
+            if (m.suppressed) continue;
+            AK::Relation r;
+            r.a=int(m.movingNodeId); r.name=m.name;
+            const auto* a=doc.node(m.movingNodeId);
+            auto fail=[&](){ error=QStringLiteral("配合「%1」的几何引用无效。").arg(m.name); return false; };
+            if (!a) return fail();
+            net.poses[r.a]=a->worldTransform;
+            if (m.kind==AssemblyMateKind::FixComponent) {
+                net.fixed.insert(r.a); continue;
+            }
+            r.p=AK::vec(m.movingLocalPoint);
+            r.u=AK::vec(m.movingLocalAxis);
+            if (m.referenceDatumId) {
+                const auto* d=doc.datum(m.referenceDatumId);
+                if (!d) return fail();
+                r.q=AK::vec(d->originWorld);
+                r.v=AK::vec(d->normalOrAxis);
+            } else {
+                const auto* b=doc.node(m.referenceNodeId);
+                if (!b || a==b) return fail();
+                r.b=int(m.referenceNodeId);
+                net.poses[r.b]=b->worldTransform;
+                r.q=AK::vec(m.referenceLocalPoint);
+                r.v=AK::vec(m.referenceLocalAxis);
+            }
+            r.opposite=m.flipAlignment;
+            if(m.advanced()) {
+                auto row=m.parameters;
+                row["type"]=int(m.kind);
+                if(m.kind==AssemblyMateKind::FrameAlign && m.referenceDatumId) {
+                    const auto& x=doc.datum(m.referenceDatumId)->xAxis;
+                    row["referenceX"]=QJsonArray{x.x(),x.y(),x.z()};
+                }
+                if(m.kind==AssemblyMateKind::Symmetry || m.kind==AssemblyMateKind::EqualSpacing) {
+                    const auto datumId=row["thirdDatum"].toInt();
+                    if(datumId) {
+                        const auto* d=doc.datum(datumId);
+                        if(!d || m.thirdNodeId() || (m.kind==AssemblyMateKind::Symmetry && d->kind!=DatumKind::Plane))return fail();
+                        row["thirdPoint"]=QJsonArray{d->originWorld.x(),d->originWorld.y(),d->originWorld.z()};
+                        row["thirdAxis"]=QJsonArray{d->normalOrAxis.x(),d->normalOrAxis.y(),d->normalOrAxis.z()};
+                    } else {
+                        const auto* third=doc.node(m.thirdNodeId());
+                        if(!third || (m.kind==AssemblyMateKind::EqualSpacing && third==a))return fail();
+                        net.poses[int(third->nodeId)]=third->worldTransform;
+                    }
+                }
+                r.axial=m.axialOffsetEnabled;r.value=m.offsetOrAngle;
+                if(!AK::configureAdvanced(r,row,error))return false;
+            } else switch (m.kind) {
+            case AssemblyMateKind::PointCoincidence: r.kind=AK::Kind::Point; break;
+            case AssemblyMateKind::Concentric:
+                r.kind=AK::Kind::Axis; r.axial=m.axialOffsetEnabled; r.value=m.offsetOrAngle; break;
+            case AssemblyMateKind::TouchAlign:
+            case AssemblyMateKind::DistanceOffset:
+                r.kind=AK::Kind::Face; r.opposite=!m.flipAlignment;
+                if (m.kind==AssemblyMateKind::DistanceOffset)
+                    r.value=m.flipAlignment ? -m.offsetOrAngle : m.offsetOrAngle;
+                break;
+            case AssemblyMateKind::Parallel: r.kind=AK::Kind::Parallel; break;
+            case AssemblyMateKind::Perpendicular: r.kind=AK::Kind::Angle; r.value=90.; break;
+            case AssemblyMateKind::Angle:
+                r.kind=AK::Kind::Angle;
+                r.value=m.flipAlignment ? 180.-m.offsetOrAngle : m.offsetOrAngle;
+                break;
+            default: return fail();
+            }
+            net.relations.push_back(r);
+        }
+        return net.valid(error);
+    }
+
+    // 新关系至少约束一个原本可动的方向。限位在区间内也要探测被限制的方向。
+    static bool independentMate(const MxAssemblyDocument& doc,uint32_t id,QString& issue)
+    {
+        namespace AK=AssemblyKinematics;
+        const auto* match=doc.assemblyMate(id);
+        if(!match || match->suppressed || !match->advanced())return true;
+        AK::Network net;
+        if(!collectNetwork(doc,net,issue))return false;
+        size_t index=0;
+        for(const auto& m:doc.assemblyMates()) {
+            if(m.mateId==id)break;
+            if(!m.suppressed && m.kind!=AssemblyMateKind::FixComponent)++index;
+        }
+        for(auto group:net.partition(net.fixed,{})) {
+            const auto it=std::find(group.edges.begin(),group.edges.end(),&net.relations.at(index));
+            if(it==group.edges.end())continue;
+            auto rank=[&]() -> int {
+                if(!group.columns || group.edges.empty())return 0;
+                AK::Dense j;
+                group.evaluate(group.states,nullptr,&j,nullptr,1.e-7,true);
+                Eigen::FullPivLU<AK::Dense> lu(j);lu.setThreshold(1.e-7);
+                return int(lu.rank());
+            };
+            if(!group.supported()){issue="关联零件过多，请先划分子装配。";return false;}
+            const int full=rank();group.edges.erase(it);
+            if(full>rank())return true;
+            issue=QStringLiteral("配合「%1」与已有定位重复，请检查约束方向。").arg(match->name);
+            return false;
+        }
+        return false;
+    }
+
+    QString MxAssemblyDocument::assemblyFreedom(uint32_t id) const
+    {
+        if (!node(id)) return QStringLiteral("请先选择零件。");
+        AssemblyKinematics::Network net;
+        QString issue;
+        return collectNetwork(*this,net,issue) ? net.freedom(int(id)) : issue;
+    }
+
+    bool MxAssemblyDocument::solveDrivenMates(const std::vector<uint32_t>& drivenIds, bool constrainedDrag,
+                                              QString* outDiagnostic)
+    {
+        if (outDiagnostic) outDiagnostic->clear();
+        if (m_assemblyMates.empty()) return true;
+        AssemblyKinematics::Network net;
+        AssemblyKinematics::Ids driven(drivenIds.begin(),drivenIds.end());
+        QString issue;
+        if (!collectNetwork(*this,net,issue) || !net.solve(driven,constrainedDrag,issue)) {
+            if (outDiagnostic) *outDiagnostic=issue;
+            return false;
+        }
+        // 先父后子写回，随后在实际层级上复核。任何一步失败均保留调用方的初始快照。
+        const auto initial=capturePositions();
+        std::vector<std::pair<int,int>> order;
+        for (const auto& item:net.poses) {
+            const auto* n=node(item.first);
+            int depth=0;
+            for (auto* parent=node(n->parentNodeId); parent && depth<int(m_nodes.size());
+                 parent=parent->parentNodeId ? node(parent->parentNodeId) : nullptr) ++depth;
+            order.emplace_back(depth,item.first);
+        }
+        std::sort(order.begin(),order.end());
+        for (const auto& item:order) {
+            const auto& pose=net.poses.at(item.second);
+            if (node(item.second)->worldTransform!=pose && !setNodeWorldTransform(item.second,pose)) {
+                issue=QStringLiteral("无法更新“%1”的装配位置。").arg(node(item.second)->name);
+                break;
+            }
+        }
+        size_t relationIndex=0;
+        for (auto& m:m_assemblyMates) {
+            if (!issue.isEmpty()) break;
+            m.satisfied=true;
+            if(m.suppressed || m.kind==AssemblyMateKind::FixComponent)m.maxError=0.;
+            else {
+                namespace AK=AssemblyKinematics;
+                const auto& r=net.relations.at(relationIndex++);
+                const auto frame=[&](int id){return id?AK::Frame(node(id)->worldTransform):AK::Frame();};
+                const auto third=frame(r.c);
+                const auto x=frame(r.a),y=frame(r.b);
+                const auto e=AK::residual(r,x,y,1.,r.c?&third:nullptr);
+                m.maxError=e.values.allFinite()?std::max(e.length,e.angle):1.e10;
+                // 联立求解已经验证收敛。按同一单精度回写误差复核层级变换，角度公差不变。
+                double lengthLimit=1.e-4;
+                if(r.advanced) {
+                    const double extent=std::max({r.p.norm(),r.q.norm(),r.third.norm(),x.t.norm(),y.t.norm()});
+                    lengthLimit=std::max(lengthLimit,std::min(9.e-4,extent*std::numeric_limits<float>::epsilon()));
+                }
+                m.satisfied=e.values.allFinite() && e.angle<=1.e-4 && e.length<=lengthLimit;
+            }
+            if (!m.satisfied)
+                issue=QStringLiteral("配合「%1」冲突，已恢复修改前的位置。").arg(m.name);
+        }
+        if (issue.isEmpty()) return true;
+        restorePositions(initial);
+        if (outDiagnostic) *outDiagnostic=issue;
+        return false;
+    }
+
     bool MxAssemblyDocument::solveAssemblyMates(QString* outDiagnostic)
     {
-        if (m_assemblyMates.empty())
-            return true;
-
-        bool allSatisfied = true;
-        // 多遍松弛求解支持链式装配依赖 (Part C -> Part B -> Part A)
-        for (int pass = 0; pass < 3; ++pass)
+        if (outDiagnostic) outDiagnostic->clear();
+        if (m_assemblyMates.empty()) return true;
+        const auto initial = capturePositions();
+        if(std::any_of(m_assemblyMates.begin(),m_assemblyMates.end(),[](const auto& m){
+            return !m.suppressed && m.advanced();
+        }))return solveDrivenMates({},false,outDiagnostic);
+        const int passes = std::clamp(int(m_assemblyMates.size()) + 1, 3, 32);
+        QStringList failures;
+        for (int pass = 0; pass < passes; ++pass)
         {
             std::unordered_map<uint32_t, PartActiveDofLock> locks;
-            allSatisfied = true;
-
-            for (auto& mate : m_assemblyMates)
+            for (const auto& mate : m_assemblyMates)
+                if (!mate.suppressed && mate.kind == AssemblyMateKind::FixComponent)
+                    locks[mate.movingNodeId].fixedPose = true;
+            for (const auto& mate : m_assemblyMates)
             {
-                if (mate.suppressed)
-                {
-                    mate.satisfied = true;
-                    mate.maxError = 0.0;
-                    continue;
-                }
-                const AssemblyNode* movNode = node(mate.movingNodeId);
-                if (!movNode)
-                {
-                    mate.satisfied = false;
-                    allSatisfied = false;
-                    continue;
-                }
-
-                QMatrix4x4 curW = movNode->worldTransform;
-                double err = 0.0;
-                const bool ok = solveSingleMateStep(*this, mate, curW, locks[mate.movingNodeId], err);
-                setNodeWorldTransform(mate.movingNodeId, curW);
-                mate.maxError = err;
-                mate.satisfied = ok && (err < 0.05);
-                if (!mate.satisfied)
-                {
-                    allSatisfied = false;
-                    if (outDiagnostic && pass == 2)
-                        *outDiagnostic = QStringLiteral("配合 %1 存在过约束残差 %2").arg(mate.name).arg(err, 0, 'f', 3);
-                }
+                const auto* mov = node(mate.movingNodeId);
+                if (!mov || mate.suppressed || locks[mate.movingNodeId].fixedPose) continue;
+                auto pose = mov->worldTransform;
+                double err = 0;
+                if (solveSingleMateStep(*this, mate, pose, locks[mate.movingNodeId], err)
+                    && pose != mov->worldTransform)
+                    setNodeWorldTransform(mate.movingNodeId, pose);
             }
-            if (allSatisfied)
-                break;
+            failures.clear();
+            for (auto& m : m_assemblyMates)
+            {
+                m.maxError = m.suppressed ? 0.0 : finalMateResidual(*this, m);
+                m.satisfied = m.maxError < 1.e-4;
+                if (!m.satisfied)
+                    failures << QStringLiteral("%1（偏差 %2）").arg(m.name).arg(m.maxError, 0, 'g', 5);
+            }
+            if (failures.isEmpty()) return true;
         }
-        return allSatisfied;
+        restorePositions(initial);
+        return solveDrivenMates({},false,outDiagnostic);
     }
 } // namespace MxGeo

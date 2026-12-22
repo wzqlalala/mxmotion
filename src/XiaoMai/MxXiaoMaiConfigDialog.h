@@ -34,7 +34,6 @@ namespace MxXiaoMai
         const LlmProfileRegistry& editedRegistry() const noexcept { return m_registry; }
 
     private:
-        void applyPaletteStyle();
         void refreshProfileListWidget(const QString& selectProfileId = QString());
         void commitEditorToSelectedProfile();
         void loadProfileIntoEditor(const QString& profileId);
@@ -68,6 +67,7 @@ namespace MxXiaoMai
         QLineEdit*       m_providerEdit      = nullptr;
         QLineEdit*       m_baseUrlEdit       = nullptr;
         QLineEdit*       m_apiKeyEdit        = nullptr;
+        QCheckBox*       m_showKey           = nullptr;
         QComboBox*       m_modelCombo        = nullptr;
         QPushButton*     m_fetchModelsBtn    = nullptr;
         QComboBox*       m_modeCombo         = nullptr;

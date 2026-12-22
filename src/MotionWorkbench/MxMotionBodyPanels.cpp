@@ -1,15 +1,20 @@
 #include "MotionWorkbench/MxMotionPanelHelpers.h"
+#include "MxMotionCadPicking.h"
 
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QHelpEvent>
+#include <QLocale>
 #include <QListWidget>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QToolTip>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 
 namespace MxMotionUi
@@ -18,6 +23,76 @@ namespace MxMotionUi
 
     namespace
     {
+        std::array<double, 3> bodyComponents(const QJsonValue& source)
+        {
+            if (source.isArray()) {
+                const auto a = source.toArray();
+                if (a.size() >= 3)
+                    return {a.at(0).toDouble(), a.at(1).toDouble(), a.at(2).toDouble()};
+            }
+            const auto o = source.toObject();
+            return {o.value("x").toDouble(), o.value("y").toDouble(), o.value("z").toDouble()};
+        }
+
+        class BodyCalcEdit final : public MxFunctions::mCalcLineEdit
+        {
+        public:
+            BodyCalcEdit(double initial, const QString& unit, bool nonNegative, QWidget* parent)
+                : mCalcLineEdit(parent), m_unitText(unit)
+            {
+                setNonNegative(nonNegative);
+                setUnit(unit);
+                setValue(initial);
+                // 基类先完成单位换算。保留换算后的表达式，避免再次失焦时提交舍入值。
+                connect(this, &QLineEdit::editingFinished, this, [this] {
+                    if (!isValid())
+                        return;
+                    // 基类提交精度为 16 位。仅切换焦点时保留可往返原始 double 的末位。
+                    if (expression() == QString::number(m_previousValue, 'g', 16)) {
+                        setValue(m_previousValue);
+                    } else {
+                        m_previousValue = value();
+                        setText(expression());
+                        setCursorPosition(0);
+                    }
+                });
+            }
+
+            void setValue(double value)
+            {
+                m_previousValue = value;
+                const QString full = QString::number(value, 'g', QLocale::FloatingPointShortest);
+                setExpression(full);
+                setText(full);
+                setCursorPosition(0);
+            }
+
+        protected:
+            void paintEvent(QPaintEvent* event) override
+            {
+                QStyleOptionFrame frame;
+                initStyleOption(&frame);
+                if (!MxUi::paintFittedNumbers(this, frame, {text()}))
+                    mCalcLineEdit::paintEvent(event);
+            }
+
+            bool event(QEvent* event) override
+            {
+                if (event->type() == QEvent::ToolTip && isValid() && !isModified()) {
+                    QString tip = expression() + QStringLiteral(" ") + m_unitText;
+                    if (!toolTip().isEmpty())
+                        tip += QStringLiteral("\n") + toolTip();
+                    QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), tip, this);
+                    return true;
+                }
+                return mCalcLineEdit::event(event);
+            }
+
+        private:
+            QString m_unitText;
+            double m_previousValue = 0;
+        };
+
         QString cleanCadEntityName(const QString& rawName)
         {
             QString s = rawName.trimmed();
@@ -91,20 +166,24 @@ namespace MxMotionUi
             QStringLiteral("质心坐标 · mm"), QStringLiteral("模型拾取"), foldMass);
         cmPicker->setObjectName(QStringLiteral("mxBodyComPicker"));
         cmPicker->setApplyButtonVisible(false);
-        cmPicker->setCoordinate(readVec3Json(row.value(QStringLiteral("centerOfMass"))));
+        const auto initialCom = bodyComponents(row.value(QStringLiteral("centerOfMass")));
+        cmPicker->setPreciseCoordinate(initialCom[0], initialCom[1], initialCom[2]);
         foldMass->addRow(cmPicker);
 
-        auto* leMass = makeCalcEdit(row.value(QStringLiteral("mass")).toDouble(1.0), QStringLiteral("kg"), true, foldMass);
+        auto* leMass = new BodyCalcEdit(row.value(QStringLiteral("mass")).toDouble(1.0), QStringLiteral("kg"), true, foldMass);
+        leMass->setObjectName(QStringLiteral("mxMotionBodyMass"));
+        leMass->setToolTip(QStringLiteral("质量须大于零。可输入 225000 g，按 kg 保存。"));
+        leMass->setMinimum(std::numeric_limits<double>::min());
         const QJsonArray initIner = row.value(QStringLiteral("inertia")).toArray();
         auto inerAt = [&](int idx, double fb) {
             return (idx < initIner.size()) ? initIner[idx].toDouble(fb) : fb;
         };
-        auto* leIxx = makeCalcEdit(inerAt(0, 100.0), QStringLiteral("kg·mm²"), false, foldMass);
-        auto* leIyy = makeCalcEdit(inerAt(1, 100.0), QStringLiteral("kg·mm²"), false, foldMass);
-        auto* leIzz = makeCalcEdit(inerAt(2, 100.0), QStringLiteral("kg·mm²"), false, foldMass);
-        auto* leIxy = makeCalcEdit(inerAt(3, 0.0),   QStringLiteral("kg·mm²"), false, foldMass);
-        auto* leIxz = makeCalcEdit(inerAt(4, 0.0),   QStringLiteral("kg·mm²"), false, foldMass);
-        auto* leIyz = makeCalcEdit(inerAt(5, 0.0),   QStringLiteral("kg·mm²"), false, foldMass);
+        auto* leIxx = new BodyCalcEdit(inerAt(0, 100.0), QStringLiteral("kg·mm²"), false, foldMass);
+        auto* leIyy = new BodyCalcEdit(inerAt(1, 100.0), QStringLiteral("kg·mm²"), false, foldMass);
+        auto* leIzz = new BodyCalcEdit(inerAt(2, 100.0), QStringLiteral("kg·mm²"), false, foldMass);
+        auto* leIxy = new BodyCalcEdit(inerAt(3, 0.0),   QStringLiteral("kg·mm²"), false, foldMass);
+        auto* leIxz = new BodyCalcEdit(inerAt(4, 0.0),   QStringLiteral("kg·mm²"), false, foldMass);
+        auto* leIyz = new BodyCalcEdit(inerAt(5, 0.0),   QStringLiteral("kg·mm²"), false, foldMass);
 
         foldMass->addRow(QStringLiteral("质量:"),       leMass);
         foldMass->addRow(QStringLiteral("惯性矩 Ixx:"), leIxx);
@@ -122,14 +201,14 @@ namespace MxMotionUi
         chkIsFixed->setChecked(row.value(QStringLiteral("isFixed")).toBool(false));
         foldSettings->addRow(chkIsFixed);
 
-        const QVector3D initVel = readVec3Json(row.value(QStringLiteral("initialVelocity")));
-        const QVector3D initOmg = readVec3Json(row.value(QStringLiteral("initialAngularVelocity")));
-        auto* leVx = makeCalcEdit(initVel.x(), QStringLiteral("mm/s"), false, foldSettings);
-        auto* leVy = makeCalcEdit(initVel.y(), QStringLiteral("mm/s"), false, foldSettings);
-        auto* leVz = makeCalcEdit(initVel.z(), QStringLiteral("mm/s"), false, foldSettings);
-        auto* leWx = makeCalcEdit(initOmg.x(), QStringLiteral("°/s"), false, foldSettings);
-        auto* leWy = makeCalcEdit(initOmg.y(), QStringLiteral("°/s"), false, foldSettings);
-        auto* leWz = makeCalcEdit(initOmg.z(), QStringLiteral("°/s"), false, foldSettings);
+        const auto initVel = bodyComponents(row.value(QStringLiteral("initialVelocity")));
+        const auto initOmg = bodyComponents(row.value(QStringLiteral("initialAngularVelocity")));
+        auto* leVx = new BodyCalcEdit(initVel[0], QStringLiteral("mm/s"), false, foldSettings);
+        auto* leVy = new BodyCalcEdit(initVel[1], QStringLiteral("mm/s"), false, foldSettings);
+        auto* leVz = new BodyCalcEdit(initVel[2], QStringLiteral("mm/s"), false, foldSettings);
+        auto* leWx = new BodyCalcEdit(initOmg[0], QStringLiteral("°/s"), false, foldSettings);
+        auto* leWy = new BodyCalcEdit(initOmg[1], QStringLiteral("°/s"), false, foldSettings);
+        auto* leWz = new BodyCalcEdit(initOmg[2], QStringLiteral("°/s"), false, foldSettings);
 
         foldSettings->addRow(QStringLiteral("初速度 X:"),   leVx);
         foldSettings->addRow(QStringLiteral("初速度 Y:"),   leVy);
@@ -199,6 +278,7 @@ namespace MxMotionUi
                         static_cast<float>(cleanNoise(comMm.z(), 1.0)));
                     const double traceScale = std::abs(iner[0]) + std::abs(iner[1]) + std::abs(iner[2]);
 
+                    leMass->setProperty("mxMassFromParts", true);
                     cmPicker->setCoordinate(cleanCom, false);
                     leMass->setValue(massKg);
                     leIxx->setValue(iner[0]);
@@ -286,8 +366,25 @@ namespace MxMotionUi
             btnToggleRigidFlex->setEnabled(!fixedNow || hasActiveFlex);
         };
 
+        // 视图中的坐标和编辑框保留的有效位不同，单独调整质量时只回写修改过的分量。
+        const auto initialComDisplay = makeVec3Json(cmPicker->coordinate());
+        const auto initialVelDisplay = makeVec3Json(leVx->value(), leVy->value(), leVz->value());
+        const auto initialOmgDisplay = makeVec3Json(leWx->value(), leWy->value(), leWz->value());
+        const double initialMassDisplay = leMass->value();
+        const auto inertiaValues = [=] {
+            return QJsonArray{leIxx->value(), leIyy->value(), leIzz->value(),
+                              leIxy->value(), leIxz->value(), leIyz->value()};
+        };
+        const QJsonArray initialInerDisplay = inertiaValues();
         auto applyDraftToDocument = [=](MotionOcc::NativeMotionDocument& nextDoc, QString* outErr) -> bool {
             const bool isCustom = (cmbMassOpt->currentIndex() == 1);
+            for (auto* ed : {leMass, leIxx, leIyy, leIzz, leIxy, leIxz, leIyz,
+                             leVx, leVy, leVz, leWx, leWy, leWz}) {
+                if (ed->isEnabled() && !ed->isValid()) {
+                    if (outErr) *outErr = ed->toolTip().isEmpty() ? QStringLiteral("请检查数值和单位。") : ed->toolTip();
+                    return false;
+                }
+            }
             double massVal = leMass->value();
             if (isCustom && massVal <= 0.0)
             {
@@ -307,19 +404,38 @@ namespace MxMotionUi
             updated[QStringLiteral("isFixed")] = chkIsFixed->isChecked();
             updated[QStringLiteral("useCustomMass")] = isCustom;
             updated[QStringLiteral("isCustomMassProps")] = isCustom;
-            updated[QStringLiteral("mass")] = massVal;
-            updated[QStringLiteral("centerOfMass")] = makeVec3Json(cmPicker->coordinate());
-            updated[QStringLiteral("inertia")] = QJsonArray{
-                leIxx->value(),
-                leIyy->value(),
-                leIzz->value(),
-                leIxy->value(),
-                leIxz->value(),
-                leIyz->value()
+            const bool retainCustom = initCustom && isCustom && !leMass->property("mxMassFromParts").toBool();
+            updated[QStringLiteral("mass")] = retainCustom && massVal == initialMassDisplay
+                ? row.value(QStringLiteral("mass")).toDouble(massVal) : massVal;
+            const auto vectorValue = [&](const QString& key, const QJsonObject& initial, QJsonObject edited) {
+                const auto source = row.value(key);
+                const auto components = source.toObject();
+                const auto array = source.toArray();
+                int idx = 0;
+                for (const auto& axis : {QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("z")}) {
+                    const auto prior = source.isArray() ? array.at(idx) : components.value(axis);
+                    if (edited.value(axis) == initial.value(axis) && prior.isDouble())
+                        edited[axis] = prior;
+                    ++idx;
+                }
+                return edited;
             };
-            updated[QStringLiteral("inertiaConvention")] = QStringLiteral("tensor");
-            updated[QStringLiteral("initialVelocity")] = makeVec3Json(leVx->value(), leVy->value(), leVz->value());
-            updated[QStringLiteral("initialAngularVelocity")] = makeVec3Json(leWx->value(), leWy->value(), leWz->value());
+            const auto com = makeVec3Json(cmPicker->coordinate());
+            updated[QStringLiteral("centerOfMass")] = retainCustom
+                ? vectorValue(QStringLiteral("centerOfMass"), initialComDisplay, com) : com;
+            auto inertia = inertiaValues();
+            if (retainCustom) {
+                for (int i = 0; i < inertia.size(); ++i)
+                    if (inertia.at(i) == initialInerDisplay.at(i) && initIner.at(i).isDouble())
+                        inertia[i] = initIner.at(i);
+            }
+            updated[QStringLiteral("inertia")] = inertia;
+            if (!retainCustom)
+                updated[QStringLiteral("inertiaConvention")] = QStringLiteral("tensor");
+            updated[QStringLiteral("initialVelocity")] = vectorValue(QStringLiteral("initialVelocity"),
+                initialVelDisplay, makeVec3Json(leVx->value(), leVy->value(), leVz->value()));
+            updated[QStringLiteral("initialAngularVelocity")] = vectorValue(QStringLiteral("initialAngularVelocity"),
+                initialOmgDisplay, makeVec3Json(leWx->value(), leWy->value(), leWz->value()));
 
             MxMotionCore::MxNextMotionBridge::upsertEntity(nextDoc, QStringLiteral("bodies"), updated);
 
@@ -533,7 +649,7 @@ namespace MxMotionUi
         auto* partPicker = new MxUi::MxPartAssignmentWidget(m_host.assemblyDoc, m_host.selectionState, foldParts);
         auto* lblPartSummary = new QLabel(QStringLiteral("已选 0 个部件"), foldParts);
         lblPartSummary->setWordWrap(true);
-        lblPartSummary->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblPartSummary->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
         foldParts->addRow(partPicker);
         foldParts->addRow(lblPartSummary);
         panel->addSection(foldParts);
@@ -842,7 +958,7 @@ namespace MxMotionUi
         foldAttach->addRow(QStringLiteral("附着运动体:"), cmbBody);
         panel->addSection(foldAttach);
 
-        auto* foldCoord = new MechMainWindow::FoldSection(QStringLiteral("局部坐标"), panel->bodyWidget());
+        auto* foldCoord = new MechMainWindow::FoldSection(QStringLiteral("初始装配坐标 · 随体运动"), panel->bodyWidget());
         auto* ptPos = new MxUi::MxPointPickerWidget(QStringLiteral("位置"), QStringLiteral("模型拾取"), foldCoord);
         ptPos->setApplyButtonVisible(false);
         ptPos->setCoordinate(readVec3Json(row.value(QStringLiteral("localPosition"))));
@@ -852,7 +968,7 @@ namespace MxMotionUi
         auto refreshMarker3DHighlight = [=] {
             const int bid = comboInt(cmbBody, -1);
             highlightDualBodiesInViewport(bid, -1);
-            const QVector3D worldPt = bodyLocalToWorldPoint(bid, ptPos->coordinate());
+            const QVector3D worldPt = ptPos->coordinate();
             setPanelTransientMarkers({MxRender::TransientPointMarker3D{worldPt, QColor(255, 128, 0), 4.8f}});
         };
 
@@ -863,6 +979,7 @@ namespace MxMotionUi
                 updated[QStringLiteral("name")] = QStringLiteral("标记点_%1").arg(markerId + 1);
             updated[QStringLiteral("bodyId")] = comboInt(cmbBody, -1);
             updated[QStringLiteral("localPosition")] = makeVec3Json(ptPos->coordinate());
+            rememberPickedPoint(updated,"localPosition",m_host.assemblyDoc,m_motionDoc,ptPos);
             upsertMotionEntityLive(QStringLiteral("markers"), updated);
             refreshMarker3DHighlight();
         };

@@ -66,7 +66,8 @@ namespace MxRender
         MxSimStyle         = 0, // 迈曦风格：左键旋转、中键平移、滚轮缩放、Ctrl+左键单选拾取、Shift+左键框选
         MidOrbitCadStyle   = 1, // 三维造型中键旋转风格：左键点选与拖框、中键旋转、Shift+中键平移、滚轮缩放
         RightOrbitCaeStyle = 2, // 仿真前处理右键旋转风格：左键点选与拖框、右键旋转、中键平移、滚轮缩放
-        CtrlModCaeStyle    = 3  // 组合键协同前处理风格：左键点选与拖框、Ctrl+中键旋转、中键或Ctrl+右键平移、滚轮缩放
+        CtrlModCaeStyle    = 3, // 组合键协同前处理风格：左键点选与拖框、Ctrl+中键旋转、中键或Ctrl+右键平移、滚轮缩放
+        MiddleChordStyle   = 4  // 中键平移，加按左键或右键旋转，轻点后拖动缩放
     };
 
     // 三维视口相机旋转中心模式（默认：模型旋转中心，支持自定义三维旋转中心与视图中心）
@@ -199,10 +200,31 @@ namespace MxRender
     };
 
     // 特征实时半透明预览网格与可直接拖拽的三维方向圆锥手柄（0=新建/合并翡翠青，1=减去切除珊瑚红，2=相交琥珀金）
+    struct IndexedPreviewSurface
+    {
+        std::vector<MxGeo::RenderSolidVertex> vertices;
+        std::vector<uint32_t> indices;
+        QVector3D minimum,maximum;
+    };
+
+    struct ModelSymbol
+    {
+        QString owner;
+        int entityId = -1;
+        int bodyId = -1;
+        QMatrix4x4 pose;
+        MxGeo::BBox3D bounds;
+        std::vector<MxGeo::RenderSolidVertex> vertices;
+        std::vector<uint16_t> indices;
+        std::vector<MxGeo::RenderEdgeVertex> grid, outline;
+    };
+
     struct FeaturePreviewGhost
     {
         bool active = false;
         int booleanPreviewStyle = 0;
+        std::shared_ptr<const IndexedPreviewSurface> indexedSurface;
+        bool hasSurface() const {return active && (indexedSurface || !solidTris.empty());}
         std::vector<MxGeo::RenderSolidVertex> solidTris;
         std::vector<MxGeo::RenderEdgeVertex>  edgeLines;
         bool showDirectionArrow = false;
@@ -214,16 +236,21 @@ namespace MxRender
         double arrowBaseValueMm = 0.0;
         QString handleLabel; // 画布手柄旁实时数值胶丸（如 "距离: 25.0 mm"），点击可直接原位输入
         std::function<void(double newSignedValueMm, bool dragFinished)> onArrowDragged;
+        std::function<void()> onArrowClicked; // 装配方向手柄，点击翻向，不改变偏置
+        std::function<void(const QString&)> onDimensionEntered; // 装配双击原位编辑，复用面板单位校验
 
         void clear()
         {
             active = false;
+            indexedSurface.reset();
             solidTris.clear();
             edgeLines.clear();
             showDirectionArrow = false;
             arrowHovered = false;
             handleLabel.clear();
             onArrowDragged = nullptr;
+            onArrowClicked = nullptr;
+            onDimensionEntered = nullptr;
         }
     };
 
@@ -251,6 +278,8 @@ namespace MxRender
 
     struct SceneSelectionState
     {
+        uint32_t activeAssemblyId = 0; // 当前操作层级，0 表示根装配
+        bool pickingAssemblyMate = false;
         MxGeo::SmartPickHit hoveredHit;
         std::vector<MxGeo::SmartPickHit> selectedHits;
         // 当前面板内其余非激活拾取控件已绑定的子拓扑面/边/点临时高亮（切换激活控件时与 selectedHits 实时互换）
@@ -265,6 +294,19 @@ namespace MxRender
         int hoveredFinishedSketchIndex  = -1;
         SketchInteractivePreview sketchPreview;
         FeaturePreviewGhost featurePreview;
+        std::vector<ModelSymbol> modelSymbols;
+        QString selectedSymbolOwner;
+        int selectedSymbolId = -1;
+        bool showSelectedSurfaceGrid = false;
+        bool symbolSelected(const ModelSymbol& s) const
+        {
+            return s.entityId == selectedSymbolId && s.owner == selectedSymbolOwner;
+        }
+        bool symbolPreviewed(const ModelSymbol& s) const
+        {
+            return symbolSelected(s) && !s.indices.empty() && featurePreview.active
+                && featurePreview.booleanPreviewStyle == 4;
+        }
         // 运动体面板专用多部件双色三维表面高亮（nodeId -> 覆盖高亮色：已分配部件暖橙色 + 列表当前选中项亮青蓝）
         std::unordered_map<uint32_t, QColor> partSurfaceHighlights;
         // 原版 HighStyle::PartAABB 三维线框包围盒高亮（动作体红 255,0,0 / 基本体蓝 0,0,255 / 运动体橙 255,140,0）
@@ -459,6 +501,11 @@ namespace MxRender
         QTimer m_frameTimer;
         std::vector<MxBgfxViewport*> m_viewports;
 
+        // 密集包络使用独立顶点和索引缓冲，整块提交，避免受单帧瞬时缓冲容量限制。
+        std::weak_ptr<const IndexedPreviewSurface> m_surfaceSource;
+        bgfx::VertexBufferHandle m_previewVb=BGFX_INVALID_HANDLE;
+        bgfx::IndexBufferHandle m_previewIb=BGFX_INVALID_HANDLE;
+        void clearPreviewSurface();
         bgfx::VertexLayout m_solidLayout;
         bgfx::VertexLayout m_edgeLayout;
         bgfx::VertexLayout m_screenQuadLayout;

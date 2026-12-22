@@ -7,6 +7,9 @@
 #include "MeshWorkbench/MxMeshWorkbench.h"
 #include "MotionCore/MxFlexStressRecovery.h"
 #include "MotionCore/MxNextMotionBridge.h"
+#include "Engine/NativeMotionCables.h"
+#include "Engine/NativeBodyLoads.h"
+#include "MotionWorkbench/MxMotionResultLabels.h"
 #include "MotionWorkbench/MxMotionPlotDockWidget.h"
 #include "MotionWorkbench/MxMotionWorkbench.h"
 #include "RenderBgfx/MxBgfxContext.h"
@@ -22,6 +25,7 @@
 #include <QJsonDocument>
 #include <QMatrix4x4>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTextStream>
 #include <QTimer>
 
@@ -32,6 +36,26 @@ namespace MxXiaoMai
 {
     namespace
     {
+        QJsonObject installedCableHealth(const MotionOcc::CableGeometricHealth& health)
+        {
+            QJsonObject out{{"arcLengthMm",health.arcLengthMm},
+                            {"minimumBendRadius",health.bendLimitMm},
+                            {"limitEnabled",health.bendLimitMm>0.},
+                            {"bendRadiusTooTight",health.bendRadiusTooTight},
+                            {"maxAdjacentGradingRatio",health.maxAdjacentGradingRatio},
+                            {"warning",health.warningMessage}};
+            if (health.minBendRadiusMm>0.) {
+                out["minBendRadiusMm"]=health.minBendRadiusMm;
+                out["bendRatioRtoD"]=health.bendRatioRtoD;
+                out["stationMm"]=health.stationMm;
+                const auto& p=health.bendPointMm;
+                out["bendPointMm"]=QJsonArray{p[0],p[1],p[2]};
+            } else {
+                out["minBendRadiusMm"]=QJsonValue::Null;
+            }
+            return out;
+        }
+
         QJsonObject makeOk(const QJsonValue& data = QJsonObject())
         {
             return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("data"), data}};
@@ -138,45 +162,99 @@ namespace MxXiaoMai
             QString label;
             QString unit;
             std::vector<double> values;
+            int priority = 7;
         };
+
+        int currentScenario(const MxMotionUi::MxMotionWorkbench& wb)
+        {
+            const auto& doc = wb.motionDocument();
+            const int active = wb.activeScenarioId();
+            if (active >= 0 && !doc.entity("scenarios", active).isEmpty())
+                return active;
+            const auto scenarios = doc.collection("scenarios");
+            return scenarios.size() == 1 ? scenarios.first().toObject().value("id").toInt(-1) : -1;
+        }
 
         QJsonObject computeStats(const std::vector<double>& vals)
         {
             if (vals.empty())
                 return QJsonObject();
-            double mn = vals.front(), mx = vals.front(), absPk = 0.0, sum = 0.0, sq = 0.0;
+            double mn = 0, mx = 0, absPk = 0.0, sum = 0.0, sq = 0.0;
+            int count = 0;
             for (double v : vals)
             {
                 if (!std::isfinite(v)) continue;
+                if (++count == 1) mn = mx = v;
                 mn = std::min(mn, v);
                 mx = std::max(mx, v);
                 absPk = std::max(absPk, std::abs(v));
                 sum += v;
                 sq  += v * v;
             }
-            const double n = static_cast<double>(vals.size());
+            if (!count) return {};
+            const double n = count;
             return QJsonObject{
                 {QStringLiteral("min"),     mn},
                 {QStringLiteral("max"),     mx},
                 {QStringLiteral("absPeak"), absPk},
                 {QStringLiteral("mean"),    sum / n},
                 {QStringLiteral("rms"),     std::sqrt(sq / n)},
-                {QStringLiteral("samples"), static_cast<int>(vals.size())}
+                {QStringLiteral("samples"), count}
             };
         }
 
-        std::vector<FlatSolvedChannel> collectSolvedChannels(const MotionOcc::RigidResult& res)
+        std::vector<FlatSolvedChannel> collectSolvedChannels(const MotionOcc::RigidResult& res,
+                                                            const MxMotionUi::MxMotionWorkbench& wb)
         {
             std::vector<FlatSolvedChannel> out;
             const int nF = static_cast<int>(res.frames.size());
             if (nF == 0)
                 return out;
 
+            const auto* input = wb.lastPreparedInput();
+            const auto& doc = input && !input->document.root.isEmpty() ? input->document : wb.motionDocument();
+            const auto loads = MotionOcc::bodyLoadSignals(doc);
             for (const auto& ch : res.channels)
             {
                 const int comps = std::max(1, ch.components);
                 const int rows = static_cast<int>(ch.values.size()) / comps;
                 if (rows < 1) continue;
+                const auto domain = MxMotionUi::resultDomainNames().value(ch.sourceType);
+                const auto entity = doc.entity(ch.sourceType, ch.sourceId);
+                const bool sensor = ch.sourceType == "sensors";
+                QString object = entity.value("name").toString();
+                if (object.isEmpty())
+                    object = (domain.second.isEmpty() ? QStringLiteral("对象") : domain.second)
+                        + QStringLiteral(" #%1").arg(ch.sourceId);
+                const QString variable = sensor && ch.variable == "SensorValue"
+                    ? entity.value("variable").toString(ch.variable) : ch.variable;
+                QString quantity = MxMotionUi::resultVariableLabel(ch.sourceType, variable);
+                static const QMap<QString, QString> extraNames{
+                    {"EffortApplied", "实际载荷"}, {"EffortCommand", "给定载荷"}, {"EffortLimited", "限幅状态"},
+                    {"Magnitude", "载荷幅值"}, {"Distance", "两点距离"}, {"Expression", "自定义测量"},
+                    {"JointCoordinate", "单自由度坐标"}, {"JointRate", "单自由度速度"},
+                    {"DeltaPosition", "位置 B − A"}, {"DeltaVelocity", "速度 B − A"}, {"DeltaAcceleration", "加速度 B − A"}
+                };
+                if (quantity == variable) quantity = extraNames.value(variable, variable);
+                if (quantity == variable)
+                    quantity = sensor ? QStringLiteral("测量值") : QStringLiteral("响应量 %1").arg(qulonglong(out.size() + 1));
+                // 按来源与物理含义分组，不以数值大小跨通道排序。
+                int priority = 7;
+                if (sensor && ch.variable == "SensorValue") priority = 0;
+                else if (ch.variable == "EffortApplied" || ch.variable == "SignedForce") priority = 1;
+                else if (domain.first == "forces" || domain.first == "springs" || domain.first == "contacts")
+                    priority = (ch.unit == "N" || ch.unit == "N·mm") ? 2 : 6;
+                else if (domain.first == "drives") priority = 3;
+                else if (domain.first == "joints") priority = 4;
+                else if (domain.first == "bodies") priority = 5;
+                for (const auto& load : loads) {
+                    if (load.kind == ch.sourceType && load.id == ch.sourceId && load.variable == ch.variable) {
+                        object = load.name;
+                        quantity = load.title;
+                        priority = (ch.unit == "N" || ch.unit == "N·mm") ? 2 : 6;
+                        break;
+                    }
+                }
                 for (int c = 0; c < comps; ++c)
                 {
                     QString suf;
@@ -191,7 +269,8 @@ namespace MxXiaoMai
                     }
                     FlatSolvedChannel fc;
                     fc.key   = QStringLiteral("%1#%2.%3%4").arg(ch.sourceType).arg(ch.sourceId).arg(ch.variable, suf);
-                    fc.label = QStringLiteral("%1 #%2 · %3%4").arg(ch.sourceType).arg(ch.sourceId).arg(ch.variable, suf);
+                    fc.label = object + QStringLiteral(" · ") + quantity + suf;
+                    fc.priority = priority;
                     fc.unit  = ch.unit;
                     fc.values.reserve(static_cast<std::size_t>(rows));
                     for (int r = 0; r < rows; ++r)
@@ -204,13 +283,17 @@ namespace MxXiaoMai
             for (std::size_t j = 0; j < res.frames.front().joints.size(); ++j)
             {
                 const int jid = res.frames.front().joints[j].jointId;
+                const QString type = doc.entity("joints", jid).value("jointType").toString();
+                const bool linear = type == "Translational";
+                const bool angular = type == "Revolute";
                 FlatSolvedChannel posCh, velCh;
                 posCh.key   = QStringLiteral("joints#%1.Position").arg(jid);
                 posCh.label = QStringLiteral("运动副 #%1 · 广义位移/转角").arg(jid);
-                posCh.unit  = QStringLiteral("°/mm");
+                posCh.unit  = linear ? "mm" : angular ? "°" : "—";
                 velCh.key   = QStringLiteral("joints#%1.Velocity").arg(jid);
                 velCh.label = QStringLiteral("运动副 #%1 · 广义速度").arg(jid);
-                velCh.unit  = QStringLiteral("°/s 或 mm/s");
+                velCh.unit  = linear ? "mm/s" : angular ? "°/s" : "—";
+                if (linear || angular) posCh.priority = velCh.priority = 4;
                 for (const auto& fr : res.frames)
                 {
                     if (j < fr.joints.size())
@@ -475,7 +558,7 @@ namespace MxXiaoMai
             });
 
         reg(dMot, QStringLiteral("motion_list_entities"),
-            QStringLiteral("列出指定多体或机电液集合的全部实体：bodies, markers, joints, couplings, drives, bodyDrives, springs, softStops, tensionCables, vectorForces, contacts, autoFlexBodies, importedMnfBodies, sensors, controllers, controlInputs, hydraulicCylinders, hydraulicMotors, hydraulicNodes, hydraulicComponents, electricMotors, powerSupplies, inverters, ehaActuators, emaActuators, scenarios"),
+            QStringLiteral("列出指定多体或机电液集合的全部实体：bodies, markers, joints, couplings, drives, bodyDrives, springs, softStops, tensionCables, flexibleCables, pulleyCables, vectorForces, contacts, autoFlexBodies, importedMnfBodies, sensors, controllers, controlInputs, hydraulicCylinders, hydraulicMotors, hydraulicNodes, hydraulicComponents, electricMotors, powerSupplies, inverters, ehaActuators, emaActuators, scenarios"),
             QJsonObject{{QStringLiteral("collection"), propStr(QStringLiteral("集合英文键名"))}},
             {QStringLiteral("collection")});
 
@@ -499,7 +582,7 @@ namespace MxXiaoMai
             {QStringLiteral("collection"), QStringLiteral("id"), QStringLiteral("field"), QStringLiteral("value")});
 
         reg(dMot, QStringLiteral("motion_add_entity"),
-            QStringLiteral("向多体或机电液模型新增实体，自动补齐完整物理默认字段，支持运动体、17 类运动副、耦合副、驱动、体驱动、弹簧、止挡 softStops、只拉绳索 tensionCables、力元与衬套、接触、传感器、PID、控制输入 controlInputs、9 类机电液元件及求解方案"),
+            QStringLiteral("向多体或机电液模型新增实体，自动补齐完整物理默认字段，支持运动体、17 类运动副、耦合副、驱动、体驱动、弹簧、止挡 softStops、只拉绳索 tensionCables、物理柔性线缆 flexibleCables、多滑轮拉索 pulleyCables、力元与衬套、接触、传感器、PID、控制输入 controlInputs、9 类机电液元件及求解方案"),
             QJsonObject{
                 {QStringLiteral("collection"), propStr(QStringLiteral("目标集合名称"))},
                 {QStringLiteral("subType"),    propStr(QStringLiteral("可选子类型，如 Revolute/Translational/Velocity/ServoValve/PressureSource"))},
@@ -539,7 +622,7 @@ namespace MxXiaoMai
         reg(dMot, QStringLiteral("motion_solve"),
             QStringLiteral("执行真实多体、刚柔耦合与机电液仿真求解，支持瞬态动力学 Dynamic、纯运动学 Kinematic、准静态 QuasiStatic 与静平衡 Static"),
             QJsonObject{
-                {QStringLiteral("scenarioId"), propInt(QStringLiteral("求解方案 ID，默认 0"))},
+                {QStringLiteral("scenarioId"), propInt(QStringLiteral("求解方案 ID，省略时使用当前方案或唯一方案"))},
                 {QStringLiteral("endTime"),    propNum(QStringLiteral("可选覆盖仿真总时长 / s"))},
                 {QStringLiteral("stepSize"),   propNum(QStringLiteral("可选覆盖输出步长 / s"))}
             });
@@ -757,6 +840,20 @@ namespace MxXiaoMai
             wb->openSpringEditorPanel(id);
             if (auto* mb = m_mainWin->modelBrowser()) mb->selectMotionEntity(QStringLiteral("springs"), id);
             if (outToast) *outToast = QStringLiteral("已定位到 弹簧 #%1").arg(id);
+            return true;
+        }
+        if (s == QLatin1String("flexiblecable"))
+        {
+            wb->openFlexibleCableEditorPanel(id);
+            if (auto* mb = m_mainWin->modelBrowser()) mb->selectMotionEntity(QStringLiteral("flexibleCables"), id);
+            if (outToast) *outToast = QStringLiteral("已定位到 柔性线缆 #%1").arg(id);
+            return true;
+        }
+        if (s == QLatin1String("pulleycable"))
+        {
+            wb->openPulleyCableEditorPanel(id);
+            if (auto* mb = m_mainWin->modelBrowser()) mb->selectMotionEntity(QStringLiteral("pulleyCables"), id);
+            if (outToast) *outToast = QStringLiteral("已定位到 滑轮拉索 #%1").arg(id);
             return true;
         }
         return false;
@@ -1844,6 +1941,42 @@ namespace MxXiaoMai
                 if (!ovr.contains(QStringLiteral("targetJointId")) && ovr.contains(QStringLiteral("jointId")))
                     row[QStringLiteral("targetJointId")] = ovr.value(QStringLiteral("jointId")).toInt(-1);
             }
+            else if (col == QLatin1String("flexibleCables") && row.value(QStringLiteral("waypoints")).isArray())
+            {
+                QJsonArray normWps;
+                for (const auto& wv : row.value(QStringLiteral("waypoints")).toArray())
+                {
+                    QJsonObject wo = wv.toObject();
+                    if (wo.value(QStringLiteral("point")).isArray())
+                    {
+                        const QJsonArray a = wo.value(QStringLiteral("point")).toArray();
+                        if (a.size() >= 3)
+                            wo[QStringLiteral("point")] = QJsonObject{{QStringLiteral("x"), a[0].toDouble()}, {QStringLiteral("y"), a[1].toDouble()}, {QStringLiteral("z"), a[2].toDouble()}};
+                    }
+                    normWps.append(wo);
+                }
+                row[QStringLiteral("waypoints")] = normWps;
+            }
+            else if (col == QLatin1String("pulleyCables") && row.value(QStringLiteral("pulleys")).isArray())
+            {
+                QJsonArray normPulleys;
+                for (const auto& pv : row.value(QStringLiteral("pulleys")).toArray())
+                {
+                    QJsonObject po = pv.toObject();
+                    for (const char* vk : {"center", "axis"})
+                    {
+                        const QString kStr = QLatin1String(vk);
+                        if (po.value(kStr).isArray())
+                        {
+                            const QJsonArray a = po.value(kStr).toArray();
+                            if (a.size() >= 3)
+                                po[kStr] = QJsonObject{{QStringLiteral("x"), a[0].toDouble()}, {QStringLiteral("y"), a[1].toDouble()}, {QStringLiteral("z"), a[2].toDouble()}};
+                        }
+                    }
+                    normPulleys.append(po);
+                }
+                row[QStringLiteral("pulleys")] = normPulleys;
+            }
 
             if (col == QLatin1String("bodies"))
             {
@@ -1952,7 +2085,13 @@ namespace MxXiaoMai
 
             wb->upsertMotionEntityLive(col, row, QStringLiteral("小迈新建 %1 #%2").arg(col).arg(newId));
 
-            return makeOk(QJsonObject{{QStringLiteral("id"), newId}, {QStringLiteral("entity"), row}});
+            QJsonObject outObj{{QStringLiteral("id"), newId}, {QStringLiteral("entity"), row}};
+            if (col == QLatin1String("flexibleCables"))
+            {
+                const auto health = MotionOcc::computeCableGeometricHealth(row);
+                outObj[QStringLiteral("cableHealth")]=installedCableHealth(health);
+            }
+            return makeOk(outObj);
         }
 
         if (toolName == QLatin1String("motion_delete_entity"))
@@ -2102,6 +2241,21 @@ namespace MxXiaoMai
                     {QStringLiteral("detail"),   it.message}
                 });
             }
+            QJsonArray cableWarns;
+            for (const auto& cv : wb->motionDocument().collection(QStringLiteral("flexibleCables")))
+            {
+                const QJsonObject co = cv.toObject();
+                if (!co.value(QStringLiteral("enabled")).toBool(true))
+                    continue;
+                const auto h = MotionOcc::computeCableGeometricHealth(co);
+                if (!h.warningMessage.isEmpty())
+                {
+                    auto warning=installedCableHealth(h);
+                    warning["id"]=co.value("id").toInt(-1);
+                    warning["name"]=co.value("name").toString();
+                    cableWarns.push_back(warning);
+                }
+            }
             return makeOk(QJsonObject{
                 {QStringLiteral("totalBodies"),         d.totalBodies},
                 {QStringLiteral("movingBodies"),        d.movingBodies},
@@ -2114,17 +2268,21 @@ namespace MxXiaoMai
                 {QStringLiteral("maxInitialViolation"), d.maxInitialViolation},
                 {QStringLiteral("errorCount"),          d.errorCount},
                 {QStringLiteral("warningCount"),        d.warningCount},
-                {QStringLiteral("items"),               itemArr}
+                {QStringLiteral("items"),               itemArr},
+                {QStringLiteral("cableWarnings"),       cableWarns}
             });
         }
 
         if (toolName == QLatin1String("motion_solve"))
         {
-            int sid = args.value(QStringLiteral("scenarioId")).toInt(0);
+            int sid = args.value(QStringLiteral("scenarioId")).toInt(-1);
+            if (sid < 0) sid = currentScenario(*wb);
             if (wb->motionDocument().collection(QStringLiteral("scenarios")).isEmpty())
                 sid = wb->createDefaultEntity(QStringLiteral("scenarios"), QStringLiteral("Dynamic"), false);
+            else if (sid < 0)
+                return makeErr(QStringLiteral("存在多个方案，请先激活要计算的方案或指定方案编号。"));
             else if (wb->motionDocument().entity(QStringLiteral("scenarios"), sid).isEmpty())
-                sid = wb->motionDocument().collection(QStringLiteral("scenarios")).first().toObject().value(QStringLiteral("id")).toInt(0);
+                return makeErr(QStringLiteral("未找到方案 #%1，请核对方案编号。").arg(sid));
 
             QJsonObject sc = wb->motionDocument().entity(QStringLiteral("scenarios"), sid);
             if (!sc.isEmpty())
@@ -2224,7 +2382,11 @@ namespace MxXiaoMai
                 if (origRow.isEmpty())
                     return makeErr(QStringLiteral("未找到扫参目标实体 %1[%2]").arg(col).arg(id));
 
-                const QString metricQuery = args.value(QStringLiteral("query")).toString();
+                const int scenario = currentScenario(*wb);
+                if (scenario < 0)
+                    return makeErr(QStringLiteral("请先创建或激活要扫描的方案。"));
+                const QString metricQuery = args.value(QStringLiteral("query")).toString().trimmed();
+                QString metricKey, metricUnit;
                 QJsonArray runs;
                 for (const auto& sv : valArr)
                 {
@@ -2235,36 +2397,41 @@ namespace MxXiaoMai
                     wb->upsertMotionEntityLive(col, modRow);
 
                     QString err;
-                    if (!wb->runSolveScenario(0, &err) || !wb->lastSolvedResult())
+                    if (!wb->runSolveScenario(scenario, &err) || !wb->lastSolvedResult())
                     {
                         runs.push_back(QJsonObject{{QStringLiteral("paramValue"), sv}, {QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
                         continue;
                     }
-                    const auto chs = collectSolvedChannels(*wb->lastSolvedResult());
+                    const auto chs = collectSolvedChannels(*wb->lastSolvedResult(), *wb);
                     const FlatSolvedChannel* picked = nullptr;
                     for (const auto& c : chs)
                     {
-                        if (!metricQuery.isEmpty() && (c.key.contains(metricQuery, Qt::CaseInsensitive) || c.label.contains(metricQuery, Qt::CaseInsensitive)))
-                        {
+                        // 首次选定后锁定通道与单位，后续工况缺项时不能换成别的量。
+                        if (!metricKey.isEmpty()) {
+                            if (c.key == metricKey && c.unit == metricUnit) { picked = &c; break; }
+                        } else if (metricQuery.isEmpty()) {
+                            if (!picked || c.priority < picked->priority) picked = &c;
+                        } else if (c.key.compare(metricQuery, Qt::CaseInsensitive) == 0 ||
+                                   c.label.compare(metricQuery, Qt::CaseInsensitive) == 0) {
+                            picked = &c; break;
+                        } else if (!picked && (c.key.contains(metricQuery, Qt::CaseInsensitive) ||
+                                               c.label.contains(metricQuery, Qt::CaseInsensitive))) {
                             picked = &c;
-                            break;
                         }
                     }
-                    if (!picked)
-                    {
-                        double bestPk = -1.0;
-                        for (const auto& c : chs)
-                        {
-                            const double pk = computeStats(c.values).value(QStringLiteral("absPeak")).toDouble(0.0);
-                            if (pk > bestPk) { bestPk = pk; picked = &c; }
-                        }
+                    const auto stats = picked ? computeStats(picked->values) : QJsonObject();
+                    if (!picked || stats.isEmpty()) {
+                        runs.push_back(QJsonObject{{"paramValue", sv}, {"ok", false}, {"error", "无有效监控通道"}});
+                        continue;
                     }
+                    metricKey = picked->key;
+                    metricUnit = picked->unit;
                     runs.push_back(QJsonObject{
                         {QStringLiteral("paramValue"), sv},
                         {QStringLiteral("ok"),         true},
-                        {QStringLiteral("metricName"), picked ? picked->label : QStringLiteral("-")},
-                        {QStringLiteral("unit"),       picked ? picked->unit : QStringLiteral("-")},
-                        {QStringLiteral("stats"),      picked ? computeStats(picked->values) : QJsonObject()}
+                        {QStringLiteral("metricName"), picked->label},
+                        {QStringLiteral("unit"),       picked->unit},
+                        {QStringLiteral("stats"),      stats}
                     });
                 }
                 // 扫参完成后恢复原参数值，保持用户基线模型不被意外篡改
@@ -2281,7 +2448,7 @@ namespace MxXiaoMai
             if (!res || res->frames.empty())
                 return makeErr(QStringLiteral("当前尚无已求解结果，请先调用 motion_solve 执行求解"));
 
-            const auto chs = collectSolvedChannels(*res);
+            auto chs = collectSolvedChannels(*res, *wb);
             if (act.compare(QLatin1String("GetChannel"), Qt::CaseInsensitive) == 0)
             {
                 const QString q = args.value(QStringLiteral("query")).toString().trimmed();
@@ -2324,6 +2491,9 @@ namespace MxXiaoMai
             }
 
             if (outStepTrace) *outStepTrace = QStringLiteral("统计全部已求解响应通道峰值与均方根");
+            std::stable_sort(chs.begin(), chs.end(), [](const auto& a, const auto& b) {
+                return a.priority < b.priority;
+            });
             QJsonArray arr;
             for (const auto& c : chs)
             {
@@ -2905,7 +3075,7 @@ namespace MxXiaoMai
         // 9. 立即求解
         if (p == QLatin1String("solve"))
         {
-            const auto rS = runStep(QStringLiteral("motion_solve"), QJsonObject{{QStringLiteral("scenarioId"), 0}});
+            const auto rS = runStep(QStringLiteral("motion_solve"), QJsonObject{});
             if (!rS.value(QStringLiteral("ok")).toBool())
                 return QStringLiteral("**求解未通过**：%1").arg(rS.value(QStringLiteral("error")).toString());
             const QJsonObject d = rS.value(QStringLiteral("data")).toObject();
@@ -2929,34 +3099,44 @@ namespace MxXiaoMai
                 return QStringLiteral("当前尚无已求解结果，请先点击 **立即求解**。");
 
             const QJsonArray chs = rC.value(QStringLiteral("data")).toArray();
-            QVector<QJsonObject> ranked;
+            const bool extrema = p == QLatin1String("focus-peak");
+            QVector<QJsonObject> summary;
+            QSet<QString> objects;
+            QVector<QJsonObject> extras;
             for (const auto& v : chs)
             {
                 const QJsonObject o = v.toObject();
-                const double pk = o.value(QStringLiteral("stats")).toObject().value(QStringLiteral("absPeak")).toDouble();
-                if (std::isfinite(pk) && pk > 1.0e-9)
-                    ranked.push_back(o);
+                if (o.value("stats").toObject().value("samples").toInt() <= 0) continue;
+                const QString object = o.value("key").toString().section('.', 0, 0);
+                if (objects.contains(object)) {
+                    if (extras.size() < 6) extras.push_back(o);
+                    continue;
+                }
+                objects.insert(object);
+                summary.push_back(o);
+                if (summary.size() == 6) break;
             }
-            std::sort(ranked.begin(), ranked.end(), [](const QJsonObject& a, const QJsonObject& b) {
-                return a.value(QStringLiteral("stats")).toObject().value(QStringLiteral("absPeak")).toDouble() >
-                       b.value(QStringLiteral("stats")).toObject().value(QStringLiteral("absPeak")).toDouble();
-            });
-
-            if (auto* wb = m_mainWin->motionWorkbench())
-                wb->showCurvePlotDock(p == QLatin1String("focus-peak"));
-
-            QString md = QStringLiteral("### 关键响应通道极值统计 · 共 %1 条通道，前 %2 项\n\n")
-                             .arg(chs.size()).arg(std::min(6, ranked.size()));
-            md += QStringLiteral("| 响应通道 | 单位 | 绝对峰值 | 均方根 |\n| --- | :---: | :---: | :---: |\n");
-            for (int i = 0; i < std::min(6, ranked.size()); ++i)
+            for (const auto& o : extras) {
+                if (summary.size() == 6) break;
+                summary.push_back(o);
+            }
+            if (summary.isEmpty()) return QStringLiteral("当前方案没有有效的响应样本。");
+            auto* wb = m_mainWin->motionWorkbench();
+            const int sid = wb->lastSolvedResult()->scenarioId;
+            wb->showCurvePlotDock(false);
+            QString md = QStringLiteral("### 关键响应通道极值统计 · 方案 #%1\n\n共 %2 条通道，按类型列出 %3 条。\n\n")
+                             .arg(sid).arg(chs.size()).arg(summary.size());
+            md += extrema ? QStringLiteral("| 响应通道 | 单位 | 最小值 | 最大值 |\n")
+                          : QStringLiteral("| 响应通道 | 单位 | 绝对峰值 | 均方根 |\n");
+            md += QStringLiteral("| --- | :---: | :---: | :---: |\n");
+            for (const auto& o : summary)
             {
-                const QJsonObject& o = ranked[i];
                 const QJsonObject st = o.value(QStringLiteral("stats")).toObject();
                 md += QStringLiteral("| %1 | %2 | **%3** | %4 |\n")
-                          .arg(o.value(QStringLiteral("name")).toString())
+                          .arg(o.value("name").toString().simplified().replace('|', QStringLiteral("\\|")))
                           .arg(o.value(QStringLiteral("unit")).toString(QStringLiteral("-")))
-                          .arg(st.value(QStringLiteral("absPeak")).toDouble(), 0, 'g', 4)
-                          .arg(st.value(QStringLiteral("rms")).toDouble(), 0, 'g', 4);
+                          .arg(st.value(extrema ? "min" : "absPeak").toDouble(), 0, 'g', 6)
+                          .arg(st.value(extrema ? "max" : "rms").toDouble(), 0, 'g', 6);
             }
             return md;
         }
@@ -2986,23 +3166,23 @@ namespace MxXiaoMai
             const QJsonObject d = rSw.value(QStringLiteral("data")).toObject();
             const QJsonArray runs = d.value(QStringLiteral("runs")).toArray();
 
-            QString md = QStringLiteral("### 多组自动参数扫描批算完成 · %1.%2.%3\n\n")
-                             .arg(d.value(QStringLiteral("collection")).toString())
-                             .arg(d.value(QStringLiteral("id")).toInt())
-                             .arg(d.value(QStringLiteral("field")).toString());
-            md += QStringLiteral("| 参数水平 | 监控通道 | 峰值 | RMS |\n| :---: | --- | :---: | :---: |\n");
+            const bool mass = d.value("field") == "mass";
+            QString md = QStringLiteral("### 参数扫描 · %1 #%2\n\n")
+                             .arg(mass ? "运动体质量" : "弹簧刚度").arg(d.value("id").toInt());
+            md += QStringLiteral("| 参数水平 | 监控通道 | 绝对峰值 | 均方根 |\n| :---: | --- | :---: | :---: |\n");
             for (const auto& rv : runs)
             {
                 const QJsonObject ro = rv.toObject();
                 if (!ro.value(QStringLiteral("ok")).toBool())
                 {
-                    md += QStringLiteral("| %1 | 求解失败 | - | - |\n").arg(ro.value(QStringLiteral("paramValue")).toDouble());
+                    md += QStringLiteral("| %1 | %2 | - | - |\n").arg(ro.value("paramValue").toDouble())
+                              .arg(ro.value("error") == "无有效监控通道" ? "无有效监控通道" : "求解失败");
                     continue;
                 }
                 const QJsonObject st = ro.value(QStringLiteral("stats")).toObject();
                 md += QStringLiteral("| **%1** | %2 | **%3** | %4 |\n")
                           .arg(ro.value(QStringLiteral("paramValue")).toDouble(), 0, 'g', 4)
-                          .arg(ro.value(QStringLiteral("metricName")).toString())
+                          .arg(ro.value("metricName").toString() + QStringLiteral(" / ") + ro.value("unit").toString())
                           .arg(st.value(QStringLiteral("absPeak")).toDouble(), 0, 'g', 4)
                           .arg(st.value(QStringLiteral("rms")).toDouble(), 0, 'g', 4);
             }
@@ -3115,9 +3295,8 @@ namespace MxXiaoMai
                 }}
             });
 
-            const auto rAudit = runStep(QStringLiteral("motion_run_audit_gates"), QJsonObject{{QStringLiteral("scenarioId"), 0}});
+            const auto rAudit = runStep(QStringLiteral("motion_run_audit_gates"), QJsonObject{});
             const auto rSolve = runStep(QStringLiteral("motion_solve"), QJsonObject{
-                {QStringLiteral("scenarioId"), 0},
                 {QStringLiteral("endTime"), 1.0},
                 {QStringLiteral("stepSize"), 0.005}
             });
@@ -3236,7 +3415,9 @@ namespace MxXiaoMai
             return tryRunLocalPlaybookOrIntent(QStringLiteral("diagnose"), true, true, outMutated, outStepTraces);
         if (p.contains(QStringLiteral("求解")) || p.contains(QStringLiteral("计算")) || p.contains(QStringLiteral("运行仿真")))
             return tryRunLocalPlaybookOrIntent(QStringLiteral("solve"), true, true, outMutated, outStepTraces);
-        if (p.contains(QStringLiteral("峰值")) || p.contains(QStringLiteral("解读")) || p.contains(QStringLiteral("极值")))
+        if (p.contains(QStringLiteral("极值")))
+            return tryRunLocalPlaybookOrIntent(QStringLiteral("focus-peak"), true, true, outMutated, outStepTraces);
+        if (p.contains(QStringLiteral("峰值")) || p.contains(QStringLiteral("解读")))
             return tryRunLocalPlaybookOrIntent(QStringLiteral("interpret"), true, true, outMutated, outStepTraces);
         if (p.contains(QStringLiteral("云图")) || p.contains(QStringLiteral("应力")) || p.contains(QStringLiteral("动画")))
             return tryRunLocalPlaybookOrIntent(QStringLiteral("contour"), true, true, outMutated, outStepTraces);

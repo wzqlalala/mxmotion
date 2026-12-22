@@ -17,7 +17,8 @@ namespace MxRender
         Top,
         Bottom,
         Left,
-        Right
+        Right,
+        IsometricZUp
     };
 
     class MxCamera

@@ -137,6 +137,56 @@ namespace MxGeo
         return nullptr;
     }
 
+    bool MxAssemblyDocument::renameObject(NameTarget owner, uint32_t id, const QString& name,
+                                           QString& error, bool validateOnly, bool restore)
+    {
+        error.clear();
+        const QString value = restore ? name : name.trimmed();
+        if (value.isEmpty() && !restore) {
+            error = QStringLiteral("名称不能为空。");
+            return false;
+        }
+        QString* destination = nullptr;
+        bool conflict = false;
+        auto check = [&](uint32_t key, QString& label) {
+            if (key == id) destination = &label;
+            else if (label.compare(value, Qt::CaseInsensitive) == 0) conflict = true;
+        };
+        switch (owner) {
+        case NameTarget::Node:
+            if (const auto* current = node(id))
+                for (auto& row : m_nodes)
+                    if (row.parentNodeId == current->parentNodeId) check(row.nodeId, row.name);
+            break;
+        case NameTarget::Datum:
+            for (auto& row : m_datums) check(row.datumId, row.name);
+            break;
+        case NameTarget::Mate:
+            for (auto& row : m_assemblyMates) check(row.mateId, row.name);
+            break;
+        case NameTarget::Feature: {
+            uint32_t nodeId = 0;
+            if (findFeatureRecord(id, &nodeId))
+                for (auto& row : m_featureTimelines.at(nodeId).features) check(row.featureId, row.name);
+            break;
+        }
+        }
+        if (!destination) {
+            error = QStringLiteral("该对象已不存在。");
+            return false;
+        }
+        if (*destination == value) return true;
+        if (!restore && conflict) {
+            error = QStringLiteral("已有同名对象，请更换名称。");
+            return false;
+        }
+        if (!validateOnly) {
+            *destination = value;
+            bumpRevision();
+        }
+        return true;
+    }
+
     uint32_t MxAssemblyDocument::addDatumObject(const DatumObject& spec)
     {
         DatumObject copy = spec;
@@ -186,6 +236,9 @@ namespace MxGeo
 
     bool MxAssemblyDocument::removeDatumObject(uint32_t datumId)
     {
+        for(const auto& mate:m_assemblyMates)
+            if(mate.referenceDatumId==datumId || mate.parameters.value("thirdDatum").toInt()==int(datumId))
+                return false;
         const auto it = std::remove_if(m_datums.begin(), m_datums.end(),
             [datumId](const DatumObject& d) { return d.datumId == datumId; });
         if (it == m_datums.end())

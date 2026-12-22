@@ -1,0 +1,35 @@
+汽车发动机舱线束振动试验
+
+同一目录保留 car-vibration.motion.json、car-vibration.step 与本说明。采用公开车型外形搭建地面激振工装。横置四缸机、三处同步竖向激振座、开盖车身、左右配电盒、四个导向位置及两主两支线束构成教学装配。
+
+车头 +X，车辆左侧 +Y，上方 +Z，原点在前轴中心向名义地面投影处。外观车身采用轻量化分面壳，简化车轮下缘高于名义地面约 8.4 mm。本工况固定车身，未计算轮地接触、整车行驶或悬架。发动机和上托臂简化为一体，按竖向规定运动输入，导筒和托架用于说明位置，不另施加导杆力。发动机等效质量 145 kg，惯量按 560 × 600 × 650 mm 均匀长方体估算。固定总成的质量属性仅供装配使用。未按各几何体积推算实车质量。
+
+两侧主线与传感器支线分别在固定车身和发动机之间连接。外径依次为 12、10、6、6 mm，等效弹性模量 380、480、480、480 MPa，密度 1650 kg/m³。作为安装无应力的共旋梁，含自重，数值为演练假设。线夹对指定材料点沿直线导向，允许轴向滑移，未求解孔口摩擦和线缆与其他零件的接触。检查几何净距时须另选对应的零件。
+
+竖向激振从 0.1 s 至 0.3 s 渐入，20 Hz、幅值 1 mm。求解至 1 s，取 0.5 至 1 s 恒幅输入段，沿 Z 方向选择左主线节点 13，分别以世界坐标和末端 J 为参考查看同一测点。修改驱动函数中的幅值再求解。输出来自示例激励和假设物性，不能代替路试、耐久试验或车型认证。
+
+"Flagship Luxury Saloon" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+Source page  https://vinish.dev/free-3d-models/premium-vehicles#flagship-luxury-saloon
+Original GLB  https://vinish-characters.pages.dev/premium-vehicles/flagship-luxury-saloon.glb
+License  https://creativecommons.org/licenses/by/4.0/
+Legal code  https://creativecommons.org/licenses/by/4.0/legalcode.en
+Original file SHA-256  b26332322d32b570dee152165ac3c25f293bd4a8d4c72fedd4c71b35bffef9ec
+
+Modified for the MxMotion demonstration. The body has been transformed to millimetres in a vehicle coordinate system and regrouped by part and material. The simplified original engine and its hose were removed. The engine bay, battery location, air box, reservoir location, supports and clearance were adapted. Surface colours, detail level, hood angle and file format vary across the supplied versions. The STEP body uses faceted surface geometry. The car design is generic. The author has not endorsed this use.
+
+The adapted car body is provided under CC BY 4.0. Retain this attribution when sharing it and identify any further modifications. The CC BY terms for this car body are independent of the terms for the application or other models. No additional restrictions are imposed on use of this CC BY material. The body is a demonstration asset and carries no fit, load or safety warranty.
+
+本示例车身由 vinish.dev 创作的 Flagship Luxury Saloon 改编，采用知识共享署名 4.0 国际许可协议。已调整坐标、分组、材质、机盖角度与机舱结构，移除原简化发动机及其软管，调整电瓶、进气盒、储液罐及支撑位置。车身为通用示意几何。另行提供的发动机、线束与软件分别适用各自许可。再分发车身时应保留署名和许可证链接，说明后续修改。
+
+
+直列四缸发动机几何来源及适用范围
+
+本示例采用横置直列四缸乘用车发动机示意模型，缸距取 90 mm。气门室盖、进排气歧管、点火线圈、轮系、油底壳等参照公开网格的轮廓、尺寸和布局重建。重建时调整了曲轴与飞轮的同轴位置，细化了附件和紧固件，并在缸盖与燃油导轨两端增设四个示例接线口。
+
+几何用于安装布局、运动演示和线束净距检查。发动机按刚体使用，局部造型存在叠合，未建立内部运动机构、流道或安装公差。尺寸、接线口及安装参数为演示假设，不代表特定车型、原厂接插件或实车测量数据。模型颜色用于识别部件，材料与质量参数应由工况另行给定。
+
+原始网格为 Grab3D 发布的 Car Engine。
+https://grab3d.com/models/vehicles/car-engine/
+原始模型采用 CC0 1.0 Universal 公共领域贡献声明。
+https://creativecommons.org/publicdomain/zero/1.0/
+原作者说明模型采用脚本生成，并使用人工智能辅助编写脚本。

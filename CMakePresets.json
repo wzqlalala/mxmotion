@@ -1,0 +1,49 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "windows-x64-release",
+      "displayName": "MxSim.Motion Windows x64 Release (Portable SDK / Dual Engine)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-next",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "MX_THIRDPARTY_ROOT": "${sourceDir}/.local/sdk",
+        "MX_MOTIONENGINE_MODE": "AUTO"
+      }
+    },
+    {
+      "name": "windows-x64-submodule-engine",
+      "displayName": "MxSim.Motion Windows x64 Release (Build MotionEngine Submodule)",
+      "inherits": "windows-x64-release",
+      "cacheVariables": {
+        "MX_MOTIONENGINE_MODE": "SUBMODULE"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-x64-release",
+      "configurePreset": "windows-x64-release",
+      "targets": [
+        "MxStudio"
+      ]
+    },
+    {
+      "name": "windows-x64-submodule-engine",
+      "configurePreset": "windows-x64-submodule-engine",
+      "targets": [
+        "MxStudio"
+      ]
+    }
+  ]
+}

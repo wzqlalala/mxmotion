@@ -50,10 +50,21 @@ namespace MxUi
         uint32_t currentSelectedNodeId() const;
         std::vector<uint32_t> selectedAssemblyNodeIds() const;
         bool deleteCurrentTreeSelection();
+        bool renameGeometryTreeItem(QTreeWidgetItem* item);
         void selectNodeById(uint32_t nodeId);
+        bool activateAssembly(uint32_t nodeId);
+        bool moveComponentToAssembly(uint32_t nodeId,uint32_t parentId);
+        bool toggleAssemblyFixation(uint32_t nodeId);
         void selectMaterialById(uint32_t materialId);
         void selectSketchByIndex(int sketchIndex);
         void selectMotionEntity(const QString& collection, int entityId);
+        bool selectPluginTreeItem(int treeType, int entityId);
+        bool updatePluginTreeItemInPlace(int treeType,
+                                         int entityId,
+                                         const QString& newTitle,
+                                         const QString& newBadge = QString(),
+                                         const QString& newWarning = QString(),
+                                         int checkedState = -1);
         void toggleNodeVisibilityWithUndo(uint32_t nodeId);
 
     private:

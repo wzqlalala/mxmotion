@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RigidMotion.h"
+#include "Engine/CableContour.h"
 #include "motion/core/Matrix.h"
 
 #include <QString>
@@ -12,7 +13,7 @@
 
 namespace MxMotionCore
 {
-    // 柔性构件动态显示物理量（3 种位移口径 + 10 种动态应力分量 + 7 种动态应变分量 = 20 种全物理量）
+    // 按构件类别和已保存的数据筛选可显示的物理量。
     enum class FlexDynamicQuantity : int
     {
         DisplacementElastic = 0,   // 纯弹性变形幅值 (mm)
@@ -36,7 +37,14 @@ namespace MxMotionCore
         StrainZZ            = 23,  // 正应变 eps_zz (-)
         StrainXY            = 24,  // 工程切应变 gamma_xy (-)
         StrainYZ            = 25,  // 工程切应变 gamma_yz (-)
-        StrainXZ            = 26   // 工程切应变 gamma_xz (-)
+        StrainXZ            = 26,  // 工程切应变 gamma_xz (-)
+        NominalTensileStress = 30, // 拉索张力 / 承载面积 (MPa)
+        CableBendUse = 40,
+        CableCurvature = 41,
+        CableBending = 42,
+        CableTorsion = 43,
+        CableNormalStrain = 44,
+        CableNormalStress = 45
     };
 
     struct FlexQuantityMeta
@@ -75,6 +83,13 @@ namespace MxMotionCore
     {
         bool valid = false;
         int resolvedNodeIndex = -1;
+        int flexIndex = -1;
+        int bodyId = -1;
+        int nodeNumber = -1; // 有源节点号时保留源编号，其他网格从 1 计
+        int includedBodies = 0;
+        int selectedBodies = 0;
+        int validFrames = 0;
+        bool incompleteCoverage = false;
         QVector3D restPositionMm;
         FlexDynamicQuantity quantity = FlexDynamicQuantity::VonMisesStress;
         QString unit;
@@ -94,9 +109,22 @@ namespace MxMotionCore
     public:
         bool build(const MotionOcc::RigidFlexResult& flexResult,
                    double youngModulusMPa = 206000.0,
-                   double poissonRatio = 0.30);
+                   double poissonRatio = 0.30, bool verifiedCableStress = false);
 
         bool isValid() const noexcept { return m_nodeCount > 0; }
+
+        // 仅开放结果文件中有定义的物理量。线缆表面的单标量不足以恢复应力张量、主应力或应变。
+        bool supports(FlexDynamicQuantity q) const noexcept {
+            using Q=FlexDynamicQuantity;
+            if (!isValid()) return false;
+            if (m_isCableTube)
+                return q==Q::DisplacementTotal || m_cableField.supports(int(q)) ||
+                    (m_hasCableStress && q==(m_isRope ? Q::NominalTensileStress : Q::VonMisesStress));
+            const int n=static_cast<int>(q);
+            return (n>=0 && n<=2) || (m_hasTetStressBasis && n>=10 && n<=26);
+        }
+
+        void bindCableField(const MotionOcc::RigidResult& r,const MotionOcc::RigidFlexResult& body);
         int nodeCount() const noexcept { return m_nodeCount; }
         int modeCount() const noexcept { return m_modeCount; }
         bool hasStressBasis() const noexcept { return m_hasTetStressBasis; }
@@ -141,6 +169,10 @@ namespace MxMotionCore
         int m_nodeCount = 0;
         int m_modeCount = 0;
         bool m_hasTetStressBasis = false;
+        bool m_isCableTube = false;
+        MotionOcc::CableField::Contour m_cableField;
+        bool m_hasCableStress = false;
+        bool m_isRope = false;
         double m_youngMPa = 206000.0;
         double m_poisson = 0.30;
         Eigen::Matrix<double, 6, 6> m_D = Eigen::Matrix<double, 6, 6>::Zero();
@@ -152,5 +184,33 @@ namespace MxMotionCore
         // 模态基缓存：每个模态 m 对应每个节点的 6 分量 Voigt 应变与应力 (6*N x M, 按列存储)
         Eigen::MatrixXd m_modalStrainBasis; // rows = 6*N, cols = M
         Eigen::MatrixXd m_modalStressBasis; // rows = 6*N, cols = M
+    };
+
+    // 节点包络按绝对值取峰，保留符号和最早出现帧，各节点不一定同时达到峰值。
+    struct FlexBodyEnvelope
+    {
+        std::vector<float> values;
+        std::vector<int> frames; // -1 表示没有可恢复的数据
+        int peakNode = -1;
+        int validFrames = 0;
+        float allMin = 0, allMax = 0;
+        bool hasData() const { return peakNode >= 0; }
+    };
+
+    struct FlexFieldEnvelope
+    {
+        FlexDynamicQuantity quantity = FlexDynamicQuantity::VonMisesStress;
+        std::vector<FlexBodyEnvelope> bodies;
+        void scan(const MotionOcc::RigidResult& result, const std::vector<MxFlexStressEvaluator>& evaluators,
+                  FlexDynamicQuantity field);
+        VirtualStrainGaugeReport peak(const MotionOcc::RigidResult& result,
+                                     const std::vector<MxFlexStressEvaluator>& evaluators, int scope) const;
+        bool exportCsv(const MotionOcc::RigidResult& result, int scope, const QString& path, QString& error) const;
+        static bool available(const MotionOcc::RigidResult& result, const std::vector<MxFlexStressEvaluator>& evaluators,
+                              int scope, FlexDynamicQuantity quantity);
+        static FlexDynamicQuantity preferred(const MotionOcc::RigidResult& result,
+                        const std::vector<MxFlexStressEvaluator>& evaluators, int scope, FlexDynamicQuantity requested);
+        static bool includes(int scope, int index, int bodyId);
+        static int nodeNumber(const MotionOcc::RigidFlexResult& body, int node);
     };
 }

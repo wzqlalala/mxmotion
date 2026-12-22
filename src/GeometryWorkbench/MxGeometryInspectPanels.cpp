@@ -175,8 +175,7 @@ namespace MxUi
                 for (std::size_t i = 0; i < pairs.size(); ++i)
                 {
                     auto* it = new QListWidgetItem(
-                        QStringLiteral("#%1  %2  <->  %3\n     重叠体积 = %4 mm³")
-                            .arg(i + 1)
+                        QStringLiteral("%1  <->  %2\n     重叠体积 = %3 mm³")
                             .arg(pairs[i].partNameA, pairs[i].partNameB)
                             .arg(pairs[i].overlapVolumeMm3, 0, 'f', 2),
                         pairList);

@@ -130,13 +130,17 @@ namespace MxRender
     void MxCamera::setStandardView(StandardView view, const MxGeo::BBox3D* optionalFitBox)
     {
         // 基态（Identity orientation）：相机位于 +Z 看向原点（即 forward = -Z, right = +X, up = +Y）
-        // 工程机械 Z 轴向上约定：轴测图从 (+X, -Y, +Z) 象限俯视观察
+        // 默认轴测图采用两端一致的 Y 向上视角。保留 Z 向上视角，工程坐标及正投影视向保持原定义
         QVector3D eyeOffset(1.0f, -1.15f, 0.85f);
         QVector3D worldUp(0.0f, 0.0f, 1.0f);
 
         switch (view)
         {
         case StandardView::Isometric:
+            eyeOffset = QVector3D(1,1,1);
+            worldUp = QVector3D(0,1,0);
+            break;
+        case StandardView::IsometricZUp:
             eyeOffset = QVector3D(1.05f, -1.15f, 0.82f);
             worldUp   = QVector3D(0.0f, 0.0f, 1.0f);
             break;

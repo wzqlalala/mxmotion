@@ -1,5 +1,9 @@
 #include "MotionCore/MxFlexStressRecovery.h"
+#include "Engine/NativeCableDynamics.h"
 
+#include <QSaveFile>
+#include <QTextStream>
+#include <QLocale>
 #include <Eigen/Eigenvalues>
 #include <Eigen/SVD>
 
@@ -13,7 +17,7 @@ namespace MxMotionCore
     {
         Eigen::Matrix<double, 6, 6> isotropicHookeMatrix(double E, double nu)
         {
-            const double safeNu = std::clamp(nu, 0.0, 0.495);
+            const double safeNu = nu;
             const double c = E / ((1.0 + safeNu) * (1.0 - 2.0 * safeNu));
             const double d11 = c * (1.0 - safeNu);
             const double d12 = c * safeNu;
@@ -91,6 +95,13 @@ namespace MxMotionCore
     const std::vector<FlexQuantityMeta>& allFlexQuantities()
     {
         static const std::vector<FlexQuantityMeta> kMeta = {
+            {FlexDynamicQuantity::CableBendUse,QStringLiteral("弯曲利用率"), QStringLiteral("%"), false},
+            {FlexDynamicQuantity::CableCurvature,QStringLiteral("曲率"), QStringLiteral("1/mm"), false},
+            {FlexDynamicQuantity::CableBending,QStringLiteral("弯矩"), QStringLiteral("N·mm"), false},
+            {FlexDynamicQuantity::CableTorsion,QStringLiteral("扭矩"), QStringLiteral("N·mm"), false},
+            {FlexDynamicQuantity::CableNormalStrain,QStringLiteral("|正应变|"), QStringLiteral("%"), false},
+            {FlexDynamicQuantity::CableNormalStress,QStringLiteral("|正应力|"), QStringLiteral("MPa"), false},
+            {FlexDynamicQuantity::NominalTensileStress,QStringLiteral("名义拉应力"), QStringLiteral("MPa"), false},
             {FlexDynamicQuantity::VonMisesStress,      QStringLiteral("Von Mises 等效应力"), QStringLiteral("MPa"), false},
             {FlexDynamicQuantity::DisplacementElastic, QStringLiteral("弹性变形幅值 |U_el|"), QStringLiteral("mm"),  false},
             {FlexDynamicQuantity::DisplacementTotal,   QStringLiteral("整体合位移 |U|"),     QStringLiteral("mm"),  false},
@@ -209,16 +220,35 @@ namespace MxMotionCore
         }
     }
 
+    void MxFlexStressEvaluator::bindCableField(const MotionOcc::RigidResult& r,const MotionOcc::RigidFlexResult& body)
+    {
+        m_cableField=MotionOcc::CableField::buildContour(r,body.bodyId,m_nodeCount,int(body.nodePositions.size()));
+    }
+
     bool MxFlexStressEvaluator::build(const MotionOcc::RigidFlexResult& flexResult,
                                       double youngModulusMPa,
-                                      double poissonRatio)
+                                      double poissonRatio,bool verifiedCableStress)
     {
-        m_nodeCount = static_cast<int>(flexResult.referenceNodes.size() / 3);
-        if (m_nodeCount < 4)
+        m_isRope=false;
+        m_hasCableStress=false;
+        m_hasTetStressBasis = false;
+        m_isCableTube = false;
+        m_cableField={};
+        m_modeCount = m_nodeCount = 0;
+        m_modalStressBasis.resize(0,0);
+        m_modalStrainBasis.resize(0,0);
+        if (flexResult.referenceNodes.size()%3 != 0 ||
+            !std::all_of(flexResult.referenceNodes.begin(),flexResult.referenceNodes.end(),[](double x){return std::isfinite(x);}))
             return false;
+        m_nodeCount = static_cast<int>(flexResult.referenceNodes.size() / 3);
+        if (m_nodeCount < 4) { m_nodeCount=0; return false; }
 
-        m_youngMPa = std::max(1.0, youngModulusMPa);
-        m_poisson = std::clamp(poissonRatio, 0.0, 0.495);
+        if (!(youngModulusMPa>0 && std::isfinite(youngModulusMPa) && poissonRatio>-1 && poissonRatio<.5)) {
+            m_nodeCount=0;
+            return false;
+        }
+        m_youngMPa = youngModulusMPa;
+        m_poisson = poissonRatio;
         m_D = isotropicHookeMatrix(m_youngMPa, m_poisson);
 
         m_refNodes.resize(static_cast<std::size_t>(m_nodeCount));
@@ -231,6 +261,9 @@ namespace MxMotionCore
         }
 
         m_tets.clear();
+        m_isCableTube = (flexResult.bodyId <= -10000
+                         && flexResult.tetrahedra.empty()
+                         && !flexResult.surfaceTriangles.empty());
         const std::size_t tetCount = flexResult.tetrahedra.size() / 4;
         m_tets.reserve(tetCount);
         for (std::size_t t = 0; t < tetCount; ++t)
@@ -251,7 +284,17 @@ namespace MxMotionCore
         const bool shapesMatch = (m_modeCount > 0 &&
             flexResult.modalBasis.shapes.size() == static_cast<std::size_t>(3 * m_nodeCount * m_modeCount));
 
-        m_hasTetStressBasis = !m_tets.empty();
+        m_hasTetStressBasis = !m_tets.empty() && !m_isCableTube;
+        if (m_isCableTube)
+        {
+            m_isRope=flexResult.bodyId<=-20000;
+            m_hasCableStress=verifiedCableStress && std::any_of(flexResult.modalCoordinates.begin(),
+                flexResult.modalCoordinates.end(),[this](const auto& values) {
+                    return values.size()==std::size_t(m_nodeCount) &&
+                        std::all_of(values.begin(),values.end(),[](double v){return std::isfinite(v) && v>=0.;});
+                });
+            return true;
+        }
         if (m_hasTetStressBasis && shapesMatch)
         {
             m_modalStrainBasis = Eigen::MatrixXd::Zero(6 * m_nodeCount, m_modeCount);
@@ -325,6 +368,10 @@ namespace MxMotionCore
             }
         }
 
+        // 无有效体积的节点不能被当作零应力点参与峰值或量程计算。
+        if (m_hasTetStressBasis && (flexResult.tetrahedra.size()!=4*m_tets.size() ||
+            !std::all_of(m_nodeVolumes.begin(),m_nodeVolumes.end(),[](double v){return std::isfinite(v) && v>1.e-15;})))
+            m_hasTetStressBasis = false;
         return true;
     }
 
@@ -406,47 +453,80 @@ namespace MxMotionCore
         float& outMaxVal,
         QVector3D& outHotspotWorldPos) const
     {
-        if (m_nodeCount <= 0 || flexResult.nodePositions.empty())
+        if (!supports(quantity) || flexResult.nodePositions.empty())
             return false;
 
         const std::size_t nFrames = flexResult.nodePositions.size();
-        leftFrame  = std::min(leftFrame,  nFrames - 1);
-        rightFrame = std::min(rightFrame, nFrames - 1);
+        if (leftFrame >= nFrames || rightFrame >= nFrames) return false;
+        const auto frameReady = [&](std::size_t frame) {
+            const auto& xyz = flexResult.nodePositions[frame];
+            return xyz.size()==3*std::size_t(m_nodeCount) &&
+                   std::all_of(xyz.begin(),xyz.end(),[](double x){return std::isfinite(x);});
+        };
+        if (!frameReady(leftFrame) || (rightFrame!=leftFrame && !frameReady(rightFrame))) return false;
         const double t = std::clamp(alpha, 0.0, 1.0);
-        const double scale = std::max(0.0, deformScale);
-
-        Eigen::Matrix3d rotL, rotR;
-        Eigen::Vector3d refC, curCL, curCR;
-        std::vector<Eigen::Vector3d> uElL, uElR;
-        computeRigidSeparatedDeformation(flexResult, leftFrame, rotL, refC, curCL, uElL);
-        if (rightFrame != leftFrame && t > 1.0e-6)
-            computeRigidSeparatedDeformation(flexResult, rightFrame, rotR, refC, curCR, uElR);
-        else
-        {
-            rotR = rotL;
-            curCR = curCL;
-            uElR = uElL;
-        }
-
-        const Eigen::Quaterniond qL(rotL);
-        const Eigen::Quaterniond qR(rotR);
-        const Eigen::Matrix3d rotInterp = qL.slerp(t, qR).toRotationMatrix();
-        const Eigen::Vector3d curCInterp = (1.0 - t) * curCL + t * curCR;
+        const double scale = m_isCableTube ? 1.0 : std::max(0.0, deformScale);
 
         outDeformedWorldXyz.resize(static_cast<std::size_t>(3 * m_nodeCount));
         outScalars.resize(static_cast<std::size_t>(m_nodeCount), 0.0f);
 
-        std::vector<Eigen::Vector3d> uElInterp(static_cast<std::size_t>(m_nodeCount));
-        for (int i = 0; i < m_nodeCount; ++i)
-        {
-            const std::size_t idx = static_cast<std::size_t>(i);
-            uElInterp[idx] = (1.0 - t) * uElL[idx] + t * uElR[idx];
-            const Eigen::Vector3d rigidWorld = curCInterp + rotInterp * (m_refNodes[idx] - refC);
-            const Eigen::Vector3d dispWorld  = rigidWorld + scale * (rotInterp * uElInterp[idx]);
+        Eigen::Matrix3d rotInterp = Eigen::Matrix3d::Identity();
+        Eigen::Vector3d refC = Eigen::Vector3d::Zero();
+        Eigen::Vector3d curCInterp = Eigen::Vector3d::Zero();
+        std::vector<Eigen::Vector3d> uElInterp(static_cast<std::size_t>(m_nodeCount), Eigen::Vector3d::Zero());
 
-            outDeformedWorldXyz[3 * idx + 0] = static_cast<float>(dispWorld.x());
-            outDeformedWorldXyz[3 * idx + 1] = static_cast<float>(dispWorld.y());
-            outDeformedWorldXyz[3 * idx + 2] = static_cast<float>(dispWorld.z());
+        if (m_isCableTube)
+        {
+            // 一维抗弯线缆与滑轮拉索本身经历几何大转动与大位移，节点坐标已为真实变形世界坐标，禁止按结构小应变倍率 20× 二次放大
+            const auto& posL = flexResult.nodePositions[leftFrame];
+            const auto& posR = flexResult.nodePositions[rightFrame];
+            for (int i = 0; i < m_nodeCount; ++i)
+            {
+                const std::size_t idx = static_cast<std::size_t>(i);
+                const Eigen::Vector3d pL = (3 * idx + 2 < posL.size())
+                    ? Eigen::Vector3d(posL[3 * idx + 0], posL[3 * idx + 1], posL[3 * idx + 2])
+                    : m_refNodes[idx];
+                const Eigen::Vector3d pR = (3 * idx + 2 < posR.size())
+                    ? Eigen::Vector3d(posR[3 * idx + 0], posR[3 * idx + 1], posR[3 * idx + 2])
+                    : pL;
+                const Eigen::Vector3d pCur = (1.0 - t) * pL + t * pR;
+                outDeformedWorldXyz[3 * idx + 0] = static_cast<float>(pCur.x());
+                outDeformedWorldXyz[3 * idx + 1] = static_cast<float>(pCur.y());
+                outDeformedWorldXyz[3 * idx + 2] = static_cast<float>(pCur.z());
+                uElInterp[idx] = pCur - m_refNodes[idx];
+            }
+        }
+        else
+        {
+            Eigen::Matrix3d rotL, rotR;
+            Eigen::Vector3d curCL, curCR;
+            std::vector<Eigen::Vector3d> uElL, uElR;
+            computeRigidSeparatedDeformation(flexResult, leftFrame, rotL, refC, curCL, uElL);
+            if (rightFrame != leftFrame && t > 1.0e-6)
+                computeRigidSeparatedDeformation(flexResult, rightFrame, rotR, refC, curCR, uElR);
+            else
+            {
+                rotR = rotL;
+                curCR = curCL;
+                uElR = uElL;
+            }
+
+            const Eigen::Quaterniond qL(rotL);
+            const Eigen::Quaterniond qR(rotR);
+            rotInterp = qL.slerp(t, qR).toRotationMatrix();
+            curCInterp = (1.0 - t) * curCL + t * curCR;
+
+            for (int i = 0; i < m_nodeCount; ++i)
+            {
+                const std::size_t idx = static_cast<std::size_t>(i);
+                uElInterp[idx] = (1.0 - t) * uElL[idx] + t * uElR[idx];
+                const Eigen::Vector3d rigidWorld = curCInterp + rotInterp * (m_refNodes[idx] - refC);
+                const Eigen::Vector3d dispWorld  = rigidWorld + scale * (rotInterp * uElInterp[idx]);
+
+                outDeformedWorldXyz[3 * idx + 0] = static_cast<float>(dispWorld.x());
+                outDeformedWorldXyz[3 * idx + 1] = static_cast<float>(dispWorld.y());
+                outDeformedWorldXyz[3 * idx + 2] = static_cast<float>(dispWorld.z());
+            }
         }
 
         const int qCode = static_cast<int>(quantity);
@@ -465,6 +545,24 @@ namespace MxMotionCore
                 {
                     outScalars[idx] = static_cast<float>(uElInterp[idx].norm());
                 }
+            }
+        }
+        else if (m_isCableTube && MotionOcc::CableField::Contour::field(qCode))
+        {
+            if (!m_cableField.project(qCode,int(leftFrame),int(rightFrame),t,outScalars)) return false;
+        }
+        else if (m_isCableTube)
+        {
+            const bool hasStressL = leftFrame < flexResult.modalCoordinates.size()
+                && flexResult.modalCoordinates[leftFrame].size() == static_cast<std::size_t>(m_nodeCount);
+            const bool hasStressR = rightFrame < flexResult.modalCoordinates.size()
+                && flexResult.modalCoordinates[rightFrame].size() == static_cast<std::size_t>(m_nodeCount);
+            if (!hasStressL || !hasStressR) return false;
+            for (std::size_t idx=0;idx<std::size_t(m_nodeCount);++idx)
+            {
+                const double v0=flexResult.modalCoordinates[leftFrame][idx], v1=flexResult.modalCoordinates[rightFrame][idx];
+                if (!std::isfinite(v0) || !std::isfinite(v1) || v0<0. || v1<0.) return false;
+                outScalars[idx]=static_cast<float>((1.-t)*v0+t*v1);
             }
         }
         else
@@ -555,6 +653,7 @@ namespace MxMotionCore
         for (int i = 0; i < m_nodeCount; ++i)
         {
             const float v = outScalars[static_cast<std::size_t>(i)];
+            if (!std::isfinite(v)) return false;
             outMinVal = std::min(outMinVal, v);
             outMaxVal = std::max(outMaxVal, v);
             if (std::abs(v) > hotAbs)
@@ -681,10 +780,9 @@ namespace MxMotionCore
                 }
             }
         }
-        if (targetNode < 0)
-            targetNode = 0;
-
-        out.valid = true;
+        if (targetNode < 0 || requestedNodeIndex>=m_nodeCount) return out;
+        out.bodyId = flexResult.bodyId;
+        out.nodeNumber = FlexFieldEnvelope::nodeNumber(flexResult,targetNode);
         out.resolvedNodeIndex = targetNode;
         const auto& rn = m_refNodes[static_cast<std::size_t>(targetNode)];
         out.restPositionMm = QVector3D(static_cast<float>(rn.x()), static_cast<float>(rn.y()), static_cast<float>(rn.z()));
@@ -712,7 +810,153 @@ namespace MxMotionCore
                 out.peakFrameIndex = static_cast<int>(f);
             }
         }
+        out.validFrames = int(out.timeSeriesSec.size());
+        out.valid = out.validFrames>0;
+        out.incompleteCoverage = out.validFrames!=int(frames.size());
         (void)bestFrame;
         return out;
+    }
+}
+
+namespace MxMotionCore
+{
+    bool FlexFieldEnvelope::available(const MotionOcc::RigidResult& result,
+            const std::vector<MxFlexStressEvaluator>& evaluators,int scope,FlexDynamicQuantity quantity)
+    {
+        const auto count=std::min(result.flexBodies.size(),evaluators.size());
+        for (size_t i=0;i<count;++i)
+            if (includes(scope,int(i),result.flexBodies[i].bodyId) && evaluators[i].supports(quantity)) return true;
+        return false;
+    }
+
+    FlexDynamicQuantity FlexFieldEnvelope::preferred(const MotionOcc::RigidResult& result,
+            const std::vector<MxFlexStressEvaluator>& evaluators,int scope,FlexDynamicQuantity requested)
+    {
+        using Q=FlexDynamicQuantity;
+        for (auto q:{requested,Q::VonMisesStress,Q::NominalTensileStress,Q::DisplacementTotal})
+            if (available(result,evaluators,scope,q)) return q;
+        return requested;
+    }
+
+    bool FlexFieldEnvelope::includes(int scope,int index,int bodyId)
+    {
+        if (scope>=0) return index==scope;
+        if (scope==-1) return true;
+        if (scope==-3) return bodyId>-10000;
+        if (scope==-4) return bodyId<=-10000;
+        return scope==-2;
+    }
+
+    int FlexFieldEnvelope::nodeNumber(const MotionOcc::RigidFlexResult& body,int node)
+    {
+        return node>=0 && std::size_t(node)<body.sourceNodeIds.size() && body.sourceNodeIds[node]>0
+            ? body.sourceNodeIds[node] : node+1;
+    }
+
+    void FlexFieldEnvelope::scan(const MotionOcc::RigidResult& result,
+                                 const std::vector<MxFlexStressEvaluator>& evaluators,
+                                 FlexDynamicQuantity field)
+    {
+        quantity=field;
+        bodies.assign(result.flexBodies.size(),{});
+        std::vector<float> xyz,values;
+        float lo=0,hi=0;
+        QVector3D hotspot;
+        for (std::size_t i=0;i<bodies.size() && i<evaluators.size();++i) {
+            const auto& ev=evaluators[i];
+            const auto& body=result.flexBodies[i];
+            if (!ev.isValid()) continue;
+            auto& out=bodies[i];
+            out.values.resize(ev.nodeCount());
+            out.frames.assign(ev.nodeCount(),-1);
+            for (std::size_t f=0;f<result.frames.size();++f) {
+                if (!std::isfinite(result.frames[f].seconds) ||
+                    !ev.evaluateFrame(body,f,f,0.,1.,field,xyz,values,lo,hi,hotspot)) continue;
+                out.allMin=out.validFrames?std::min(out.allMin,lo):lo;
+                out.allMax=out.validFrames?std::max(out.allMax,hi):hi;
+                ++out.validFrames;
+                for (int n=0;n<ev.nodeCount();++n) {
+                    if (out.frames[n]<0 || std::abs(values[n])>std::abs(out.values[n])) {
+                        out.values[n]=values[n];
+                        out.frames[n]=int(f);
+                        if (out.peakNode<0 || std::abs(values[n])>std::abs(out.values[out.peakNode])) out.peakNode=n;
+                    }
+                }
+            }
+        }
+    }
+
+    VirtualStrainGaugeReport FlexFieldEnvelope::peak(const MotionOcc::RigidResult& result,
+        const std::vector<MxFlexStressEvaluator>& evaluators,int scope) const
+    {
+        VirtualStrainGaugeReport report;
+        if (result.flexBodies.size()!=bodies.size()) return report;
+        int best=-1,selected=0,valid=0,bestFrame=-1;
+        float maxAbs=-1;
+        bool partial=false;
+        for (int i=0;i<int(bodies.size());++i) {
+            if (!includes(scope,i,result.flexBodies[i].bodyId)) continue;
+            ++selected;
+            const auto& b=bodies[i];
+            if (!b.hasData() || i>=int(evaluators.size())) continue;
+            ++valid;
+            if (b.validFrames!=int(result.frames.size())) partial=true;
+            const float v=std::abs(b.values[b.peakNode]);
+            const int frame=b.frames[b.peakNode];
+            if (v>maxAbs || (v==maxAbs && frame<bestFrame)) {
+                best=i; bestFrame=frame; maxAbs=v;
+            }
+        }
+        if (best>=0) {
+            report=evaluators[best].evaluateVirtualGauge(result.flexBodies[best],result.frames,quantity,bodies[best].peakNode);
+            report.flexIndex=best;
+        }
+        report.quantity=quantity;
+        report.selectedBodies=selected;
+        report.includedBodies=valid;
+        report.incompleteCoverage=partial || selected!=valid;
+        return report;
+    }
+
+    bool FlexFieldEnvelope::exportCsv(const MotionOcc::RigidResult& result,int scope,const QString& path,QString& error) const
+    {
+        error.clear();
+        if (result.flexBodies.size()!=bodies.size()) {error="包络与结果不一致，请重新选择云图。";return false;}
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) {error=file.errorString();return false;}
+        QTextStream stream(&file);
+        stream.setLocale(QLocale::c());
+        stream.setRealNumberPrecision(16);
+        stream.setCodec("UTF-8");
+        stream.setGenerateByteOrderMark(true);
+        stream<<QStringLiteral("运动体编号,柔性体编号,节点编号,局部序号,初始X(mm),初始Y(mm),初始Z(mm),")
+              <<flexQuantityDisplayName(quantity)<<QStringLiteral("绝对峰值保留符号(")<<flexQuantityUnit(quantity)
+              <<QStringLiteral("),时刻(s),帧号,有效帧数,总帧数,覆盖情况\r\n");
+        int count=0;
+        for (int i=0;i<int(bodies.size());++i) {
+            const auto& fb=result.flexBodies[i];
+            if (!includes(scope,i,fb.bodyId)) continue;
+            const auto& b=bodies[i];
+            if (!b.hasData()) {
+                stream<<fb.bodyId<<','<<fb.flexId<<",,,,,,,,,0,"<<int(result.frames.size())<<QStringLiteral(",缺少有效数据\r\n");
+                continue;
+            }
+            for (int n=0;n<int(b.frames.size());++n) {
+                const int frame=b.frames[n];
+                if (frame<0 || frame>=int(result.frames.size()) || 3*n+2>=int(fb.referenceNodes.size())) {
+                    error=QStringLiteral("包络节点或帧号与结果不一致。");return false;
+                }
+                stream<<fb.bodyId<<','<<fb.flexId<<','<<nodeNumber(fb,n)<<','<<(n+1);
+                for (int j=0;j<3;++j) stream<<','<<fb.referenceNodes[3*n+j];
+                stream<<','<<b.values[n]<<','<<result.frames[frame].seconds<<','<<(frame+1)<<','
+                      <<b.validFrames<<','<<int(result.frames.size())<<','
+                      <<(b.validFrames==int(result.frames.size())?QStringLiteral("全部帧"):QStringLiteral("部分帧"))<<"\r\n";
+                ++count;
+            }
+        }
+        if (!count) {error=QStringLiteral("所选范围没有可导出的包络。");return false;}
+        stream.flush();
+        if (stream.status()!=QTextStream::Ok || !file.commit()) {error=file.errorString();return false;}
+        return true;
     }
 }

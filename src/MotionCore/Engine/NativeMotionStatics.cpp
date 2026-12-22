@@ -228,7 +228,7 @@ double evaluatePidFeedback(const NativePidRuntime& rt, NativeMotionSystem& syste
             else
                 value = std::hypot(sample[0], std::hypot(sample[1], sample[2]));
         }
-        if (rt.sensor.value("sensorType").toString() == QLatin1String("Angle") && rt.hasAngle) {
+        if (rt.sensor.value("sensorType").toString() == QLatin1String("Angle") && rt.sensor.value("variable")!="SwingAngle" && rt.hasAngle) {
             value += 360.0 * std::floor((rt.unwrappedAngle - value) / 360.0 + 0.5);
         }
     } else if (const auto rotMotor = std::dynamic_pointer_cast<motion::MotionLinkMotorRotation>(rt.motor)) {
@@ -1285,7 +1285,7 @@ void recordQuasiStaticPidStep(NativeMotionSystem& system, double timeSec)
     for (auto& rt : system.controllers) {
         const auto target = evaluatePidTarget(rt, timeSec);
         const double fb = evaluatePidFeedback(rt, system);
-        if (!rt.sensor.isEmpty() && rt.sensor.value("sensorType").toString() == QLatin1String("Angle")) {
+        if (!rt.sensor.isEmpty() && rt.sensor.value("sensorType").toString() == QLatin1String("Angle") && rt.sensor.value("variable")!="SwingAngle") {
             rt.unwrappedAngle = fb / std::max(1e-9, rt.definition.value("feedbackSign").toDouble(1.0));
             rt.hasAngle = true;
         }

@@ -333,6 +333,13 @@ namespace MxGeo
         uint32_t rootNodeId = 0;
     };
 
+    // 配合预览和撤销只保留局部变换与配合，避免复制整套零件的离散网格。
+    struct AssemblyPositionSnapshot
+    {
+        std::unordered_map<uint32_t, QMatrix4x4> localPoses;
+        std::vector<AssemblyMateConstraint> mates;
+    };
+
     class MxAssemblyDocument
     {
     public:
@@ -702,6 +709,11 @@ namespace MxGeo
                                                           QString& outError) const;
 
         // ==================== 独立基准图元（基准平面 / 基准轴 / 基准坐标系） ====================
+        enum class NameTarget { Node, Datum, Feature, Mate };
+        // 名称不是定位或特征参数。改名不触发几何重放和装配变换。
+        bool renameObject(NameTarget owner, uint32_t id, const QString& name, QString& error,
+                          bool validateOnly = false, bool restore = false);
+
         const std::vector<DatumObject>& datums() const { return m_datums; }
         const DatumObject* datum(uint32_t datumId) const;
         uint32_t addDatumObject(const DatumObject& spec);
@@ -821,6 +833,11 @@ namespace MxGeo
         bool removeAssemblyMate(uint32_t mateId);
         bool setAssemblyMateSuppressed(uint32_t mateId, bool suppressed, QString& outError);
         bool solveAssemblyMates(QString* outDiagnostic = nullptr);
+        QString assemblyFreedom(uint32_t nodeId) const;
+        bool solveDrivenMates(const std::vector<uint32_t>& drivenIds, bool constrainedDrag,
+                              QString* outDiagnostic = nullptr);
+        AssemblyPositionSnapshot capturePositions() const;
+        void restorePositions(const AssemblyPositionSnapshot& snapshot);
 
         static uint64_t nextGlobalRevision()
         {

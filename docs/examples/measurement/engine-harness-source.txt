@@ -1,0 +1,26 @@
+﻿发动机几何来源为开源五缸星形发动机装配。本工程将发动机视为整体，另建倾转台架、接线盒、线束与供电柜。材料及倾转激励采用仿真假设，演示线束随动校核。
+
+Radial Engine.STEP by Sivakumar Thirumurugan, modified for a cable roll fixture.
+https://github.com/SivakumarThirumurugan/Radial-Engine/tree/e7ef4673a68cfda8bdc55961d82e9dd1401c672a
+
+MIT License
+
+Copyright (c) 2026 Sivakumar Thirumurugan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

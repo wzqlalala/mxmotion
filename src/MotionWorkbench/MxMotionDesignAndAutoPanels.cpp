@@ -1,7 +1,11 @@
+#include "MotionCore/MxMotionCadLinks.h"
+#include "MxMotionOptimizationResult.h"
 #include "MotionWorkbench/MxMotionPanelHelpers.h"
 #include "UiShell/MxAsyncTaskRunner.h"
 
 #include "MotionLinearizationEngine.h"
+#include "NativePhysicalInput.h"
+#include "NativeKinematicStudy.h"
 #include "MotionMediaExporter.h"
 #include "mFramelessDialog.h"
 
@@ -24,6 +28,7 @@
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QMatrix4x4>
 #include <QPainter>
 #include <QPainterPath>
@@ -39,6 +44,7 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QTableWidget>
 #include <QTextStream>
 #include <QVBoxLayout>
@@ -204,7 +210,7 @@ namespace MxMotionUi
             const int dot = fieldPath.indexOf(QLatin1Char('.'));
             if (dot < 0)
             {
-                if (!row.contains(fieldPath))
+                if (!row.value(fieldPath).isDouble())
                     return false;
                 outVal = row.value(fieldPath).toDouble();
                 return true;
@@ -212,7 +218,7 @@ namespace MxMotionUi
             const QString k1 = fieldPath.left(dot);
             const QString k2 = fieldPath.mid(dot + 1);
             const QJsonObject sub = row.value(k1).toObject();
-            if (!sub.contains(k2))
+            if (!sub.value(k2).isDouble())
                 return false;
             outVal = sub.value(k2).toDouble();
             return true;
@@ -308,29 +314,6 @@ namespace MxMotionUi
             double upperBound = 1.0;
         };
 
-        struct OptEvalMetrics
-        {
-            bool feasible = false;
-            double objective = 1.0e12;
-            double peakReactionForce = 0.0;
-            double peakComAccelMmS2 = 0.0;
-            double maxStrokeMm = 0.0;
-            double minTransmissionDeg = 65.0;
-            double minSingularValue = 0.45;
-            double trajectoryRmseMm = 0.0;
-            double peakActuatorEffort = 0.0;
-            double effortMarginPct = 35.0;
-            double powerMarginPct = 40.0;
-            double strokeMarginPct = 25.0;
-            bool hasVibration = false;
-            double vibBandPeakDb = -6.0;
-            double vibPeakFreqHz = 0.0;
-            double vibFirstNatFreqHz = 0.0;
-            std::vector<double> vibFreqHz;
-            std::vector<double> vibMagDb;
-            QVector<QVector3D> simulatedPathMm;
-        };
-
         struct OptSensitivityItem
         {
             QString variableName;
@@ -348,16 +331,6 @@ namespace MxMotionUi
             int sampleIndex = 1;
             QVector<double> params;
             OptEvalMetrics metrics;
-        };
-
-        struct OptIterRecord
-        {
-            int iteration = 0;
-            int evalCount = 1;
-            double objectiveValue = 0.0;
-            double minTransmissionDeg = 60.0;
-            double minSingularValue = 0.4;
-            double trajectoryRmseMm = 0.0;
         };
 
         // 1) 归一化灵敏度龙卷风双向水平条形图控件
@@ -492,6 +465,7 @@ namespace MxMotionUi
         public:
             QVector<OptIterRecord> history;
             double minAllowedGammaDeg = 40.0;
+            bool showTransmission = false;
 
             explicit OptConvergenceChartWidget(QWidget* parent = nullptr)
                 : QWidget(parent)
@@ -500,10 +474,11 @@ namespace MxMotionUi
                 setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             }
 
-            void setHistory(const QVector<OptIterRecord>& hist, double minGamma)
+            void setHistory(const QVector<OptIterRecord>& hist, double minGamma, bool withTransmission)
             {
                 history = hist;
                 minAllowedGammaDeg = minGamma;
+                showTransmission = withTransmission;
                 update();
             }
 
@@ -559,6 +534,7 @@ namespace MxMotionUi
                                        std::max(fm.horizontalAdvance(txtMaxJ), fm.horizontalAdvance(txtMinJ)) + 8);
                 int rightPad = std::max(compact ? 30 : 42,
                                         std::max(fm.horizontalAdvance(txtMaxG), fm.horizontalAdvance(txtMinG)) + 8);
+                if(!showTransmission) rightPad=12;
                 if (width() - leftPad - rightPad < 48)
                 {
                     leftPad = 32;
@@ -599,11 +575,22 @@ namespace MxMotionUi
                 p.setPen(QPen(colJ, 1.8));
                 p.drawPath(pathJ);
                 p.setPen(QPen(colG, 1.8));
-                p.drawPath(pathG);
+                if(showTransmission) p.drawPath(pathG);
+                p.setBrush(colJ);
+                p.setPen(Qt::NoPen);
+                for(int i=0;i<history.size();++i)
+                    p.drawEllipse(QPointF(mapX(i),mapYJ(history[i].objectiveValue)),2.,2.);
+                p.setBrush(Qt::NoBrush);
 
                 p.setPen(colJ);
                 p.drawText(QRect(2, plot.top() - 2, leftPad - 5, 14), Qt::AlignRight | Qt::AlignVCenter, txtMaxJ);
                 p.drawText(QRect(2, plot.bottom() - 12, leftPad - 5, 14), Qt::AlignRight | Qt::AlignVCenter, txtMinJ);
+                if(!showTransmission) {
+                    p.setPen(MxFunctions::UiPalette::text());
+                    p.drawText(QRect(0,height()-25,width(),22),Qt::AlignCenter,
+                        QStringLiteral("目标值  ·  %1 次评估").arg(history.last().evalCount));
+                    return;
+                }
                 p.setPen(colG);
                 p.drawText(QRect(plot.right() + 3, plot.top() - 2, rightPad - 4, 14), Qt::AlignLeft | Qt::AlignVCenter, txtMaxG);
                 p.drawText(QRect(plot.right() + 3, plot.bottom() - 12, rightPad - 4, 14), Qt::AlignLeft | Qt::AlignVCenter, txtMinG);
@@ -625,79 +612,92 @@ namespace MxMotionUi
         class OptTrajectoryCompareWidget final : public QWidget
         {
         public:
-            QVector<QVector3D> targetPts;
-            QVector<QVector3D> initPts;
-            QVector<QVector3D> bestPts;
-
-            explicit OptTrajectoryCompareWidget(QWidget* parent = nullptr)
-                : QWidget(parent)
-            {
-                setMinimumSize(280, 220);
+            QVector<QVector3D> targetPts,initPts,bestPts;
+            using Matches=std::vector<std::array<double,8>>;
+            Matches before,after;
+            explicit OptTrajectoryCompareWidget(QWidget* parent=nullptr): QWidget(parent) {
+                setMinimumSize(530,345);
             }
-
         protected:
-            void paintEvent(QPaintEvent*) override
-            {
+            void paintEvent(QPaintEvent*) override {
                 QPainter p(this);
-                p.setRenderHint(QPainter::Antialiasing, true);
-                const QRect box = rect().adjusted(0, 0, -1, -1);
-                p.fillRect(box, MxFunctions::UiPalette::surface());
-                p.setPen(QPen(MxFunctions::UiPalette::border(), 1));
-                p.drawRect(box);
-
-                if (targetPts.isEmpty() && initPts.isEmpty() && bestPts.isEmpty())
-                {
-                    p.setPen(MxFunctions::UiPalette::muted());
-                    p.drawText(box, Qt::AlignCenter, QStringLiteral("暂无轨迹对比数据"));
-                    return;
-                }
-
-                float minX = 1.0e9f, maxX = -1.0e9f, minY = 1.0e9f, maxY = -1.0e9f;
-                auto acc = [&](const QVector<QVector3D>& arr) {
-                    for (const auto& v : arr)
-                    {
-                        minX = std::min(minX, v.x()); maxX = std::max(maxX, v.x());
-                        minY = std::min(minY, v.y()); maxY = std::max(maxY, v.y());
+                p.setRenderHint(QPainter::Antialiasing);
+                using Palette=MxFunctions::UiPalette;
+                p.fillRect(rect(),Palette::surface());
+                const QColor oldColor("#BD590B"),newColor("#0867AC"),goalColor("#25816B");
+                const int left=width()/2-171;
+                auto legend=[&](int offset,const QColor& col,const QString& name,Qt::PenStyle ls) {
+                    const int x=left+offset;
+                    p.setPen(QPen(col,2,ls));p.drawLine(x,16,x+25,16);
+                    p.setPen(Palette::text());p.drawText(x+30,20,name);
+                };
+                if(!targetPts.isEmpty())legend(0,goalColor,"目标点",Qt::DotLine);
+                if(!initPts.isEmpty())legend(119,oldColor,"原方案",Qt::DashLine);
+                if(!bestPts.isEmpty())legend(238,newColor,"候选方案",Qt::SolidLine);
+                auto project=[&](int i,int j) {
+                    QVector<QPointF> q[3];const QVector<QVector3D>* data[]={&targetPts,&initPts,&bestPts};
+                    for(int k=0;k<3;++k)for(const auto& pt:*data[k])q[k].append({pt[i],pt[j]});
+                    return std::array<QVector<QPointF>,3>{q[0],q[1],q[2]};
+                };
+                using Curves=std::array<QVector<QPointF>,3>;
+                auto draw=[&](int slot,const QString& header,const Curves& curves,bool equal) {
+                    double xmin=1.e100,ymin=xmin,xmax=-xmin,ymax=-xmin;
+                    for(const auto& pts:curves)for(const auto& pt:pts) {
+                        xmin=std::min(xmin,pt.x());xmax=std::max(xmax,pt.x());
+                        ymin=std::min(ymin,pt.y());ymax=std::max(ymax,pt.y());
+                    }
+                    if(xmin>xmax)return;
+                    const int halfWidth=width()/2,halfHeight=(height()-37)/2;
+                    const QRect cell(slot%2*halfWidth,34+(slot/2)*halfHeight,halfWidth,halfHeight);
+                    const QRect area=cell.adjusted(66,24,-24,-29);
+                    if(equal) {
+                        const double unit=std::max({(xmax-xmin)/area.width(),(ymax-ymin)/area.height(),1.e-8})*1.13;
+                        const double x=.5*(xmin+xmax),y=.5*(ymin+ymax);
+                        xmax=x+.5*area.width()*unit;xmin=2*x-xmax;
+                        ymax=y+.5*area.height()*unit;ymin=2*y-ymax;
+                    } else {
+                        xmin=0.;xmax=100.;ymin=0.;ymax=std::max(1.e-9,ymax*1.08);
+                    }
+                    auto map=[&](const QPointF& at) {
+                        return QPointF(area.left()+(at.x()-xmin)/(xmax-xmin)*(area.width()-1),
+                            area.bottom()-(at.y()-ymin)/(ymax-ymin)*(area.height()-1));
+                    };
+                    p.setPen(Palette::text());
+                    p.drawText(QRect(area.x(),cell.y(),area.width(),21),Qt::AlignVCenter|Qt::AlignLeft,header);
+                    for(int k=0;k<=4;++k) {
+                        const double x=xmin+k*.25*(xmax-xmin),y=ymin+k*.25*(ymax-ymin);
+                        const auto at=map({x,y}).toPoint();
+                        p.setPen(Palette::border());
+                        p.drawLine(at.x(),area.top(),at.x(),area.bottom());
+                        p.drawLine(area.left(),at.y(),area.right(),at.y());
+                        p.setPen(Palette::muted());
+                        if(area.width()>225 || k%2==0)
+                            p.drawText(QRect(at.x()-35,area.bottom()+3,70,18),Qt::AlignCenter,QString::number(x,'g',4));
+                        if(area.height()>96 || k%2==0)
+                            p.drawText(QRect(cell.x(),at.y()-9,59,18),Qt::AlignRight|Qt::AlignVCenter,QString::number(y,'g',4));
+                    }
+                    for(int k:{1,2,0}) {
+                        const auto& pts=curves[k];if(pts.isEmpty())continue;
+                        if(k==0) {
+                            p.setPen(QPen(goalColor,1.3));p.setBrush(Palette::surface());
+                            for(int n=0;n<pts.size();n+=std::max(1,pts.size()/16))p.drawEllipse(map(pts[n]),2.4,2.4);
+                            p.setBrush(Qt::NoBrush);continue;
+                        }
+                        p.setPen(QPen(k==1?oldColor:newColor,1.8,k==1?Qt::DashLine:Qt::SolidLine));
+                        QPainterPath path;path.moveTo(map(pts.first()));
+                        for(int n=1;n<pts.size();++n)path.lineTo(map(pts[n]));
+                        p.drawPath(path);
                     }
                 };
-                acc(targetPts); acc(initPts); acc(bestPts);
-                const float sx = std::max(1.0f, maxX - minX);
-                const float sy = std::max(1.0f, maxY - minY);
-                minX -= 0.08f * sx; maxX += 0.08f * sx;
-                minY -= 0.08f * sy; maxY += 0.08f * sy;
-
-                const QRect plot(56, 18, std::max(60, width() - 76), std::max(60, height() - 60));
-                p.drawRect(plot);
-
-                auto toPt = [&](const QVector3D& v) -> QPointF {
-                    const qreal ux = (v.x() - minX) / (maxX - minX);
-                    const qreal uy = (v.y() - minY) / (maxY - minY);
-                    return QPointF(plot.left() + ux * plot.width(), plot.bottom() - uy * plot.height());
+                draw(0,"X – Y  /  mm",project(0,1),true);
+                draw(1,"X – Z  /  mm",project(0,2),true);
+                draw(2,"Y – Z  /  mm",project(1,2),true);
+                Curves difference;
+                auto residual=[&](const Matches& samples,int k) {
+                    for(const auto& m:samples)difference[k].append({m[0]*100.,std::hypot(m[2]-m[5],m[3]-m[6],m[4]-m[7])});
                 };
-                auto drawPath = [&](const QVector<QVector3D>& pts, const QColor& col, Qt::PenStyle st, qreal w) {
-                    if (pts.size() < 2) return;
-                    QPainterPath path;
-                    path.moveTo(toPt(pts[0]));
-                    for (int i = 1; i < pts.size(); ++i)
-                        path.lineTo(toPt(pts[i]));
-                    p.setPen(QPen(col, w, st));
-                    p.drawPath(path);
-                };
-                drawPath(targetPts, QColor(16, 185, 129), Qt::SolidLine, 2.5);
-                drawPath(initPts,   QColor(220, 38, 38),  Qt::DashLine,  1.6);
-                drawPath(bestPts,   QColor(249, 115, 22), Qt::SolidLine, 2.1);
-
-                p.setPen(MxFunctions::UiPalette::text());
-                p.drawText(QRect(4, plot.top(), 48, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(maxY, 'f', 1));
-                p.drawText(QRect(4, plot.bottom() - 14, 48, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(minY, 'f', 1));
-                const int ly = height() - 14;
-                const int cx = width() / 2;
-                p.setPen(QPen(QColor(16, 185, 129), 2.4)); p.drawLine(cx - 170, ly, cx - 150, ly);
-                p.setPen(MxFunctions::UiPalette::text());  p.drawText(cx - 145, ly + 4, QStringLiteral("期望轨迹 / mm"));
-                p.setPen(QPen(QColor(220, 38, 38), 1.8, Qt::DashLine)); p.drawLine(cx - 42, ly, cx - 22, ly);
-                p.setPen(MxFunctions::UiPalette::text());  p.drawText(cx - 17, ly + 4, QStringLiteral("初始实测轨迹"));
-                p.setPen(QPen(QColor(249, 115, 22), 2.2)); p.drawLine(cx + 82, ly, cx + 102, ly);
-                p.setPen(MxFunctions::UiPalette::text());  p.drawText(cx + 107, ly + 4, QStringLiteral("寻优后轨迹"));
+                residual(before,1);residual(after,2);
+                draw(3,"空间偏差 / mm    ·    进度 / %",difference,false);
             }
         };
 
@@ -880,7 +880,7 @@ namespace MxMotionUi
 
         auto* lblBatchStatus = new QLabel(QStringLiteral("就绪"), foldQueue);
         lblBatchStatus->setWordWrap(true);
-        lblBatchStatus->setStyleSheet(QStringLiteral("font-size:12px; color:%1;").arg(MxFunctions::UiPalette::textHex()));
+        lblBatchStatus->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::textHex()));
         foldQueue->addRow(lblBatchStatus);
         panel->addSection(foldQueue);
 
@@ -1385,6 +1385,11 @@ namespace MxMotionUi
             bool syncingUi = false;
 
             QVector<QVector3D> targetTrajectoryMm;
+            std::vector<MotionOcc::PathSample> targets;
+            QJsonObject solvedModel,solvedSettings,appliedModel;
+            OptimizationResult result;
+            bool hasResult=false;
+            bool stale=false;
             bool overlayTrajectory = true;
 
             QVector<OptDoeRow> doeRows;
@@ -1398,9 +1403,12 @@ namespace MxMotionUi
 
             bool hasRollbackSnapshot = false;
             MotionOcc::NativeMotionDocument rollbackDoc;
+            std::shared_ptr<MxGeo::AssemblyPositionSnapshot> rollbackAssembly;
             QPointer<MechMainWindow::mFramelessDialog> reportDlg;
         };
         auto st = std::make_shared<OptPanelSession>();
+        const auto storedStudy=m_motionDoc.root.value("motionData").toObject().value("designOptimization").toObject();
+        const auto cfg=storedStudy.value("config").toObject();
 
         // 自动提取候选设计变量辅助函数
         auto discoverVariablesFromDoc = [this]() -> QVector<OptDesignVariable> {
@@ -1479,7 +1487,25 @@ namespace MxMotionUi
             }
             return out;
         };
-        st->vars = discoverVariablesFromDoc();
+        for(const auto& item:storedStudy.value("variables").toArray()) {
+            const auto row=item.toObject();
+            OptDesignVariable dv;
+            dv.name=row.value("name").toString();dv.enabled=row.value("enabled").toBool(true);
+            dv.collection=row.value("collection").toString();
+            for(int k=0;k<=5;++k) if(optVarCollectionForKind(OptVarKind(k))==dv.collection) dv.kind=OptVarKind(k);
+            dv.entityId=row.value("entityId").toInt(-1);dv.fieldPath=row.value("fieldPath").toString();
+            dv.unit=row.value("unit").toString();
+            dv.initialValue=row.value("initialValue").toDouble();dv.lowerBound=row.value("lowerBound").toDouble();
+            dv.upperBound=row.value("upperBound").toDouble();
+            const auto links=row.value("linkedTargets").toArray();
+            if(!links.isEmpty()) {
+                const auto linked=links.at(0).toObject();
+                if(linked.value("collection")==dv.collection && linked.value("fieldPath")==dv.fieldPath)
+                    dv.linkedEntityId=linked.value("entityId").toInt(-1);
+            }
+            if(dv.lowerBound<=dv.upperBound) st->vars.push_back(dv);
+        }
+        if(st->vars.isEmpty()) st->vars=discoverVariablesFromDoc();
 
         // -------------------- 顶部：求解方案 + 五阶段分段导航条 --------------------
         auto* topSec = new MechMainWindow::FoldSection(QStringLiteral("分析阶段与方案"), panel->bodyWidget());
@@ -1494,7 +1520,7 @@ namespace MxMotionUi
             cmbScenario->addItem(QStringLiteral("默认求解方案"), m_activeScenarioId >= 0 ? m_activeScenarioId : 0);
         else
         {
-            const int sIdx = cmbScenario->findData(m_activeScenarioId);
+            const int sIdx = cmbScenario->findData(cfg.value("scenarioId").toInt(m_activeScenarioId));
             cmbScenario->setCurrentIndex(sIdx >= 0 ? sIdx : 0);
         }
         topSec->addRow(QStringLiteral("求解方案:"), cmbScenario);
@@ -1512,7 +1538,7 @@ namespace MxMotionUi
             {"目标", "主考核指标及传动角、空间轨迹、剩余能力、频域减振约束"},
             {"试验", "拉丁超立方 LHS 与正交试验表 OA 试验设计"},
             {"灵敏", "归一化差分参数灵敏度与龙卷风图"},
-            {"寻优", "Nelder-Mead / Powell 约束寻优、参数写回与五页签报告窗"}
+            {"寻优", "按约束寻优、查看方案对比与写回参数"}
         };
         const int btnH = MxFunctions::UiMetrics::controlHeight();
         QVector<QPushButton*> stageBtns;
@@ -1593,9 +1619,6 @@ namespace MxMotionUi
         layVars->addWidget(foldVarList);
 
         auto* foldVarEdit = new MechMainWindow::FoldSection(QStringLiteral("参数绑定与边界"), pageVars);
-        auto* edtVarName = new QLineEdit(foldVarEdit);
-        edtVarName->setMinimumWidth(44);
-        edtVarName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         auto* cmbVarKind = makeCompactCombo(foldVarEdit);
         for (int k = 0; k <= static_cast<int>(OptVarKind::ControllerGain); ++k)
             cmbVarKind->addItem(optVarKindLabel(static_cast<OptVarKind>(k)), k);
@@ -1616,7 +1639,6 @@ namespace MxMotionUi
         initValLay->addWidget(spVarInit, 1);
         initValLay->addWidget(btnReadVal, 0);
 
-        foldVarEdit->addRow(QStringLiteral("变量名称:"), edtVarName);
         foldVarEdit->addRow(QStringLiteral("参数类别:"), cmbVarKind);
         foldVarEdit->addRow(QStringLiteral("关联对象:"), cmbVarEntity);
         foldVarEdit->addRow(QStringLiteral("绑定分量:"), cmbVarField);
@@ -1637,27 +1659,64 @@ namespace MxMotionUi
         auto* foldPrimaryObj = new MechMainWindow::FoldSection(QStringLiteral("主优化考核指标"), pageObj);
         auto* cmbObjective = makeCompactCombo(foldPrimaryObj);
         cmbObjective->setObjectName(QStringLiteral("mxOptObjectiveCombo"));
-        cmbObjective->addItem(QStringLiteral("最小化运动副峰值约束反力 / 综合目标"), 0);
+        cmbObjective->addItem(QStringLiteral("最小化运动副峰值反力 / N"), 0);
         cmbObjective->addItem(QStringLiteral("最小化活动构件质心峰值加速度 / mm/s²"), 1);
-        cmbObjective->addItem(QStringLiteral("最大化活动构件最大运动行程 / mm"),     2);
+        cmbObjective->addItem(QStringLiteral("最大化选定作动器行程"),     2);
         cmbObjective->addItem(QStringLiteral("最大化空间最小传动角 / °"),           3);
         cmbObjective->addItem(QStringLiteral("最小化空间目标轨迹误差 RMSE / mm"),    4);
-        foldPrimaryObj->addRow(QStringLiteral("优化目标:"), cmbObjective);
+        cmbObjective->addItem("最小化运动副峰值反力矩 / N·mm",5);
+        cmbObjective->addItem("最小化测量上峰值",6);
+        cmbObjective->addItem("最大化测量下峰值",7);
+        cmbObjective->setCurrentIndex(std::clamp(cfg.value("objectiveIndex").toInt(),0,cmbObjective->count()-1));
+        foldPrimaryObj->addRow("优化目标",cmbObjective);
+        auto* studySensor=makeCompactCombo(foldPrimaryObj);
+        studySensor->setObjectName("mxStudySensor");
+        studySensor->addItem("未选择",-1);
+        for(const auto& item:m_motionDoc.collection("sensors")) {
+            auto row=item.toObject();
+            if(!row.value("enabled").toBool(true) || row.value("componentMode")=="All") continue;
+            int id=row.value("id").toInt();
+            studySensor->addItem(QString("S%1 · %2").arg(id).arg(row.value("name").toString()),id);
+        }
+        studySensor->setCurrentIndex(std::max(0,studySensor->findData(cfg.value("sensorId").toInt(-1))));
+        foldPrimaryObj->addRow("标量测量",studySensor);
+        auto* limitSensor=new QCheckBox("全程限制测量范围",foldPrimaryObj);
+        limitSensor->setChecked(cfg.value("boundSensor").toBool());
+        foldPrimaryObj->addRow(limitSensor);
+        auto* sensorMin=makeCompactDoubleSpin(-1.e12,1.e12,6,cfg.value("sensorMin").toDouble(),{},foldPrimaryObj);
+        auto* sensorMax=makeCompactDoubleSpin(-1.e12,1.e12,6,cfg.value("sensorMax").toDouble(1000.),{},foldPrimaryObj);
+        foldPrimaryObj->addRow("下限",sensorMin);foldPrimaryObj->addRow("上限",sensorMax);
+        auto showSensorUnit=[=] {
+            QString unit;
+            const QString key="S"+QString::number(studySensor->currentData().toInt());
+            for(const auto& item:MotionOcc::physicalInputVariables(m_motionDoc,true)) if(item.key==key) unit=item.unit;
+            sensorMin->setSuffix(unit.isEmpty()?QString():" "+unit);
+            sensorMax->setSuffix(unit.isEmpty()?QString():" "+unit);
+            sensorMin->setEnabled(limitSensor->isChecked()); sensorMax->setEnabled(limitSensor->isChecked());
+        };
+        connect(studySensor,qOverload<int>(&QComboBox::currentIndexChanged),panel,showSensorUnit);
+        connect(limitSensor,&QCheckBox::toggled,panel,showSensorUnit);
+        showSensorUnit();
         layObj->addWidget(foldPrimaryObj);
 
         // 1) 防死点与空间传动角
         auto* foldTrans = new MechMainWindow::FoldSection(QStringLiteral("防死点与空间传动角"), pageObj);
         foldTrans->setCheckable(true);
-        foldTrans->setChecked(true);
+        foldTrans->setChecked(cfg.value("enableTransmissionCheck").toBool(false));
         auto* cmbJointA  = makeCompactCombo(foldTrans);
         auto* cmbJointB  = makeCompactCombo(foldTrans);
         auto* cmbJointO4 = makeCompactCombo(foldTrans);
-        populateJointCombo(cmbJointA,  m_motionDoc, 1);
-        populateJointCombo(cmbJointB,  m_motionDoc, 2);
-        populateJointCombo(cmbJointO4, m_motionDoc, 3);
+        populateJointCombo(cmbJointA,m_motionDoc,cfg.value("couplerJointAId").toInt(1));
+        populateJointCombo(cmbJointB,m_motionDoc,cfg.value("sharedJointBId").toInt(2));
+        populateJointCombo(cmbJointO4,m_motionDoc,cfg.value("followerPivotJointO4Id").toInt(3));
         auto* spMinGamma    = makeCompactDoubleSpin(0.0, 89.0, 1, 40.0, QStringLiteral(" °"), foldTrans);
-        auto* spMinSigma    = makeCompactDoubleSpin(0.0, 10.0, 3, 0.12, QString(), foldTrans);
+        auto* spMinSigma    = makeCompactDoubleSpin(0.0, 1.0, 4, 0.12, QString(), foldTrans);
         auto* spWeightTrans = makeCompactDoubleSpin(0.0, 100.0, 2, 1.5, QString(), foldTrans);
+        spMinGamma->setObjectName("mxStudyMinAngle");
+        spMinGamma->setValue(cfg.value("minAllowedTransmissionDeg").toDouble(40.));
+        spMinSigma->setValue(cfg.value("minAllowedSingularValue").toDouble(.12));
+        spMinSigma->setToolTip("单位杆向量 BA、BO4 构成的两列矩阵的最小奇异值。共线为 0，垂直为 1。");
+        spWeightTrans->setValue(cfg.value("weightTransmission").toDouble(1.5));
         foldTrans->addRow(QStringLiteral("连杆前铰A:"),  cmbJointA);
         foldTrans->addRow(QStringLiteral("公共铰点B:"),  cmbJointB);
         foldTrans->addRow(QStringLiteral("机架支座O4:"), cmbJointO4);
@@ -1669,7 +1728,7 @@ namespace MxMotionUi
         // 2) 空间目标轨迹拟合
         auto* foldTraj = new MechMainWindow::FoldSection(QStringLiteral("空间目标轨迹拟合"), pageObj);
         foldTraj->setCheckable(true);
-        foldTraj->setChecked(true);
+        foldTraj->setChecked(cfg.value("enableTrajectoryFit").toBool(false));
         auto* cmbTargetMarker = makeCompactCombo(foldTraj);
         for (const auto& mv : m_motionDoc.collection(QStringLiteral("markers")))
         {
@@ -1681,10 +1740,25 @@ namespace MxMotionUi
             cmbTargetMarker->addItem(QStringLiteral("首活动构件质心"), -1);
         auto* cmbTrajMode = makeCompactCombo(foldTraj);
         cmbTrajMode->addItem(QStringLiteral("三维位置 · mm"), false);
-        cmbTrajMode->addItem(QStringLiteral("位置与姿态 · mm, °"), true);
+        cmbTrajMode->setItemText(0,"按时间进度匹配位置");
+        const int storedMarker=cmbTargetMarker->findData(cfg.value("targetMarkerId").toInt(-1));
+        if(storedMarker>=0) cmbTargetMarker->setCurrentIndex(storedMarker);
         auto* spMaxPosErr  = makeCompactDoubleSpin(0.01, 1000.0, 2, 3.0, QStringLiteral(" mm"), foldTraj);
         auto* spWeightTraj = makeCompactDoubleSpin(0.0, 100.0, 2, 2.5, QString(), foldTraj);
         auto* lblTrajCount = new QLabel(QStringLiteral("未导入"), foldTraj);
+
+        spMaxPosErr->setValue(cfg.value("maxAllowedPosRmseMm").toDouble(3.));
+        spWeightTraj->setValue(cfg.value("weightTrajectory").toDouble(2.5));
+        auto refreshTargets=[=] {
+            st->targetTrajectoryMm.clear();
+            for(const auto& p:st->targets) st->targetTrajectoryMm.push_back(QVector3D(p.positionMm[0],p.positionMm[1],p.positionMm[2]));
+            lblTrajCount->setText(st->targets.empty()?QStringLiteral("未导入"):QString("已载入 %1 点").arg(st->targets.size()));
+        };
+        for(const auto& v:cfg.value("targetTrajectory").toArray()) {
+            const auto o=v.toObject(),p=o.value("position").toObject();
+            st->targets.push_back({o.value("progress").toDouble(),{p["x"].toDouble(),p["y"].toDouble(),p["z"].toDouble()}});
+        }
+        refreshTargets();
 
         auto* trajBtnRow = new QWidget(foldTraj);
         auto* trajBtnLay = new QHBoxLayout(trajBtnRow);
@@ -1708,11 +1782,24 @@ namespace MxMotionUi
         foldTraj->addRow(QStringLiteral("期望曲线:"),   lblTrajCount);
         foldTraj->addRow(trajBtnRow);
         layObj->addWidget(foldTraj);
+        auto* avoid=new MechMainWindow::FoldSection("测点路径禁入球",pageObj);
+        avoid->setCheckable(true);avoid->setChecked(cfg.value("avoidSphere").toBool());
+        auto* center=new MxUi::MxPointPickerWidget("球心","模型拾取",avoid);
+        center->setApplyButtonVisible(false);
+        center->setCoordinate(readVec3Json(cfg.value("obstacleCenter")));
+        auto* radius=makeCompactDoubleSpin(.001,1.e8,3,cfg.value("exclusionRadiusMm").toDouble(10.)," mm",avoid);
+        auto* avoidMarker=makeCompactCombo(avoid);
+        for(int i=0;i<cmbTargetMarker->count();++i) avoidMarker->addItem(cmbTargetMarker->itemText(i),cmbTargetMarker->itemData(i));
+        avoidMarker->setCurrentIndex(cmbTargetMarker->currentIndex());
+        connect(avoidMarker,qOverload<int>(&QComboBox::currentIndexChanged),cmbTargetMarker,&QComboBox::setCurrentIndex);
+        connect(cmbTargetMarker,qOverload<int>(&QComboBox::currentIndexChanged),avoidMarker,&QComboBox::setCurrentIndex);
+        avoid->addRow("追踪测点",avoidMarker);avoid->addRow(center);avoid->addRow("禁入半径",radius);
+        layObj->addWidget(avoid);
 
         // 3) 作动器剩余能力约束
         auto* foldAct = new MechMainWindow::FoldSection(QStringLiteral("作动器剩余能力约束"), pageObj);
         foldAct->setCheckable(true);
-        foldAct->setChecked(true);
+        foldAct->setChecked(cfg.value("enableActuatorCapability").toBool(false));
         auto* cmbActType = makeCompactCombo(foldAct);
         cmbActType->addItem(QStringLiteral("关节驱动"),   QStringLiteral("drives"));
         cmbActType->addItem(QStringLiteral("电液 EHA"),   QStringLiteral("ehaActuators"));
@@ -1742,15 +1829,35 @@ namespace MxMotionUi
                 cmbSecondaryAct->addItem(nm, aid);
             }
             if (cmbPrimaryAct->count() == 0)
-                cmbPrimaryAct->addItem(QStringLiteral("自动匹配首作动器"), -1);
+                cmbPrimaryAct->addItem(QStringLiteral("该类没有可用作动器"), -1);
         };
         repopulateActuatorCombos();
         connect(cmbActType, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { repopulateActuatorCombos(); });
 
+        cmbActType->setCurrentIndex(std::max(0,cmbActType->findData(cfg.value("actuatorKind").toString("drives"))));
+        if(cfg.contains("primaryActuator")) cmbPrimaryAct->setCurrentIndex(cmbPrimaryAct->findData(cfg.value("primaryActuator").toInt(-1)));
+        cmbSecondaryAct->setCurrentIndex(std::max(0,cmbSecondaryAct->findData(cfg.value("secondaryActuator").toInt(-1))));
+        auto actuatorUnits=[=] {
+            const QString kind=cmbActType->currentData().toString();
+            const auto act=m_motionDoc.entity(kind,comboInt(cmbPrimaryAct,-1));
+            const bool rot=kind=="hydraulicMotors" || (kind=="drives" && act.value("motionType")=="Rotation");
+            for(auto* control:{spRatedEffort,spJamLoad}) control->setSuffix(rot?" N·m":" N");
+            spMaxStroke->setSuffix(rot?" °":" mm");
+        };
+        connect(cmbPrimaryAct,qOverload<int>(&QComboBox::currentIndexChanged),panel,actuatorUnits);
+        actuatorUnits();
+        if(cfg.contains("ratedEffortDisplay")) spRatedEffort->setValue(cfg.value("ratedEffortDisplay").toDouble());
+        else if(cfg.contains("ratedEffort")) spRatedEffort->setValue(cfg.value("ratedEffort").toDouble()*(spRatedEffort->suffix().contains("·")?.001:1.));
+        spMaxStroke->setValue(cfg.value("maxStroke").toDouble(180.));
+        spRatedPower->setValue(cfg.value("ratedPowerW").toDouble(550.));
+        spMinMargin->setValue(cfg.value("minMargin").toDouble(15.));
+        chkDegraded->setText("从额定载荷扣除卡阻阻力");
+        chkDegraded->setToolTip("用于静态余量校核，不向运动方程追加阻力。");
+        chkDegraded->setChecked(cfg.value("degraded").toBool());spJamLoad->setValue(cfg.value("jamLoad").toDouble());
         foldAct->addRow(QStringLiteral("作动类型:"),   cmbActType);
         foldAct->addRow(QStringLiteral("主作动器:"),   cmbPrimaryAct);
         foldAct->addRow(QStringLiteral("冗余副通道:"), cmbSecondaryAct);
-        foldAct->addRow(QStringLiteral("降级工况:"),   chkDegraded);
+        foldAct->addRow(QStringLiteral("余量扣减"),   chkDegraded);
         foldAct->addRow(QStringLiteral("卡阻阻力:"),   spJamLoad);
         foldAct->addRow(QStringLiteral("额定载荷:"),   spRatedEffort);
         foldAct->addRow(QStringLiteral("额定功率:"),   spRatedPower);
@@ -1871,7 +1978,7 @@ namespace MxMotionUi
         foldSensCfg->addRow(btnRunSens);
         laySens->addWidget(foldSensCfg);
 
-        auto* foldSensChart = new MechMainWindow::FoldSection(QStringLiteral("归一化灵敏度龙卷风图"), pageSens);
+        auto* foldSensChart = new MechMainWindow::FoldSection(QStringLiteral("灵敏度"), pageSens);
         auto* tornadoChart = new OptTornadoChartWidget(foldSensChart);
         tornadoChart->setObjectName(QStringLiteral("mxOptTornadoCanvas"));
         foldSensChart->addRow(tornadoChart);
@@ -1899,15 +2006,53 @@ namespace MxMotionUi
         layOpt->setContentsMargins(0, 0, 0, 0);
         layOpt->setSpacing(MxFunctions::UiMetrics::foldSideGap());
 
-        auto* foldOptSolver = new MechMainWindow::FoldSection(QStringLiteral("非线性寻优求解"), pageOpt);
+        auto* resultInfo=new MechMainWindow::FoldSection("最近一次寻优",pageOpt);
+        auto* resultSummary=new QLabel(resultInfo);
+        resultSummary->setObjectName("mxOptimizationResultSummary");
+        resultSummary->setTextFormat(Qt::PlainText);
+        resultSummary->setWordWrap(true);
+        resultSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        resultSummary->setMinimumHeight(resultSummary->fontMetrics().lineSpacing()*4+6);
+        auto* showComparison=new QPushButton("原方案与候选方案…",resultInfo);
+        showComparison->setObjectName("mxOptimizationComparisonBtn");
+        resultInfo->addRow(resultSummary);resultInfo->addRow(showComparison);
+        layOpt->addWidget(resultInfo);resultInfo->hide();
+        auto* foldOptSolver = new MechMainWindow::FoldSection(QStringLiteral("寻优设置"), pageOpt);
         auto* cmbOptAlgo = makeCompactCombo(foldOptSolver);
         cmbOptAlgo->addItem(QStringLiteral("Nelder-Mead 单纯形法"), 0);
-        cmbOptAlgo->addItem(QStringLiteral("Powell 共轭方向法"),    1);
+        cmbOptAlgo->addItem(QStringLiteral("有界坐标搜索"),    1);
         auto* spMaxIters = makeCompactIntSpin(2, 500, 24, foldOptSolver);
         auto* spFuncTol  = makeCompactDoubleSpin(1.0e-8, 1.0, 6, 1.0e-4, QString(), foldOptSolver);
         auto* chkWarmLhs = new QCheckBox(QStringLiteral("LHS 热启动"), foldOptSolver);
-        chkWarmLhs->setChecked(true);
+        chkWarmLhs->setChecked(cfg.value("warmStartFromDoe").toBool(true));
+        const auto showWarmCount=[chkWarmLhs](int sampleCount) {
+            chkWarmLhs->setText(QStringLiteral("LHS 热启动 · %1 组").arg(std::clamp(sampleCount,2,12)));
+        };
+        chkWarmLhs->setToolTip("按试验设计样本数分层取初值，最多 12 组。每个变量的各区间各取一次。");
+        connect(spDoeSamples,qOverload<int>(&QSpinBox::valueChanged),chkWarmLhs,showWarmCount);
+        showWarmCount(spDoeSamples->value());
+        spMaxIters->setValue(cfg.value("maxIterations").toInt(24));
+        spFuncTol->setValue(cfg.value("functionTolerance").toDouble(1.e-4));
+        spSensPerturb->setValue(100*cfg.value("sensitivityPerturbRatio").toDouble(.02));
+        foldVib->setChecked(cfg.value("vibEnabled").toBool(false));
+        cmbVibOp->setCurrentIndex(cfg.value("vibOp").toInt());cmbVibIn->setCurrentIndex(cfg.value("vibIn").toInt());
+        cmbVibOut->setCurrentIndex(cfg.value("vibOut").toInt());
+        spVibFMin->setValue(cfg.value("vibMinHz").toDouble(5.));spVibFMax->setValue(cfg.value("vibMaxHz").toDouble(200.));
+        spMaxPeakDb->setValue(cfg.value("maxPeakDb").toDouble(-3.));spWeightVib->setValue(cfg.value("weightVib").toDouble(2.));
+        spTargetExcF->setValue(cfg.value("excitationHz").toDouble());spMinFreqSep->setValue(cfg.value("minSeparation").toDouble(15.));
+        spDoeSamples->setValue(cfg.value("doeSampleCount").toInt(16));
+        spDoeSeed->setValue(cfg.value("randomSeed").toInt(2026));
+        cmbOptAlgo->setCurrentIndex(cfg.value("algorithm")=="Coordinate" || cfg.value("algorithm")=="Powell"?1:0);
+        cmbDoeMethod->setCurrentIndex(cfg.value("doeMethod")=="OA" || cfg.value("doeMethod")=="Orthogonal"?1:0);
 
+        auto* btnCheck=new QPushButton("评估初值",foldOptSolver);
+        auto* btnSaveCfg=new QPushButton("保存寻优设置",foldOptSolver);
+        btnCheck->setObjectName("mxStudyEvaluate");btnSaveCfg->setObjectName("mxSaveStudy");
+        auto* checkRow=new QWidget(foldOptSolver);
+        auto* checkLayout=new QHBoxLayout(checkRow);
+        checkLayout->setContentsMargins(0,0,0,0);checkLayout->setSpacing(6);
+        checkLayout->addWidget(btnCheck);checkLayout->addWidget(btnSaveCfg);
+        foldOptSolver->addRow(checkRow);
         auto* btnRunOpt = new QPushButton(QStringLiteral("开始寻优"), foldOptSolver);
         btnRunOpt->setObjectName(QStringLiteral("mxOptExecuteBtn"));
         btnRunOpt->setToolTip(QStringLiteral("启动后台多目标非线性参数自动寻优求解"));
@@ -1919,9 +2064,14 @@ namespace MxMotionUi
         barOpt->setFixedHeight(14);
         barOpt->setVisible(false);
 
-        auto* lblOptStatus = new QLabel(QStringLiteral("就绪"), foldOptSolver);
+        auto* lblOptStatus = new QLabel(QStringLiteral("暂无寻优结果"), foldOptSolver);
+        lblOptStatus->setToolTip("在变量和目标中设置条件，再单击开始寻优。");
         lblOptStatus->setObjectName(QStringLiteral("mxOptBestSummaryLbl"));
         lblOptStatus->setWordWrap(true);
+        lblOptStatus->setMinimumHeight(lblOptStatus->fontMetrics().lineSpacing()*2+6);
+        lblOptStatus->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        lblOptStatus->setTextFormat(Qt::PlainText);
+        lblOptStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
         foldOptSolver->addRow(QStringLiteral("寻优算法:"),   cmbOptAlgo);
         foldOptSolver->addRow(QStringLiteral("最大迭代步:"), spMaxIters);
@@ -1943,6 +2093,10 @@ namespace MxMotionUi
         tblCompare->setHorizontalHeaderLabels({
             QStringLiteral("关键指标"), QStringLiteral("初始"), QStringLiteral("最优")
         });
+        tblCompare->setObjectName("mxOptMetricTable");
+        tblCompare->verticalHeader()->hide();
+        tblCompare->horizontalHeader()->setMinimumSectionSize(38);
+        tblCompare->horizontalHeader()->setStretchLastSection(false);
         tblCompare->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         tblCompare->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         tblCompare->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
@@ -1991,7 +2145,8 @@ namespace MxMotionUi
                 stageBtns[clamped]->setChecked(true);
         };
         connect(pageBtnGroup, QOverload<int>::of(&QButtonGroup::buttonClicked), panel, switchStage);
-        switchStage(initialMode == 2 ? 4 : (initialMode == 1 ? 3 : std::clamp(initialMode, 0, 4)));
+        pageStack->setObjectName("mxOptimizationPages");
+        switchStage(std::clamp(initialMode,0,4));
 
         // -------------------- 变量表与绑定编辑器联动 --------------------
         auto populateBindingCombosForKind = [=](OptVarKind kind, int selEntity, const QString& selField, int selLinked) {
@@ -2087,7 +2242,6 @@ namespace MxMotionUi
             st->syncingUi = true;
             st->selectedVarIdx = row;
             const auto& v = st->vars[row];
-            edtVarName->setText(v.name);
             cmbVarKind->setCurrentIndex(static_cast<int>(v.kind));
             populateBindingCombosForKind(v.kind, v.entityId, v.fieldPath, v.linkedEntityId);
             spVarMin->setValue(v.lowerBound);
@@ -2100,7 +2254,6 @@ namespace MxMotionUi
             if (st->syncingUi || st->selectedVarIdx < 0 || st->selectedVarIdx >= st->vars.size())
                 return;
             auto& v = st->vars[st->selectedVarIdx];
-            v.name = edtVarName->text().trimmed().isEmpty() ? v.name : edtVarName->text().trimmed();
             v.kind = static_cast<OptVarKind>(cmbVarKind->currentData().toInt());
             v.collection = optVarCollectionForKind(v.kind);
             v.entityId = comboInt(cmbVarEntity, -1);
@@ -2170,7 +2323,6 @@ namespace MxMotionUi
         connect(cmbVarEntity, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { commitEditorToSelectedVar(); });
         connect(cmbVarField,  qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { commitEditorToSelectedVar(); });
         connect(cmbVarLinked, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=](int) { commitEditorToSelectedVar(); });
-        connect(edtVarName, &QLineEdit::editingFinished, panel, commitEditorToSelectedVar);
         connect(spVarMin,  qOverload<double>(&QDoubleSpinBox::valueChanged), panel, [=](double) { commitEditorToSelectedVar(); });
         connect(spVarInit, qOverload<double>(&QDoubleSpinBox::valueChanged), panel, [=](double) { commitEditorToSelectedVar(); });
         connect(spVarMax,  qOverload<double>(&QDoubleSpinBox::valueChanged), panel, [=](double) { commitEditorToSelectedVar(); });
@@ -2226,25 +2378,13 @@ namespace MxMotionUi
             QFile f(p);
             if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
                 return;
-            QVector<QVector3D> loaded;
-            QTextStream ts(&f);
-            while (!ts.atEnd())
-            {
-                const QString ln = ts.readLine().trimmed();
-                if (ln.isEmpty() || ln.startsWith(QLatin1Char('#'))) continue;
-                const QStringList cols = ln.split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts);
-                if (cols.size() < 3) continue;
-                bool okX = false, okY = false, okZ = false;
-                // 支持 (t, x, y, z) 或 (x, y, z)
-                const int off = (cols.size() >= 4) ? 1 : 0;
-                const double x = cols[off].toDouble(&okX);
-                const double y = cols[off + 1].toDouble(&okY);
-                const double z = cols[off + 2].toDouble(&okZ);
-                if (okX && okY && okZ)
-                    loaded.push_back(QVector3D(float(x), float(y), float(z)));
+            std::vector<MotionOcc::PathSample> loaded;
+            QString issue;
+            if(!MotionOcc::parseStudyTargets(f.read(8*1024*1024+1),loaded,issue)) {
+                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow,"轨迹未导入",issue);
+                return;
             }
-            st->targetTrajectoryMm = std::move(loaded);
-            lblTrajCount->setText(QStringLiteral("已导入 · %1 点").arg(st->targetTrajectoryMm.size()));
+            st->targets=std::move(loaded);refreshTargets();foldTraj->setChecked(true);
             syncDualTrajectoryToViewport();
         });
         connect(btnViewportDualTr, &QPushButton::toggled, panel, [=](bool on) {
@@ -2257,249 +2397,67 @@ namespace MxMotionUi
             QVector<OptDesignVariable> act;
             for (const auto& v : st->vars)
                 if (v.enabled) act.push_back(v);
-            if (act.isEmpty() && !st->vars.isEmpty())
-                act.push_back(st->vars.front());
+
             return act;
         };
 
-        auto evaluateCandidate = [=](const QVector<OptDesignVariable>& activeVars,
-                                     const QVector<double>& xVec) -> OptEvalMetrics {
-            OptEvalMetrics m;
-            if (!m_host.assemblyDoc || !m_host.prototypeMeshes)
-                return m;
-
-            MotionOcc::NativeMotionDocument docTry = m_motionDoc;
-            for (int i = 0; i < activeVars.size() && i < xVec.size(); ++i)
-            {
-                const auto& v = activeVars[i];
-                writeEntityNumericField(docTry, v.collection, v.entityId, v.fieldPath, xVec[i]);
-                if (v.linkedEntityId >= 0 && v.linkedEntityId != v.entityId)
-                    writeEntityNumericField(docTry, v.collection, v.linkedEntityId, v.fieldPath, xVec[i]);
-            }
-
-            // 严格使用用户当前所选求解方案的真实 endTime 与 stepSize，不做任何人工 0.4s 截断
-            const int selectedScenId = comboInt(cmbScenario, m_activeScenarioId);
-            MotionOcc::NativeMotionInput prep;
-            MotionOcc::RigidResult res;
-            QString err;
-            if (!MxMotionCore::MxNextMotionBridge::prepareMotionInput(
-                    *m_host.assemblyDoc, *m_host.prototypeMeshes, docTry, selectedScenId, prep, err,
-                    {}, m_host.instanceMeshes, m_host.protoMeshExcludedNodes))
-                return m;
-            if (MotionOcc::solveNativeMotion(prep, res, err) != MotionOcc::SolveStatus::Completed || res.frames.size() < 2)
-                return m;
-
-            m.feasible = true;
-
-            // 1) 峰值反力 / 作动出力
-            for (const auto& ch : res.channels)
-            {
-                if (ch.variable == QLatin1String("ReactionForce") ||
-                    ch.variable == QLatin1String("ActuationForce") ||
-                    ch.variable == QLatin1String("ActuationTorque"))
-                {
-                    for (double v : ch.values)
-                    {
-                        m.peakReactionForce  = std::max(m.peakReactionForce, std::abs(v));
-                        m.peakActuatorEffort = std::max(m.peakActuatorEffort, std::abs(v));
-                    }
-                }
-            }
-
-            // 2) 质心峰值加速度、最大行程与追踪测点三维空间轨迹
-            int trackedBodyId = -1;
-            QVector3D trackedLocal(0, 0, 0);
-            const int mkId = comboInt(cmbTargetMarker, -1);
-            if (mkId >= 0)
-            {
-                const QJsonObject mo = docTry.entity(QStringLiteral("markers"), mkId);
-                trackedBodyId = mo.value(QStringLiteral("bodyId")).toInt(-1);
-                trackedLocal  = readVec3Json(mo.value(QStringLiteral("localPosition")));
-            }
-            if (trackedBodyId < 0)
-            {
-                for (const auto& bv : docTry.collection(QStringLiteral("bodies")))
-                {
-                    if (!bv.toObject().value(QStringLiteral("isFixed")).toBool(false))
-                    {
-                        trackedBodyId = bv.toObject().value(QStringLiteral("id")).toInt(-1);
-                        break;
-                    }
-                }
-            }
-
-            std::map<int, QVector3D> p0, prevV;
-            double prevT = res.frames.front().seconds;
-            for (std::size_t fi = 0; fi < res.frames.size(); ++fi)
-            {
-                const auto& fr = res.frames[fi];
-                const double dt = std::max(1.0e-5, fr.seconds - prevT);
-                for (const auto& bs : fr.bodies)
-                {
-                    const QVector3D p(float(bs.positionMm[0]), float(bs.positionMm[1]), float(bs.positionMm[2]));
-                    const QVector3D v(float(bs.velocityMmS[0]), float(bs.velocityMmS[1]), float(bs.velocityMmS[2]));
-                    if (fi == 0) { p0[bs.bodyId] = p; prevV[bs.bodyId] = v; }
-                    else
-                    {
-                        m.maxStrokeMm      = std::max(m.maxStrokeMm, double((p - p0[bs.bodyId]).length()));
-                        m.peakComAccelMmS2 = std::max(m.peakComAccelMmS2, double((v - prevV[bs.bodyId]).length()) / dt);
-                        prevV[bs.bodyId]   = v;
-                    }
-                    if (bs.bodyId == trackedBodyId)
-                        m.simulatedPathMm.push_back(p + trackedLocal * 0.1f);
-                }
-                prevT = fr.seconds;
-            }
-
-            // 3) 空间最小传动角（由三铰点连杆向量夹角评估）
-            const QVector3D pA  = readVec3Json(docTry.entity(QStringLiteral("joints"), comboInt(cmbJointA,  1)).value(QStringLiteral("origin")));
-            const QVector3D pB  = readVec3Json(docTry.entity(QStringLiteral("joints"), comboInt(cmbJointB,  2)).value(QStringLiteral("origin")));
-            const QVector3D pO4 = readVec3Json(docTry.entity(QStringLiteral("joints"), comboInt(cmbJointO4, 3)).value(QStringLiteral("origin")));
-            const QVector3D u1 = pA - pB;
-            const QVector3D u2 = pO4 - pB;
-            if (u1.length() > 1.0e-3f && u2.length() > 1.0e-3f)
-            {
-                const double cosAng = std::clamp(double(QVector3D::dotProduct(u1.normalized(), u2.normalized())), -1.0, 1.0);
-                double angDeg = std::acos(cosAng) * (180.0 / 3.14159265358979323846);
-                if (angDeg > 90.0) angDeg = 180.0 - angDeg;
-                m.minTransmissionDeg = std::clamp(angDeg, 5.0, 89.5);
-                m.minSingularValue   = std::sin(m.minTransmissionDeg * 3.14159265358979323846 / 180.0);
-            }
-
-            // 4) 空间目标轨迹误差 RMSE
-            if (!st->targetTrajectoryMm.isEmpty() && !m.simulatedPathMm.isEmpty())
-            {
-                double sumSq = 0.0;
-                const int nT = st->targetTrajectoryMm.size();
-                for (int i = 0; i < nT; ++i)
-                {
-                    const int si = std::clamp(static_cast<int>(std::round(double(i) / std::max(1, nT - 1) * (m.simulatedPathMm.size() - 1))),
-                                              0, m.simulatedPathMm.size() - 1);
-                    const double d = double((m.simulatedPathMm[si] - st->targetTrajectoryMm[i]).length());
-                    sumSq += d * d;
-                }
-                m.trajectoryRmseMm = std::sqrt(sumSq / nT);
-            }
-
-            // 5) 作动器剩余能力裕度
-            const double ratedEff = std::max(1.0e-3, spRatedEffort->value());
-            const double effLoad  = m.peakActuatorEffort + (chkDegraded->isChecked() ? std::abs(spJamLoad->value()) : 0.0);
-            m.effortMarginPct = ((ratedEff - effLoad) / ratedEff) * 100.0;
-            m.strokeMarginPct = ((std::max(1.0, spMaxStroke->value()) - m.maxStrokeMm) / std::max(1.0, spMaxStroke->value())) * 100.0;
-
-            // 6) 可选频域减振与隔振约束
-            if (foldVib->isChecked())
-            {
-                MotionOcc::LinearizationConfig lCfg;
-                lCfg.operatingPointMode = static_cast<MotionOcc::LinearizationOperatingPointMode>(cmbVibOp->currentData().toInt());
-                if (!discIns.isEmpty())
-                    lCfg.selectedInputs.push_back(discIns[std::clamp(cmbVibIn->currentData().toInt(), 0, discIns.size() - 1)]);
-                if (!discOuts.isEmpty())
-                    lCfg.selectedOutputs.push_back(discOuts[std::clamp(cmbVibOut->currentData().toInt(), 0, discOuts.size() - 1)]);
-
-                MotionOcc::LinearizedStateSpaceResult ss;
-                if (MotionOcc::MotionLinearizationEngine::compute(prep, lCfg, ss, err, &res))
-                {
-                    if (!ss.modes.isEmpty())
-                        m.vibFirstNatFreqHz = ss.modes.front().undampedFreqHz;
-                    MotionOcc::FrequencyResponseConfig fCfg;
-                    fCfg.freqMinHz = std::max(0.05, spVibFMin->value());
-                    fCfg.freqMaxHz = std::max(fCfg.freqMinHz + 1.0, spVibFMax->value());
-                    fCfg.numPoints = 60;
-                    MotionOcc::FrequencyResponseResult frf;
-                    if (!ss.inputKeys.isEmpty() && !ss.outputKeys.isEmpty() &&
-                        MotionOcc::MotionLinearizationEngine::computeFrequencyResponse(ss, fCfg, frf, err) &&
-                        !frf.frequenciesHz.empty() && !frf.H.empty())
-                    {
-                        m.hasVibration = true;
-                        m.vibBandPeakDb = -200.0;
-                        for (std::size_t k = 0; k < frf.frequenciesHz.size(); ++k)
-                        {
-                            const double f = frf.frequenciesHz[k];
-                            const double db = 20.0 * std::log10(std::max(1.0e-9, std::abs(frf.H[k](0, 0))));
-                            m.vibFreqHz.push_back(f);
-                            m.vibMagDb.push_back(db);
-                            if (f >= spVibFMin->value() && f <= spVibFMax->value() && db > m.vibBandPeakDb)
-                            {
-                                m.vibBandPeakDb = db;
-                                m.vibPeakFreqHz = f;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 7) 综合目标函数 J 与工程约束罚项计算
-            const int objKind = cmbObjective->currentData().toInt();
-            double J = 0.0;
-            if (objKind == 1)      J = m.peakComAccelMmS2;
-            else if (objKind == 2) J = -m.maxStrokeMm;
-            else if (objKind == 3) J = -m.minTransmissionDeg;
-            else if (objKind == 4) J = m.trajectoryRmseMm;
-            else                   J = (m.peakReactionForce > 0.0) ? m.peakReactionForce : m.peakComAccelMmS2;
-
-            if (foldTrans->isChecked() && m.minTransmissionDeg < spMinGamma->value())
-                J += spWeightTrans->value() * 50.0 * (spMinGamma->value() - m.minTransmissionDeg);
-            if (foldTraj->isChecked() && !st->targetTrajectoryMm.isEmpty())
-                J += spWeightTraj->value() * m.trajectoryRmseMm;
-            if (foldAct->isChecked() && m.effortMarginPct < spMinMargin->value())
-                J += 20.0 * (spMinMargin->value() - m.effortMarginPct);
-            if (foldVib->isChecked() && m.hasVibration && m.vibBandPeakDb > spMaxPeakDb->value())
-                J += spWeightVib->value() * 30.0 * (m.vibBandPeakDb - spMaxPeakDb->value());
-
-            m.objective = J;
-            return m;
-        };
-
-        auto refreshCompareTable = [=] {
-            QStringList labels{
-                QStringLiteral("综合目标 J"),
-                QStringLiteral("峰值加速度 / mm/s²"),
-                QStringLiteral("最小传动角 / °"),
-                QStringLiteral("奇异值裕度"),
-                QStringLiteral("轨迹误差 / mm"),
-                QStringLiteral("峰值载荷 / N·m"),
-                QStringLiteral("载荷余量 / %")
+        auto refreshCompareTable = [=](const OptEvalMetrics* preview=nullptr) {
+            const bool has=preview?preview->calculated:st->hasBest;
+            const auto& m0=preview?*preview:st->initMetrics;
+            const auto& m1=preview?*preview:st->bestMetrics;
+            QStringList labels,iVals,bVals;
+            auto add=[&](QString text,auto value) {
+                labels<<text;
+                iVals<<(has && m0.calculated?QString::number(value(m0),'g',7):QStringLiteral("—"));
+                bVals<<(has && m1.calculated?QString::number(value(m1),'g',7):QStringLiteral("—"));
             };
-            const bool has = st->hasBest;
-            const auto& m0 = st->initMetrics;
-            const auto& m1 = st->bestMetrics;
-            QStringList iVals = has ? QStringList{
-                QString::number(m0.objective, 'g', 4),
-                QString::number(m0.peakComAccelMmS2, 'f', 1),
-                QString::number(m0.minTransmissionDeg, 'f', 1),
-                QString::number(m0.minSingularValue, 'f', 3),
-                QString::number(m0.trajectoryRmseMm, 'f', 2),
-                QString::number(m0.peakActuatorEffort, 'f', 1),
-                QString::number(m0.effortMarginPct, 'f', 1)
-            } : QStringList{"--", "--", "--", "--", "--", "--", "--"};
-
-            QStringList bVals = has ? QStringList{
-                QString::number(m1.objective, 'g', 4),
-                QString::number(m1.peakComAccelMmS2, 'f', 1),
-                QString::number(m1.minTransmissionDeg, 'f', 1),
-                QString::number(m1.minSingularValue, 'f', 3),
-                QString::number(m1.trajectoryRmseMm, 'f', 2),
-                QString::number(m1.peakActuatorEffort, 'f', 1),
-                QString::number(m1.effortMarginPct, 'f', 1)
-            } : QStringList{"--", "--", "--", "--", "--", "--", "--"};
-
-            if (foldVib->isChecked() || m1.hasVibration)
-            {
-                labels << QStringLiteral("频带峰值增益 / dB") << QStringLiteral("一阶固有频率 / Hz");
-                iVals  << (m0.hasVibration ? QString::number(m0.vibBandPeakDb, 'f', 2) : QStringLiteral("--"))
-                       << (m0.vibFirstNatFreqHz > 0.0 ? QString::number(m0.vibFirstNatFreqHz, 'f', 2) : QStringLiteral("--"));
-                bVals  << (m1.hasVibration ? QString::number(m1.vibBandPeakDb, 'f', 2) : QStringLiteral("--"))
-                       << (m1.vibFirstNatFreqHz > 0.0 ? QString::number(m1.vibFirstNatFreqHz, 'f', 2) : QStringLiteral("--"));
+            if(st->hasResult && !preview) {
+                const auto& r=st->result;
+                for(int i=0;i<r.variables.size();++i) {
+                    const auto v=r.variables.at(i).toObject();
+                    labels<<v["name"].toString()+" / "+v["unit"].toString();
+                    iVals<<QString::number(r.initialValues.value(i),'g',6);
+                    bVals<<QString::number(r.values.value(i),'g',6);
+                }
             }
-
+            if(m0.hasSensor && m1.hasSensor) add("最大值 / "+m1.sensorUnit,[](const auto& m){return m.sensorMax;});
+            add("目标值",[](const auto& m){return m.objective;});
+            add("反力峰值 / N",[](const auto& m){return m.peakReactionForce;});
+            add("反力矩峰值 / N·mm",[](const auto& m){return m.peakTorqueNmm;});
+            add("峰值加速度 / mm/s²",[](const auto& m){return m.peakComAccelMmS2;});
+            if(m0.hasTransmission || m1.hasTransmission) {
+                add("最小传动角 / °",[](const auto& m){return m.minTransmissionDeg;});
+                add("最小角时刻 / s",[](const auto& m){return m.timeMin;});
+                add("两杆最小奇异值",[](const auto& m){return m.minSingularValue;});
+            }
+            if(m1.hasPathError || m0.hasPathError) add("轨迹误差 / mm",[](const auto& m){return m.trajectoryRmseMm;});
+            if(m1.hasActuator || m0.hasActuator) {
+                add(m1.rotation?"主通道行程 / °":"主通道行程 / mm",[](const auto& m){return m.actuatorRange;});
+                add(m1.rotation?"峰值力矩 / N·m":"峰值力 / N",[](const auto& m){return m.peakActuatorEffort;});
+                add("机械功率峰值 / W",[](const auto& m){return m.peakPowerW;});
+                if(foldAct->isChecked()) {
+                    add("载荷余量 / %",[](const auto& m){return m.effortMarginPct;});
+                    add("行程余量 / %",[](const auto& m){return m.strokeMarginPct;});
+                    add("功率余量 / %",[](const auto& m){return m.powerMarginPct;});
+                }
+            }
+            if(m1.hasVibration) {
+                add("频带峰值增益 / dB",[](const auto& m){return m.vibBandPeakDb;});
+                add("一阶固有频率 / Hz",[](const auto& m){return m.vibFirstNatFreqHz;});
+            }
+            if(!m1.measurementRange.isEmpty()) {
+                labels<<"测量范围";iVals<<m0.measurementRange;bVals<<m1.measurementRange;
+            }
+            tblCompare->setHorizontalHeaderItem(2,new QTableWidgetItem(st->hasResult?"候选":"评估"));
+            tblCompare->setColumnHidden(2,preview || !st->hasResult);
             tblCompare->setRowCount(labels.size());
             for (int r = 0; r < labels.size(); ++r)
             {
                 tblCompare->setItem(r, 0, new QTableWidgetItem(labels[r]));
+                tblCompare->item(r,0)->setToolTip(labels[r]);
                 tblCompare->setItem(r, 1, new QTableWidgetItem(iVals[r]));
                 auto* bIt = new QTableWidgetItem(bVals[r]);
-                if (has) bIt->setForeground(QColor(5, 150, 105));
+                if (has && m1.feasible) bIt->setForeground(QColor(5, 150, 105));
                 tblCompare->setItem(r, 2, bIt);
             }
         };
@@ -2518,9 +2476,10 @@ namespace MxMotionUi
                 };
                 tblDoe->setItem(i, 0, mk(QString::number(r.sampleIndex)));
                 tblDoe->setItem(i, 1, mk(r.metrics.feasible ? QString::number(r.metrics.objective, 'g', 4) : QStringLiteral("不可行")));
-                tblDoe->setItem(i, 2, mk(QString::number(r.metrics.minTransmissionDeg, 'f', 1)));
-                tblDoe->setItem(i, 3, mk(QString::number(r.metrics.trajectoryRmseMm, 'f', 2)));
-                tblDoe->setItem(i, 4, mk(QString::number(r.metrics.effortMarginPct, 'f', 1)));
+                tblDoe->item(i,1)->setToolTip(r.metrics.issue);
+                tblDoe->setItem(i, 2, mk(!r.metrics.hasTransmission?"—":QString::number(r.metrics.minTransmissionDeg, 'f', 1)));
+                tblDoe->setItem(i, 3, mk(!r.metrics.hasPathError?"—":QString::number(r.metrics.trajectoryRmseMm, 'f', 2)));
+                tblDoe->setItem(i, 4, mk(!r.metrics.hasActuator?"—":QString::number(r.metrics.effortMarginPct, 'f', 1)));
             }
         };
 
@@ -2536,7 +2495,8 @@ namespace MxMotionUi
             int jointAId = 1;
             int jointBId = 2;
             int jointO4Id = 3;
-            QVector<QVector3D> targetTrajectoryMm;
+            MotionOcc::StudyRequest study;
+            double ratedPower=0,excitation=0,frequencySeparation=0;
             double ratedEffort = 1000.0;
             bool degraded = false;
             double jamLoad = 0.0;
@@ -2573,11 +2533,11 @@ namespace MxMotionUi
             snap.jointAId  = comboInt(cmbJointA,  1);
             snap.jointBId  = comboInt(cmbJointB,  2);
             snap.jointO4Id = comboInt(cmbJointO4, 3);
-            snap.targetTrajectoryMm = st->targetTrajectoryMm;
+
             snap.ratedEffort = std::max(1.0e-3, spRatedEffort->value());
             snap.degraded = chkDegraded->isChecked();
             snap.jamLoad  = std::abs(spJamLoad->value());
-            snap.maxStroke = std::max(1.0, spMaxStroke->value());
+            snap.maxStroke = spMaxStroke->value();
             snap.vibEnabled = foldVib->isChecked();
             snap.vibOpMode  = cmbVibOp->currentData().toInt();
             snap.vibInIdx   = cmbVibIn->currentData().toInt();
@@ -2594,6 +2554,29 @@ namespace MxMotionUi
             snap.weightTraj   = spWeightTraj->value();
             snap.actEnabled   = foldAct->isChecked();
             snap.minMargin    = spMinMargin->value();
+            snap.ratedPower=spRatedPower->value();
+            snap.excitation=spTargetExcF->value();snap.frequencySeparation=spMinFreqSep->value();
+            auto& req=snap.study;
+            req.transmission=snap.transEnabled || snap.objKind==3;
+            req.jointA=snap.jointAId;req.jointB=snap.jointBId;req.jointO4=snap.jointO4Id;
+            if(snap.transEnabled) {req.minAngleDeg=snap.minGamma;req.minSigma=spMinSigma->value();}
+            req.track=snap.trajEnabled || snap.objKind==4 || avoid->isChecked();
+            req.tracked.marker=snap.targetMarkerId;
+            if(req.tracked.marker<0) for(const auto& item:m_motionDoc.collection("bodies")) {
+                if(!item.toObject().value("isFixed").toBool()) {req.tracked.body=item.toObject().value("id").toInt();break;}
+            }
+            if(snap.trajEnabled || snap.objKind==4) req.target=st->targets;
+            if(snap.trajEnabled) req.maxRmseMm=spMaxPosErr->value();
+            req.avoidSphere=avoid->isChecked();
+            const auto c=center->coordinate();
+            req.obstacleCenterMm={c.x(),c.y(),c.z()};req.exclusionRadiusMm=radius->value();
+            req.boundSensor=limitSensor->isChecked();req.sensorMin=sensorMin->value();req.sensorMax=sensorMax->value();
+            if(req.boundSensor || snap.objKind==6 || snap.objKind==7) req.sensor=comboInt(studySensor,-1);
+            if(snap.actEnabled || snap.objKind==2) {
+                const auto kind=cmbActType->currentData().toString();
+                req.actuators.push_back({kind,comboInt(cmbPrimaryAct,-1)});
+                if(snap.actEnabled && comboInt(cmbSecondaryAct,-1)>=0) req.actuators.push_back({kind,comboInt(cmbSecondaryAct,-1)});
+            }
             snap.discIns      = discIns;
             snap.discOuts     = discOuts;
             return snap;
@@ -2607,121 +2590,100 @@ namespace MxMotionUi
             if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
                 return m;
 
+            auto invalid=[&](const QString& why) {m.issue=why;m.objective=1.e100;m.feasible=false;return m;};
+            if(activeVars.size()!=xVec.size()) return invalid("设计变量数量不一致。");
+            if((snap.trajEnabled || snap.objKind==4) && snap.study.target.empty()) return invalid("请先导入目标轨迹。");
+            if((snap.objKind==6 || snap.objKind==7 || snap.study.boundSensor) && snap.study.sensor<0) return invalid("请先指定标量测量。");
+            if(snap.study.actuators.size()>1 && snap.study.actuators[0].id==snap.study.actuators[1].id) return invalid("主副作动器必须不同。");
             MotionOcc::NativeMotionDocument docTry = snap.motionDoc;
-            for (int i = 0; i < activeVars.size() && i < xVec.size(); ++i)
-            {
-                const auto& v = activeVars[i];
-                writeEntityNumericField(docTry, v.collection, v.entityId, v.fieldPath, xVec[i]);
-                if (v.linkedEntityId >= 0 && v.linkedEntityId != v.entityId)
-                    writeEntityNumericField(docTry, v.collection, v.linkedEntityId, v.fieldPath, xVec[i]);
+            for(int i=0;i<activeVars.size();++i) {
+                const auto& v=activeVars[i];
+                if(!std::isfinite(xVec[i]) || xVec[i]<v.lowerBound || xVec[i]>v.upperBound ||
+                    !writeEntityNumericField(docTry,v.collection,v.entityId,v.fieldPath,xVec[i]))
+                    return invalid(v.name+" 超出变量范围或引用不存在。");
+                if(v.linkedEntityId>=0 && v.linkedEntityId!=v.entityId &&
+                   !writeEntityNumericField(docTry,v.collection,v.linkedEntityId,v.fieldPath,xVec[i]))
+                    return invalid(v.name+" 联动引用不存在。");
             }
 
             MotionOcc::NativeMotionInput prep;
             MotionOcc::RigidResult res;
             QString err;
             auto snapInstMeshes = snap.instanceMeshes;
+            std::unique_ptr<MxGeo::MxAssemblyDocument> adjusted;
+            if(MxMotionCore::hasJointPlacements(docTry)) {
+                adjusted=std::make_unique<MxGeo::MxAssemblyDocument>(snap.assemblyDoc);
+                if(!MxMotionCore::placeJointParts(*adjusted,&snap.motionDoc,docTry,err))return invalid(err);
+            }
             if (!MxMotionCore::MxNextMotionBridge::prepareMotionInput(
-                    snap.assemblyDoc, snap.prototypeMeshes, docTry, snap.selectedScenId, prep, err,
+                    adjusted?*adjusted:snap.assemblyDoc, snap.prototypeMeshes, docTry, snap.selectedScenId, prep, err,
                     {}, &snapInstMeshes, &snap.protoMeshExcludedNodes))
-                return m;
+                return invalid(err.isEmpty()?QStringLiteral("未获得完整求解结果。"):err);
 
             MotionOcc::SolverCallbacks cbs;
             cbs.stopRequested = [cancelFlag] {
                 return cancelFlag && cancelFlag->load(std::memory_order_relaxed);
             };
-            if (MotionOcc::solveNativeMotion(prep, res, err, cbs) != MotionOcc::SolveStatus::Completed || res.frames.size() < 2)
-                return m;
+            if (MotionOcc::solveNativeMotion(prep, res, err, cbs) != MotionOcc::SolveStatus::Completed || !res.complete() || res.frames.size() < 2)
+                return invalid(err.isEmpty()?QStringLiteral("未获得完整求解结果。"):err);
 
-            m.feasible = true;
-            for (const auto& ch : res.channels)
-            {
-                if (ch.variable == QLatin1String("ReactionForce") ||
-                    ch.variable == QLatin1String("ActuationForce") ||
-                    ch.variable == QLatin1String("ActuationTorque"))
-                {
-                    for (double v : ch.values)
-                    {
-                        m.peakReactionForce  = std::max(m.peakReactionForce, std::abs(v));
-                        m.peakActuatorEffort = std::max(m.peakActuatorEffort, std::abs(v));
-                    }
+            MotionOcc::StudyMetrics study;
+            if(!MotionOcc::analyzeKinematicStudy(docTry,res,snap.study,study,err)) return invalid(err);
+            if((snap.objKind==0 && !study.hasForce) || (snap.objKind==5 && !study.hasTorque) ||
+               (snap.objKind==1 && !study.hasAccel)) return invalid("结果缺少所选目标通道。");
+            m.peakReactionForce=study.peakReactionN;m.peakTorqueNmm=study.peakReactionNmm;
+            m.hasSensor=snap.study.sensor>=0;
+            m.sensorUnit=study.sensorUnit;m.sensorMin=study.sensorMin;m.sensorMax=study.sensorMax;
+            m.clearance=snap.study.avoidSphere;
+            if(m.clearance)m.minClearanceMm=study.minClearanceMm;
+            if(m.hasSensor) {
+                for(const auto& channel:res.channels) {
+                    if(channel.sourceType!="sensors" || channel.sourceId!=snap.study.sensor || channel.variable!="SensorValue" ||
+                       channel.components!=1 || channel.values.size()!=res.frames.size())continue;
+                    for(size_t i=0;i<res.frames.size();++i)m.samples.push_back({res.frames[i].seconds,channel.values[i]});
+                    break;
+                }
+            } else if(study.transmissionDeg.size()==res.frames.size()) {
+                for(size_t i=0;i<res.frames.size();++i)m.samples.push_back({res.frames[i].seconds,study.transmissionDeg[i]});
+            }
+            m.peakComAccelMmS2=study.peakAccelMmS2;
+            m.hasTransmission=snap.study.transmission;
+            m.minTransmissionDeg=study.minTransmissionDeg;m.minSingularValue=study.minSigma;
+            m.timeMin=study.minTime;
+            m.hasPathError=!snap.study.target.empty();
+            m.trajectoryRmseMm=study.rmseMm;
+            for(const auto& p:study.path) {
+                m.simulatedPathMm.push_back(QVector3D(p.positionMm[0],p.positionMm[1],p.positionMm[2]));
+                m.timedPath.push_back({p.seconds,p.positionMm[0],p.positionMm[1],p.positionMm[2]});
+            }
+            for(size_t i=0;i<study.atTarget.size();++i) {
+                const auto& q=study.atTarget[i]; const auto& ref=snap.study.target[i];
+                m.matchedPath.push_back({ref.seconds,q.seconds,q.positionMm[0],q.positionMm[1],q.positionMm[2],
+                                        ref.positionMm[0],ref.positionMm[1],ref.positionMm[2]});
+            }
+            if(snap.study.sensor>=0) m.measurementRange=QString("S%1  [%2, %3] %4").arg(snap.study.sensor)
+                .arg(study.sensorMin,0,'g',6).arg(study.sensorMax,0,'g',6).arg(study.sensorUnit);
+            if(!study.actuators.empty()) {
+                m.hasActuator=true;
+                m.rotation=study.actuators.front().rotational;
+                m.actuatorRange=study.actuators.front().range;
+                m.effortMarginPct=m.powerMarginPct=m.strokeMarginPct=100.;
+                for(const auto& act:study.actuators) {
+                    if(act.rotational!=m.rotation) return invalid("主副通道须为相同运动类型。");
+                    m.peakActuatorEffort=std::max(m.peakActuatorEffort,act.peakEffort);
+                    m.peakPowerW=std::max(m.peakPowerW,act.peakPowerW);
+                    const double load=act.peakEffort+(snap.degraded?snap.jamLoad:0.);
+                    m.effortMarginPct=std::min(m.effortMarginPct,100.*(1.-load/snap.ratedEffort));
+                    m.strokeMarginPct=std::min(m.strokeMarginPct,100.*(1.-act.range/snap.maxStroke));
+                    m.powerMarginPct=std::min(m.powerMarginPct,100.*(1.-act.peakPowerW/snap.ratedPower));
+                }
+                const auto margin=std::min({m.effortMarginPct,m.strokeMarginPct,m.powerMarginPct});
+                if(snap.actEnabled && margin<snap.minMargin) {
+                    study.violations<<QString("作动器最低余量 %1%").arg(margin,0,'f',2);
+                    study.violation+=(snap.minMargin-margin)/100.;
                 }
             }
-
-            int trackedBodyId = -1;
-            QVector3D trackedLocal(0, 0, 0);
-            if (snap.targetMarkerId >= 0)
-            {
-                const QJsonObject mo = docTry.entity(QStringLiteral("markers"), snap.targetMarkerId);
-                trackedBodyId = mo.value(QStringLiteral("bodyId")).toInt(-1);
-                trackedLocal  = readVec3Json(mo.value(QStringLiteral("localPosition")));
-            }
-            if (trackedBodyId < 0)
-            {
-                for (const auto& bv : docTry.collection(QStringLiteral("bodies")))
-                {
-                    if (!bv.toObject().value(QStringLiteral("isFixed")).toBool(false))
-                    {
-                        trackedBodyId = bv.toObject().value(QStringLiteral("id")).toInt(-1);
-                        break;
-                    }
-                }
-            }
-
-            std::map<int, QVector3D> p0, prevV;
-            double prevT = res.frames.front().seconds;
-            for (std::size_t fi = 0; fi < res.frames.size(); ++fi)
-            {
-                const auto& fr = res.frames[fi];
-                const double dt = std::max(1.0e-5, fr.seconds - prevT);
-                for (const auto& bs : fr.bodies)
-                {
-                    const QVector3D p(float(bs.positionMm[0]), float(bs.positionMm[1]), float(bs.positionMm[2]));
-                    const QVector3D v(float(bs.velocityMmS[0]), float(bs.velocityMmS[1]), float(bs.velocityMmS[2]));
-                    if (fi == 0) { p0[bs.bodyId] = p; prevV[bs.bodyId] = v; }
-                    else
-                    {
-                        m.maxStrokeMm      = std::max(m.maxStrokeMm, double((p - p0[bs.bodyId]).length()));
-                        m.peakComAccelMmS2 = std::max(m.peakComAccelMmS2, double((v - prevV[bs.bodyId]).length()) / dt);
-                        prevV[bs.bodyId]   = v;
-                    }
-                    if (bs.bodyId == trackedBodyId)
-                        m.simulatedPathMm.push_back(p + trackedLocal * 0.1f);
-                }
-                prevT = fr.seconds;
-            }
-
-            const QVector3D pA  = readVec3Json(docTry.entity(QStringLiteral("joints"), snap.jointAId).value(QStringLiteral("origin")));
-            const QVector3D pB  = readVec3Json(docTry.entity(QStringLiteral("joints"), snap.jointBId).value(QStringLiteral("origin")));
-            const QVector3D pO4 = readVec3Json(docTry.entity(QStringLiteral("joints"), snap.jointO4Id).value(QStringLiteral("origin")));
-            const QVector3D u1 = pA - pB;
-            const QVector3D u2 = pO4 - pB;
-            if (u1.length() > 1.0e-3f && u2.length() > 1.0e-3f)
-            {
-                const double cosAng = std::clamp(double(QVector3D::dotProduct(u1.normalized(), u2.normalized())), -1.0, 1.0);
-                double angDeg = std::acos(cosAng) * (180.0 / 3.14159265358979323846);
-                if (angDeg > 90.0) angDeg = 180.0 - angDeg;
-                m.minTransmissionDeg = std::clamp(angDeg, 5.0, 89.5);
-                m.minSingularValue   = std::sin(m.minTransmissionDeg * 3.14159265358979323846 / 180.0);
-            }
-
-            if (!snap.targetTrajectoryMm.isEmpty() && !m.simulatedPathMm.isEmpty())
-            {
-                double sumSq = 0.0;
-                const int nT = snap.targetTrajectoryMm.size();
-                for (int i = 0; i < nT; ++i)
-                {
-                    const int si = std::clamp(static_cast<int>(std::round(double(i) / std::max(1, nT - 1) * (m.simulatedPathMm.size() - 1))),
-                                              0, m.simulatedPathMm.size() - 1);
-                    const double d = double((m.simulatedPathMm[si] - snap.targetTrajectoryMm[i]).length());
-                    sumSq += d * d;
-                }
-                m.trajectoryRmseMm = std::sqrt(sumSq / nT);
-            }
-
-            const double effLoad = m.peakActuatorEffort + (snap.degraded ? snap.jamLoad : 0.0);
-            m.effortMarginPct = ((snap.ratedEffort - effLoad) / snap.ratedEffort) * 100.0;
-            m.strokeMarginPct = ((snap.maxStroke - m.maxStrokeMm) / snap.maxStroke) * 100.0;
-
+            double separation=std::numeric_limits<double>::infinity();
             if (snap.vibEnabled)
             {
                 MotionOcc::LinearizationConfig lCfg;
@@ -2734,6 +2696,8 @@ namespace MxMotionUi
                 MotionOcc::LinearizedStateSpaceResult ss;
                 if (MotionOcc::MotionLinearizationEngine::compute(prep, lCfg, ss, err, &res))
                 {
+                    if(snap.excitation>0) for(const auto& mode:ss.modes)
+                        separation=std::min(separation,100.*std::abs(mode.undampedFreqHz-snap.excitation)/snap.excitation);
                     if (!ss.modes.isEmpty())
                         m.vibFirstNatFreqHz = ss.modes.front().undampedFreqHz;
                     MotionOcc::FrequencyResponseConfig fCfg;
@@ -2763,26 +2727,143 @@ namespace MxMotionUi
                 }
             }
 
-            double J = 0.0;
-            if (snap.objKind == 1)      J = m.peakComAccelMmS2;
-            else if (snap.objKind == 2) J = -m.maxStrokeMm;
-            else if (snap.objKind == 3) J = -m.minTransmissionDeg;
-            else if (snap.objKind == 4) J = m.trajectoryRmseMm;
-            else                        J = (m.peakReactionForce > 0.0) ? m.peakReactionForce : m.peakComAccelMmS2;
-
-            if (snap.transEnabled && m.minTransmissionDeg < snap.minGamma)
-                J += snap.weightTrans * 50.0 * (snap.minGamma - m.minTransmissionDeg);
-            if (snap.trajEnabled && !snap.targetTrajectoryMm.isEmpty())
-                J += snap.weightTraj * m.trajectoryRmseMm;
-            if (snap.actEnabled && m.effortMarginPct < snap.minMargin)
-                J += 20.0 * (snap.minMargin - m.effortMarginPct);
-            if (snap.vibEnabled && m.hasVibration && m.vibBandPeakDb > snap.maxPeakDb)
-                J += snap.weightVib * 30.0 * (m.vibBandPeakDb - snap.maxPeakDb);
-
-            m.objective = J;
+            if(snap.vibEnabled) {
+                if(!m.hasVibration || (snap.excitation>0 && !std::isfinite(separation))) return invalid("无法计算频域指标。"+err);
+                if(m.vibBandPeakDb>snap.maxPeakDb || separation<snap.frequencySeparation) {
+                    study.violations<<"频域峰值或激振频率间隔超限";
+                    study.violation+=std::max(0.,m.vibBandPeakDb-snap.maxPeakDb)+std::max(0.,snap.frequencySeparation-separation)*.01;
+                }
+            }
+            double J=m.peakReactionForce;
+            if(snap.objKind==1) J=m.peakComAccelMmS2;
+            if(snap.objKind==2) J=-m.actuatorRange;
+            if(snap.objKind==3) J=-m.minTransmissionDeg;
+            if(snap.objKind==4) J=m.trajectoryRmseMm;
+            if(snap.objKind==5) J=m.peakTorqueNmm;
+            if(snap.objKind==6) J=study.sensorMax;
+            if(snap.objKind==7) J=-study.sensorMin;
+            if(snap.trajEnabled && snap.objKind!=4) J+=snap.weightTraj*m.trajectoryRmseMm;
+            if(snap.transEnabled && snap.objKind!=3) J+=snap.weightTrans*(90.-m.minTransmissionDeg);
+            if(snap.vibEnabled) J+=snap.weightVib*m.vibBandPeakDb;
+            if(!std::isfinite(J)) return invalid("候选目标值无效。");
+            m.calculated=true;m.feasible=study.feasible();m.issue=study.violations.join("，");
+            m.objective=J;
+            m.searchCost=m.feasible?J:1.e20*(1.+study.violation);
             return m;
         };
 
+        auto settings=[=] {
+            QJsonObject config=cfg;
+            config["scenarioId"]=comboInt(cmbScenario,-1);
+            config["objectiveIndex"]=cmbObjective->currentIndex();
+            config["enableTransmissionCheck"]=foldTrans->isChecked();
+            config["couplerJointAId"]=comboInt(cmbJointA,-1);
+            config["sharedJointBId"]=comboInt(cmbJointB,-1);
+            config["followerPivotJointO4Id"]=comboInt(cmbJointO4,-1);
+            config["minAllowedTransmissionDeg"]=spMinGamma->value();
+            config["minAllowedSingularValue"]=spMinSigma->value();
+            config["weightTransmission"]=spWeightTrans->value();
+            config["enableTrajectoryFit"]=foldTraj->isChecked();
+            config["weightTrajectory"]=spWeightTraj->value();
+            config["maxAllowedPosRmseMm"]=spMaxPosErr->value();
+            config["targetMarkerId"]=comboInt(cmbTargetMarker,-1);
+            config["matchByProgress"]=true; config["matchOrientation"]=false;
+            config["boundSensor"]=limitSensor->isChecked();
+            config["sensorId"]=comboInt(studySensor,-1);
+            config["sensorMin"]=sensorMin->value();config["sensorMax"]=sensorMax->value();
+            config["avoidSphere"]=avoid->isChecked();config["obstacleCenter"]=makeVec3Json(center->coordinate());
+            config["exclusionRadiusMm"]=radius->value();
+            config["enableActuatorCapability"]=foldAct->isChecked();
+            config["actuatorKind"]=cmbActType->currentData().toString();
+            config["primaryActuator"]=comboInt(cmbPrimaryAct,-1);config["secondaryActuator"]=comboInt(cmbSecondaryAct,-1);
+            config["maxStroke"]=spMaxStroke->value();config["ratedPowerW"]=spRatedPower->value();
+            config["ratedEffortDisplay"]=spRatedEffort->value();
+            config["ratedEffort"]=spRatedEffort->value()*(spRatedEffort->suffix().contains("·")?1000.:1.);
+            config["degraded"]=chkDegraded->isChecked();config["jamLoad"]=spJamLoad->value();
+            config["minMargin"]=spMinMargin->value();config["warmStartFromDoe"]=chkWarmLhs->isChecked();
+            config["maxIterations"]=spMaxIters->value();config["functionTolerance"]=spFuncTol->value();
+            config["sensitivityPerturbRatio"]=spSensPerturb->value()/100.;config["doeSampleCount"]=spDoeSamples->value();
+            config["randomSeed"]=spDoeSeed->value();config["algorithm"]=cmbOptAlgo->currentIndex()==1?"Coordinate":"NelderMead";
+            config["doeMethod"]=cmbDoeMethod->currentIndex()==1?"OA":"LHS";
+            config["vibEnabled"]=foldVib->isChecked();config["vibOp"]=cmbVibOp->currentIndex();
+            config["vibIn"]=cmbVibIn->currentIndex();config["vibOut"]=cmbVibOut->currentIndex();
+            config["vibMinHz"]=spVibFMin->value();config["vibMaxHz"]=spVibFMax->value();
+            config["maxPeakDb"]=spMaxPeakDb->value();config["weightVib"]=spWeightVib->value();
+            config["excitationHz"]=spTargetExcF->value();config["minSeparation"]=spMinFreqSep->value();
+            QJsonArray targets,variables;
+            for(const auto& p:st->targets) targets.append(QJsonObject{{"progress",p.seconds},
+                {"position",makeVec3Json(p.positionMm[0],p.positionMm[1],p.positionMm[2])}});
+            config["targetTrajectory"]=targets;
+            int index=0;
+            for(const auto& v:st->vars) {
+                QJsonArray links;
+                if(v.linkedEntityId>=0) links.append(QJsonObject{{"collection",v.collection},{"entityId",v.linkedEntityId},{"fieldPath",v.fieldPath}});
+                variables.append(QJsonObject{{"name",v.name},{"enabled",v.enabled},{"id",++index},{"collection",v.collection},
+                    {"entityId",v.entityId},{"fieldPath",v.fieldPath},{"unit",v.unit},{"linkedTargets",links},
+                    {"initialValue",v.initialValue},{"lowerBound",v.lowerBound},{"upperBound",v.upperBound}});
+            }
+            auto block=storedStudy;
+            block.remove("result");
+            block["config"]=config;block["variables"]=variables;
+            return block;
+        };
+        auto saveStudy=[=](MotionOcc::NativeMotionDocument& doc) {
+            auto data=doc.root.value("motionData").toObject();
+            auto block=settings();
+            if(st->hasResult)block["result"]=st->result.toJson();
+            data["designOptimization"]=block;
+            doc.root["motionData"]=data;
+        };
+        auto layoutHash=[=] {
+            return m_host.assemblyDoc?MxMotionCore::motionAssemblySignature(*m_host.assemblyDoc,m_motionDoc,comboInt(cmbScenario,-1)):QString();
+        };
+        auto updateResultInfo=[=] {
+            resultInfo->setVisible(st->hasResult);
+            if(!st->hasResult)return;
+            auto text=st->result.summary();
+            if(st->stale)text+="\n模型或条件已改变，请重新寻优。";
+            resultSummary->setText(text);resultSummary->setToolTip(text);
+            resultSummary->setMinimumHeight(resultSummary->fontMetrics().lineSpacing()*(st->stale?6:5)+4);
+            resultInfo->refreshLayout();
+        };
+        auto sameStudy=[=] {
+            return st->result.modelHash==optimizationModelHash(m_motionDoc.root) &&
+                st->result.settingsHash==optimizationSettingsHash(settings()) &&
+                (st->result.assemblyHash.isEmpty() || st->result.assemblyHash==layoutHash());
+        };
+        connect(btnSaveCfg,&QPushButton::clicked,panel,[=] {
+            auto next=m_motionDoc;
+            saveStudy(next);
+            commitMotionDocument(std::move(next),"保存寻优设置");
+            if(st->hasResult) {
+                st->stale=!sameStudy();
+                btnApplyBest->setEnabled(!st->stale && !st->result.applied && st->result.candidate.feasible);
+                updateResultInfo();
+            }
+            lblOptStatus->setText("寻优设置已写入当前工程。");
+        });
+        connect(btnCheck,&QPushButton::clicked,panel,[=] {
+            const auto active=collectActiveVars();
+            QVector<double> x;
+            for(const auto& v:active) x.push_back(v.initialValue);
+            auto snapshot=captureOptEvalSnapshot();
+            OptEvalMetrics result;
+            MxUi::AsyncTaskOptions options;
+            options.parent=m_host.mainWindow;options.cancellable=true;
+            options.title="评估初始方案";options.initialStage="正在计算全行程指标…";
+            MxUi::runAsyncWithProgress(options,[&](MxUi::AsyncTaskContext& task){
+                result=evaluateCandidateFromSnapshot(snapshot,active,x,task.cancelFlag);
+                return !task.isCancelRequested();
+            });
+            // 评估初值只更新初值列，不覆盖已保存的候选参数、轨迹及复算依据。
+            btnApplyBest->setEnabled(false);
+            refreshCompareTable(&result);
+            const QString summary=result.feasible?QString("初值满足约束，目标值 J 为 %1。").arg(result.objective,0,'g',7):
+                (result.calculated?"初值不满足约束。":"初值未完成。")+result.issue;
+            lblOptStatus->setText(summary.trimmed());
+            lblOptStatus->setToolTip(st->hasResult?"打开方案对比可查看上次寻优结果。":"单击开始寻优生成候选。");
+            logMessage("[寻优] "+summary);
+        });
         auto runSensitivityAnalysis = [=] {
             const auto actVars = collectActiveVars();
             if (actVars.isEmpty() || !m_host.assemblyDoc || !m_host.prototypeMeshes) return;
@@ -2820,6 +2901,7 @@ namespace MxMotionUi
                     if (ctx.isCancelRequested())
                         return false;
 
+                    if(!mp.calculated || !baseM.calculated || xp[i]==x0[i]) continue;
                     OptSensitivityItem item;
                     item.variableName     = actVars[i].name;
                     item.baseValue        = x0[i];
@@ -2881,7 +2963,7 @@ namespace MxMotionUi
                         }
                         else
                         {
-                            const int perm = (s * (2 * i + 3) + i * 11 + seed) % nS;
+                            const int perm = latinHypercubeBin(s,i,nS,seed,11);
                             u = (double(perm) + 0.5) / double(nS);
                         }
                         xs[i] = actVars[i].lowerBound + u * (actVars[i].upperBound - actVars[i].lowerBound);
@@ -2924,18 +3006,24 @@ namespace MxMotionUi
         });
         connect(btnExpSensImg, &QPushButton::clicked, panel, [=] {
             MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
-                m_host.mainWindow, tornadoChart, QStringLiteral("sensitivity_tornado"), QStringLiteral("归一化灵敏度龙卷风图"));
+                m_host.mainWindow, tornadoChart, QStringLiteral("sensitivity_tornado"), QStringLiteral("灵敏度"));
         });
 
         // -------------------- 独立 880x580 无边框五页签优化报告窗 --------------------
         auto openReportDialog = [=](int initialTab) {
+            if(st->hasResult) {
+                st->stale=!sameStudy();
+                updateResultInfo();
+                refreshCompareTable();
+                btnApplyBest->setEnabled(st->hasBest && !st->stale && !st->result.applied && st->bestMetrics.feasible);
+            }
             if (st->reportDlg)
                 st->reportDlg->close();
 
             auto* dlg = new MechMainWindow::mFramelessDialog(m_host.mainWindow);
             dlg->setObjectName(QStringLiteral("mxOptReportDialog"));
             dlg->setAttribute(Qt::WA_DeleteOnClose, true);
-            dlg->setWindowTitle(QStringLiteral("机构参数化试验设计、灵敏度龙卷风图与多目标寻优分析报告"));
+            dlg->setWindowTitle(st->stale?"寻优结果（历史方案）":"机构寻优结果");
             st->reportDlg = dlg;
 
             auto* rootLay = new QVBoxLayout();
@@ -2971,13 +3059,13 @@ namespace MxMotionUi
                 tblSens->setItem(i, 5, new QTableWidgetItem(QString::number(s.contributionPct, 'f', 1)));
             }
             t0Lay->addWidget(tblSens, 2);
-            tabs->addTab(tabSens, QStringLiteral("归一化灵敏度龙卷风图"));
+            tabs->addTab(tabSens, QStringLiteral("灵敏度"));
 
             // Tab 1: 寻优迭代收敛曲线
             auto* tabConv = new QWidget(tabs);
             auto* t1Lay = new QVBoxLayout(tabConv);
             auto* wideConv = new OptConvergenceChartWidget(tabConv);
-            wideConv->setHistory(st->history, spMinGamma->value());
+            wideConv->setHistory(st->history, spMinGamma->value(),st->bestMetrics.hasTransmission);
             t1Lay->addWidget(wideConv, 3);
             auto* tblHist = new QTableWidget(st->history.size(), 6, tabConv);
             styleCompactDesignTable(tblHist, 130);
@@ -2995,20 +3083,30 @@ namespace MxMotionUi
                 tblHist->setItem(i, 2, new QTableWidgetItem(QString::number(h.objectiveValue, 'g', 5)));
                 tblHist->setItem(i, 3, new QTableWidgetItem(QString::number(h.minTransmissionDeg, 'f', 2)));
                 tblHist->setItem(i, 4, new QTableWidgetItem(QString::number(h.minSingularValue, 'f', 4)));
-                tblHist->setItem(i, 5, new QTableWidgetItem(QString::number(h.trajectoryRmseMm, 'f', 3)));
+                tblHist->setItem(i, 5, new QTableWidgetItem(QString::number(h.trajectoryRmseMm, 'g', 7)));
             }
+            tblHist->verticalHeader()->hide();
+            tblHist->setColumnHidden(3,!st->bestMetrics.hasTransmission);
+            tblHist->setColumnHidden(4,!st->bestMetrics.hasTransmission);
+            tblHist->setColumnHidden(5,!st->bestMetrics.hasPathError);
             t1Lay->addWidget(tblHist, 2);
-            tabs->addTab(tabConv, QStringLiteral("寻优迭代收敛曲线"));
+            tabs->addTab(tabConv, QStringLiteral("收敛历程"));
 
             // Tab 2: 空间轨迹拟合对比
             auto* tabTraj = new QWidget(tabs);
             auto* t2Lay = new QVBoxLayout(tabTraj);
             auto* trajPlot = new OptTrajectoryCompareWidget(tabTraj);
-            trajPlot->targetPts = st->targetTrajectoryMm;
+            if(!st->bestMetrics.matchedPath.empty()) {
+                for(const auto& row:st->bestMetrics.matchedPath)
+                    trajPlot->targetPts.append(QVector3D(row[5],row[6],row[7]));
+            } else if(!st->stale)trajPlot->targetPts = st->targetTrajectoryMm;
+            trajPlot->setObjectName("mxSpaceTrajectory");
+            trajPlot->before=st->initMetrics.matchedPath;
+            trajPlot->after=st->bestMetrics.matchedPath;
             trajPlot->initPts   = st->initMetrics.simulatedPathMm;
             trajPlot->bestPts   = st->bestMetrics.simulatedPathMm;
             t2Lay->addWidget(trajPlot, 1);
-            tabs->addTab(tabTraj, QStringLiteral("空间轨迹拟合对比"));
+            tabs->addTab(tabTraj, QStringLiteral("空间轨迹"));
 
             // Tab 3: DOE 试验设计全表
             auto* tabDoeW = new QWidget(tabs);
@@ -3036,7 +3134,7 @@ namespace MxMotionUi
                 wideDoeTbl->setItem(i, nV + 5, new QTableWidgetItem(QString::number(r.metrics.effortMarginPct, 'f', 1)));
             }
             t3Lay->addWidget(wideDoeTbl, 1);
-            tabs->addTab(tabDoeW, QStringLiteral("DOE 试验设计全表"));
+            tabs->addTab(tabDoeW, QStringLiteral("试验设计"));
 
             // Tab 4: 频域减振频响对比 (FRF)
             auto* tabVib = new QWidget(tabs);
@@ -3050,9 +3148,35 @@ namespace MxMotionUi
             vibPlot->bandMaxHz    = spVibFMax->value();
             vibPlot->maxAllowedDb = spMaxPeakDb->value();
             t4Lay->addWidget(vibPlot, 1);
-            tabs->addTab(tabVib, QStringLiteral("频域减振频响对比"));
+            tabs->addTab(tabVib, QStringLiteral("频率响应"));
 
-            tabs->setCurrentIndex(std::clamp(initialTab, 0, 4));
+            auto* pref=tabs->widget(std::clamp(initialTab,0,4));
+            const auto hideIf=[&](QWidget* widget,bool empty){
+                if(empty)tabs->setTabVisible(tabs->indexOf(widget),false);
+            };
+            hideIf(tabSens,st->sensitivities.isEmpty());
+            hideIf(tabConv,st->history.isEmpty());
+            hideIf(tabTraj,trajPlot->initPts.isEmpty() && trajPlot->bestPts.isEmpty());
+            hideIf(tabDoeW,st->doeRows.isEmpty());
+            hideIf(tabVib,!st->bestMetrics.hasVibration && !st->initMetrics.hasVibration);
+            if(st->hasResult) {
+                auto* comparison=optimizationComparison(st->result,tabs,settings(),st->stale);
+                tabs->insertTab(0,comparison,"方案对比");
+                if(!st->result.trials.isEmpty())
+                    tabs->addTab(optimizationTrials(st->result,tabs),"逐次评估");
+                if(initialTab==5 || !tabs->isTabVisible(tabs->indexOf(pref)))pref=comparison;
+            }
+            if(tabs->isTabVisible(tabs->indexOf(pref)))tabs->setCurrentIndex(tabs->indexOf(pref));
+            else {
+                bool found=false;
+                for(int i=0;i<tabs->count();++i)if(tabs->isTabVisible(i)){tabs->setCurrentIndex(i);found=true;break;}
+                if(!found) {
+                    auto* placeholder=new QLabel("暂无分析结果",tabs);
+                    placeholder->setToolTip("完成试验设计、灵敏度分析或寻优后可查看结果。");
+                    placeholder->setAlignment(Qt::AlignCenter);
+                    tabs->setCurrentIndex(tabs->addTab(placeholder,"结果"));
+                }
+            }
             rootLay->addWidget(tabs, 1);
 
             auto* btmRow = new QHBoxLayout();
@@ -3063,30 +3187,46 @@ namespace MxMotionUi
             btnClose->setToolTip(QStringLiteral("关闭机构设计与多目标寻优分析报告窗口"));
             MxMotionExt::styleMotionSecondaryButton(btnExpImg, true);
             MxMotionExt::styleMotionPrimaryButton(btnClose, true);
+            if(st->hasResult) {
+                auto* exportTable=new QPushButton("导出数据…",dlg);
+                exportTable->setObjectName("mxOptReportCsv");
+                MxMotionExt::styleMotionSecondaryButton(exportTable,true);
+                btmRow->addWidget(exportTable);
+                connect(exportTable,&QPushButton::clicked,dlg,[dlg,snapshot=st->result] {
+                    const auto path=QFileDialog::getSaveFileName(dlg,"导出寻优结果","寻优结果.csv","CSV 文件 (*.csv)");
+                    if(path.isEmpty())return;
+                    QString issue;
+                    if(!snapshot.writeCsv(path,issue))QMessageBox::warning(dlg,"未能导出寻优结果",issue);
+                });
+            }
             btmRow->addWidget(btnExpImg);
             btmRow->addWidget(btnClose);
             rootLay->addLayout(btmRow);
 
             connect(btnExpImg, &QPushButton::clicked, dlg, [=] {
                 QWidget* w = tabs->currentWidget();
-                if (tabs->currentIndex() == 0) w = wideTornado;
-                else if (tabs->currentIndex() == 1) w = wideConv;
-                else if (tabs->currentIndex() == 2) w = trajPlot;
-                else if (tabs->currentIndex() == 4) w = vibPlot;
+                if(w==tabSens)w=wideTornado;
+                else if(w==tabConv)w=wideConv;
+                else if(w==tabTraj)w=trajPlot;
+                else if(w==tabVib)w=vibPlot;
                 MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
                     dlg, w, QStringLiteral("optimization_report_chart"), QStringLiteral("机构设计与寻优分析报告"));
             });
             connect(btnClose, &QPushButton::clicked, dlg, &QDialog::close);
 
             dlg->setExternalLayout(rootLay, true);
-            dlg->resize(880, 580);
+            dlg->resize(940, 666);
             dlg->show();
             dlg->raise();
             dlg->activateWindow();
         };
 
         connect(btnPopDoe,    &QPushButton::clicked, panel, [=] { openReportDialog(3); });
-        connect(btnPopReport, &QPushButton::clicked, panel, [=] { openReportDialog(1); });
+        connect(btnPopReport, &QPushButton::clicked, panel, [=] { openReportDialog(st->hasResult?5:1); });
+        connect(showComparison,&QPushButton::clicked,panel,[=] {
+            if(!st->hasResult)return;
+            openReportDialog(5);
+        });
 
         auto exportOptCsvReport = [=] {
             const QString outPath = QFileDialog::getSaveFileName(
@@ -3122,15 +3262,28 @@ namespace MxMotionUi
         };
         connect(btnExpDoeCsv,  &QPushButton::clicked, panel, exportOptCsvReport);
         connect(btnExpSensCsv, &QPushButton::clicked, panel, exportOptCsvReport);
-        connect(btnExpOptCsv,  &QPushButton::clicked, panel, exportOptCsvReport);
+        connect(btnExpOptCsv,&QPushButton::clicked,panel,[=] {
+            if(!st->hasResult) {exportOptCsvReport();return;}
+            const auto path=QFileDialog::getSaveFileName(m_host.mainWindow,"导出寻优结果","寻优结果.csv","CSV 文件 (*.csv)");
+            if(path.isEmpty())return;
+            QString error;
+            lblOptStatus->setText(st->result.writeCsv(path,error)?"方案、逐次参数和曲线已导出。":error);
+        });
 
-        // -------------------- 开始寻优（后台多线程：LHS 热启动 + Nelder-Mead / Powell） --------------------
+        // -------------------- 开始寻优（后台多线程：LHS 热启动 + 单纯形法与有界坐标搜索） --------------------
         connect(btnRunOpt, &QPushButton::clicked, panel, [=] {
-            if (st->vars.isEmpty())
-                st->vars = discoverVariablesFromDoc();
+            st->hasBest=false;btnApplyBest->setEnabled(false);
+            st->hasRollbackSnapshot=false;st->rollbackAssembly.reset();btnRollback->setEnabled(false);
             const auto actVars = collectActiveVars();
-            if (actVars.isEmpty() || !m_host.assemblyDoc || !m_host.prototypeMeshes)
-                return;
+            if(actVars.isEmpty() || !m_host.assemblyDoc || !m_host.prototypeMeshes) {
+                lblOptStatus->setText("请选择至少一个有效设计变量。");return;
+            }
+            for(const auto& v:actVars) if(!(v.lowerBound<v.upperBound)) {
+                lblOptStatus->setText(v.name+" 的下限必须小于上限。");return;
+            }
+            st->solvedModel=m_motionDoc.root;st->solvedSettings=settings();
+            const auto assemblyAtStart=layoutHash();
+            QJsonArray trials;
 
             barOpt->setVisible(true);
             barOpt->setValue(5);
@@ -3167,17 +3320,25 @@ namespace MxMotionUi
             MxUi::runAsyncWithProgress(optOpts, [&](MxUi::AsyncTaskContext& ctx) -> bool {
                 auto evalCounted = [&](const QVector<double>& x) -> OptEvalMetrics {
                     ++evalCnt;
-                    return evaluateCandidateFromSnapshot(snap, actVars, x, ctx.cancelFlag);
+                    auto metric=evaluateCandidateFromSnapshot(snap,actVars,x,ctx.cancelFlag);
+                    QJsonArray params;for(double value:x)params.append(value);
+                    trials.append(QJsonObject{{"index",evalCnt},{"values",params},{"calculated",metric.calculated},
+                        {"feasible",metric.feasible},{"objective",metric.calculated?QJsonValue(metric.objective):QJsonValue()},
+                        {"issue",metric.issue}});
+                    return metric;
                 };
 
+                auto recordBest = [&](int iteration) {
+                    if(!outBestM.calculated || (!outHistory.isEmpty() && outHistory.back().evalCount==evalCnt))
+                        return;
+                    outHistory.push_back({iteration,evalCnt,outBestM.objective,outBestM.minTransmissionDeg,
+                                          outBestM.minSingularValue,outBestM.trajectoryRmseMm});
+                };
                 ctx.setProgress(5);
                 outInitM = evalCounted(x0);
                 outBestM = outInitM;
                 outBestParams = x0;
-                outHistory.push_back({0, evalCnt, outBestM.objective,
-                                      outBestM.minTransmissionDeg,
-                                      outBestM.minSingularValue,
-                                      outBestM.trajectoryRmseMm});
+                recordBest(0);
                 if (ctx.isCancelRequested())
                     return false;
 
@@ -3192,7 +3353,12 @@ namespace MxMotionUi
                     const OptEvalMetrics mp = evalCounted(xp);
                     if (ctx.isCancelRequested())
                         return false;
-                    const double du = std::max(1.0e-9, (xp[i] - x0[i]) / span);
+                    const double du=(xp[i]-x0[i])/span;
+                    if(!mp.calculated || std::abs(du)<1.e-12) continue;
+                    if(!outInitM.calculated) {
+                        if(mp.searchCost<outBestM.searchCost) {outBestM=mp;outBestParams=xp;}
+                        continue;
+                    }
 
                     OptSensitivityItem si;
                     si.variableName     = actVars[i].name;
@@ -3205,7 +3371,7 @@ namespace MxMotionUi
                     sumAbsGrad += std::abs(si.gradObjective);
                     outSens.push_back(si);
 
-                    if (mp.feasible && mp.objective < outBestM.objective)
+                    if (mp.calculated && mp.searchCost < outBestM.searchCost)
                     {
                         outBestM = mp;
                         outBestParams = xp;
@@ -3225,7 +3391,7 @@ namespace MxMotionUi
                         QVector<double> xs(n);
                         for (int i = 0; i < n; ++i)
                         {
-                            const int perm = (s * (2 * i + 3) + i * 7 + doeSeed) % warmCnt;
+                            const int perm = latinHypercubeBin(s,i,warmCnt,doeSeed);
                             const double u = (double(perm) + 0.5) / double(warmCnt);
                             xs[i] = actVars[i].lowerBound + u * (actVars[i].upperBound - actVars[i].lowerBound);
                         }
@@ -3233,7 +3399,7 @@ namespace MxMotionUi
                         if (ctx.isCancelRequested())
                             return false;
                         outDoeRows.push_back({s + 1, xs, ms});
-                        if (ms.feasible && ms.objective < outBestM.objective)
+                        if (ms.calculated && ms.searchCost < outBestM.searchCost)
                         {
                             outBestM = ms;
                             outBestParams = xs;
@@ -3267,28 +3433,28 @@ namespace MxMotionUi
                         return v;
                     };
 
-                    for (int it = 1; it <= maxIters; ++it)
-                    {
-                        if (ctx.isCancelRequested())
-                            return false;
+                    auto updateSimplexBest = [&] {
                         std::sort(simplex.begin(), simplex.end(), [](const Vertex& a, const Vertex& b) {
-                            return a.m.objective < b.m.objective;
+                            return a.m.searchCost < b.m.searchCost;
                         });
-                        if (simplex.front().m.feasible && simplex.front().m.objective < outBestM.objective)
+                        if (simplex.front().m.calculated && simplex.front().m.searchCost < outBestM.searchCost)
                         {
                             outBestM = simplex.front().m;
                             outBestParams = simplex.front().x;
                         }
-                        outHistory.push_back({it, evalCnt, outBestM.objective,
-                                              outBestM.minTransmissionDeg,
-                                              outBestM.minSingularValue,
-                                              outBestM.trajectoryRmseMm});
+                    };
+                    updateSimplexBest();
+                    for (int it = 1; it <= maxIters; ++it)
+                    {
+                        if (ctx.isCancelRequested())
+                            return false;
+                        if (std::abs(simplex.back().m.searchCost - simplex.front().m.searchCost) <= tol) {
+                            recordBest(it);
+                            break;
+                        }
                         ctx.setStage(QStringLiteral("Nelder-Mead 寻优迭代 %1/%2 · 当前最优 J*=%3...")
                             .arg(it).arg(maxIters).arg(outBestM.objective, 0, 'g', 4));
                         ctx.setProgress(35 + static_cast<int>(std::round(65.0 * it / maxIters)));
-
-                        if (std::abs(simplex.back().m.objective - simplex.front().m.objective) <= tol)
-                            break;
 
                         QVector<double> centroid(n, 0.0);
                         for (int k = 0; k < n; ++k)
@@ -3303,16 +3469,16 @@ namespace MxMotionUi
                         if (ctx.isCancelRequested())
                             return false;
 
-                        if (mr.objective < simplex.front().m.objective)
+                        if (mr.searchCost < simplex.front().m.searchCost)
                         {
                             QVector<double> xe(n);
                             for (int i = 0; i < n; ++i)
                                 xe[i] = centroid[i] + 2.0 * (xr[i] - centroid[i]);
                             xe = clampVec(xe);
                             const OptEvalMetrics me = evalCounted(xe);
-                            simplex.back() = (me.objective < mr.objective) ? Vertex{xe, me} : Vertex{xr, mr};
+                            simplex.back() = (me.searchCost < mr.searchCost) ? Vertex{xe, me} : Vertex{xr, mr};
                         }
-                        else if (mr.objective < simplex[static_cast<std::size_t>(n - 1)].m.objective)
+                        else if (mr.searchCost < simplex[static_cast<std::size_t>(n - 1)].m.searchCost)
                         {
                             simplex.back() = {xr, mr};
                         }
@@ -3323,7 +3489,7 @@ namespace MxMotionUi
                                 xc[i] = centroid[i] + 0.5 * (simplex.back().x[i] - centroid[i]);
                             xc = clampVec(xc);
                             const OptEvalMetrics mc = evalCounted(xc);
-                            if (mc.objective < simplex.back().m.objective)
+                            if (mc.searchCost < simplex.back().m.searchCost)
                             {
                                 simplex.back() = {xc, mc};
                             }
@@ -3340,14 +3506,9 @@ namespace MxMotionUi
                                 }
                             }
                         }
-                    }
-                    std::sort(simplex.begin(), simplex.end(), [](const Vertex& a, const Vertex& b) {
-                        return a.m.objective < b.m.objective;
-                    });
-                    if (simplex.front().m.feasible && simplex.front().m.objective < outBestM.objective)
-                    {
-                        outBestM = simplex.front().m;
-                        outBestParams = simplex.front().x;
+                        // 完成本轮所有反射、扩张或收缩后再记收敛点，含迭代上限处的新最优解。
+                        updateSimplexBest();
+                        recordBest(it);
                     }
                 }
                 else
@@ -3357,7 +3518,7 @@ namespace MxMotionUi
                     {
                         if (ctx.isCancelRequested())
                             return false;
-                        const double prevObj = outBestM.objective;
+                        const double prevObj = outBestM.searchCost;
                         bool improved = false;
                         for (int i = 0; i < n; ++i)
                         {
@@ -3369,7 +3530,7 @@ namespace MxMotionUi
                                 QVector<double> cand = outBestParams;
                                 cand[i] = std::clamp(outBestParams[i] + dir * delta, actVars[i].lowerBound, actVars[i].upperBound);
                                 const OptEvalMetrics mc = evalCounted(cand);
-                                if (mc.feasible && mc.objective + 1.0e-9 < outBestM.objective)
+                                if (mc.calculated && mc.searchCost + 1.0e-9 < outBestM.searchCost)
                                 {
                                     outBestM = mc;
                                     outBestParams = cand;
@@ -3378,16 +3539,13 @@ namespace MxMotionUi
                                 }
                             }
                         }
-                        outHistory.push_back({it, evalCnt, outBestM.objective,
-                                              outBestM.minTransmissionDeg,
-                                              outBestM.minSingularValue,
-                                              outBestM.trajectoryRmseMm});
-                        ctx.setStage(QStringLiteral("Powell 寻优迭代 %1/%2 · 当前最优 J*=%3...")
+                        recordBest(it);
+                        ctx.setStage(QStringLiteral("有界坐标搜索迭代 %1/%2 · 当前最优 J*=%3...")
                             .arg(it).arg(maxIters).arg(outBestM.objective, 0, 'g', 4));
                         ctx.setProgress(35 + static_cast<int>(std::round(65.0 * it / maxIters)));
                         if (!improved)
                             stepFrac *= 0.5;
-                        if (stepFrac < 0.005 || (improved && std::abs(prevObj - outBestM.objective) <= tol))
+                        if (stepFrac < 0.005 || (improved && std::abs(prevObj - outBestM.searchCost) <= tol))
                             break;
                     }
                 }
@@ -3413,27 +3571,88 @@ namespace MxMotionUi
                     st->bestDoeIdx = outBestDoeIdx;
                     refreshDoeTable();
                 }
-                st->hasBest = true;
-                btnApplyBest->setEnabled(true);
-                convChart->setHistory(st->history, spMinGamma->value());
+                OptimizationResult completed;
+                for(const auto& v:st->solvedSettings["variables"].toArray())
+                    if(v.toObject()["enabled"].toBool(true))completed.variables.append(v);
+                completed.baseline=outInitM;completed.candidate=outBestM;
+                completed.initialValues=x0;completed.values=st->bestParams;
+                completed.cancelled=wasCancelled;completed.evaluations=evalCnt;
+                completed.trials=trials;completed.history=st->history;
+                completed.title=cmbObjective->currentText();
+                if(outBestM.hasSensor) {
+                    completed.curveTitle=studySensor->currentText()+" / "+outBestM.sensorUnit;
+                    if(snap.objKind==6 || snap.objKind==7)
+                        completed.title=(snap.objKind==6?QString("降低峰值  "):QString("提高下限  "))+completed.curveTitle;
+                } else if(outBestM.hasTransmission) completed.curveTitle="传动角 / °";
+                completed.modelHash=optimizationModelHash(st->solvedModel);
+                completed.settingsHash=optimizationSettingsHash(st->solvedSettings);
+                completed.assemblyHash=assemblyAtStart;
+                st->result=std::move(completed);
+                st->hasBest=st->hasResult=true;
+                st->stale=!sameStudy();updateResultInfo();
+                btnApplyBest->setEnabled(outBestM.feasible && !st->stale);
+                if(!st->stale) {
+                    auto saved=m_motionDoc;
+                    saveStudy(saved);
+                    commitMotionDocument(std::move(saved),"保存寻优结果");
+                    st->solvedModel=m_motionDoc.root;
+                }
+                convChart->setHistory(st->history, spMinGamma->value(),st->bestMetrics.hasTransmission);
                 refreshCompareTable();
                 syncDualTrajectoryToViewport();
 
-                lblOptStatus->setText(QStringLiteral("%1初值 J0 = %2，最优 J* = %3，共 %4 次多体求解评估")
-                    .arg(wasCancelled ? QStringLiteral("[已中止，保留当前最佳] ") : QString())
-                    .arg(st->initMetrics.objective, 0, 'g', 4)
-                    .arg(st->bestMetrics.objective, 0, 'g', 4)
-                    .arg(evalCnt));
+                if(!outBestM.feasible) {
+                    const QString reason="未找到满足约束的方案。"+outBestM.issue;
+                    lblOptStatus->setText(reason);lblOptStatus->setToolTip(reason);logMessage("[寻优] "+reason);
+                    return;
+                }
+                lblOptStatus->setText(st->stale?"工程已改变，请重新寻优。":wasCancelled?"已中止，保留已完成的候选。":"计算结束，候选方案尚未写回。");
+                lblOptStatus->setToolTip(lblOptStatus->text());
+            } else {
+                lblOptStatus->setText(wasCancelled?"已停止，尚无已完成候选。":"没有完整候选。"+outInitM.issue);
+                lblOptStatus->setToolTip(lblOptStatus->text());
             }
         });
 
-        connect(btnApplyBest, &QPushButton::clicked, panel, [=] {
-            if (!st->hasBest) return;
-            const auto actVars = collectActiveVars();
-            st->rollbackDoc = m_motionDoc;
-            st->hasRollbackSnapshot = true;
-            btnRollback->setEnabled(true);
+        // Parameter values, the current result and the entire set of affected poses form one undo step.
+        auto commitCandidate=[this](MotionOcc::NativeMotionDocument next,
+                std::shared_ptr<MxGeo::AssemblyPositionSnapshot> positions,const QString& title) {
+            if(!positions || !m_host.assemblyDoc) {
+                commitMotionDocument(std::move(next),title);return;
+            }
+            const auto before=m_motionDoc;
+            const auto old=std::make_shared<MxGeo::AssemblyPositionSnapshot>(m_host.assemblyDoc->capturePositions());
+            auto apply=[this](const MotionOcc::NativeMotionDocument& doc,const MxGeo::AssemblyPositionSnapshot& poses) {
+                m_host.assemblyDoc->restorePositions(poses);
+                applyMotionDocumentDirect(doc);
+                if(m_host.primaryViewport)m_host.primaryViewport->update();
+                if(m_host.secondaryViewport)m_host.secondaryViewport->update();
+            };
+            if(m_host.undoStack) m_host.undoStack->push(title,[=]{apply(next,*positions);},[=]{apply(before,*old);});
+            else apply(next,*positions);
+        };
 
+        connect(btnApplyBest, &QPushButton::clicked, panel, [=] {
+            if(!st->hasBest || !st->bestMetrics.feasible || st->bestParams.empty()) return;
+            const auto actVars=collectActiveVars();
+            if(!st->hasResult || st->result.applied || !sameStudy() || actVars.size()!=st->bestParams.size()) {
+                lblOptStatus->setText("模型或寻优条件已变化，请重新寻优。");btnApplyBest->setEnabled(false);return;
+            }
+            auto check=captureOptEvalSnapshot();
+            MxUi::AsyncTaskOptions options;options.parent=m_host.mainWindow;
+            options.title="复算候选方案";options.initialStage="按当前工况全程复算，核对约束和目标…";
+            options.cancellable=true;
+            OptEvalMetrics verified;
+            bool stopped=false;
+            const bool checked=MxUi::runAsyncWithProgress(options,[&](MxUi::AsyncTaskContext& task) {
+                verified=evaluateCandidateFromSnapshot(check,actVars,st->bestParams,task.cancelFlag);
+                return !task.isCancelRequested();
+            },&stopped);
+            if(!checked || stopped || !verified.feasible || !sameStudy() ||
+               std::abs(verified.objective-st->bestMetrics.objective)>1.e-6*std::max(1.,std::abs(st->bestMetrics.objective))) {
+                lblOptStatus->setText(stopped?"已取消复算，原模型未修改。":"复算结果与候选不一致，原模型未修改。"+verified.issue);
+                return;
+            }
             MotionOcc::NativeMotionDocument next = m_motionDoc;
             for (int i = 0; i < actVars.size() && i < st->bestParams.size(); ++i)
             {
@@ -3442,30 +3661,312 @@ namespace MxMotionUi
                 if (v.linkedEntityId >= 0 && v.linkedEntityId != v.entityId)
                     writeEntityNumericField(next, v.collection, v.linkedEntityId, v.fieldPath, st->bestParams[i]);
 
-                for (auto& sv : st->vars)
-                {
-                    if (sv.collection == v.collection && sv.entityId == v.entityId && sv.fieldPath == v.fieldPath)
-                        sv.initialValue = st->bestParams[i];
+            }
+            std::shared_ptr<MxGeo::AssemblyPositionSnapshot> placed;
+            int changedParts=0;
+            st->rollbackAssembly.reset();
+            if(MxMotionCore::hasJointPlacements(next) && m_host.assemblyDoc) {
+                auto assembly=*m_host.assemblyDoc;
+                QString reason;
+                if(!MxMotionCore::placeJointParts(assembly,&m_motionDoc,next,reason,&changedParts)) {
+                    lblOptStatus->setText(reason);return;
+                }
+                if(changedParts) {
+                    placed=std::make_shared<MxGeo::AssemblyPositionSnapshot>(assembly.capturePositions());
+                    st->rollbackAssembly=std::make_shared<MxGeo::AssemblyPositionSnapshot>(m_host.assemblyDoc->capturePositions());
+                    st->result.assemblyHash=MxMotionCore::motionAssemblySignature(assembly,next,comboInt(cmbScenario,-1));
                 }
             }
-            commitMotionDocument(std::move(next), QStringLiteral("写回寻优最佳设计参数"));
+            st->rollbackDoc=m_motionDoc;st->hasRollbackSnapshot=true;
+            btnRollback->setEnabled(true);
+            for(auto& sv:st->vars)
+                readEntityNumericField(next,sv.collection,sv.entityId,sv.fieldPath,sv.initialValue);
+            st->result.applied=true;
+            st->result.modelHash=optimizationModelHash(next.root);
+            st->result.settingsHash=optimizationSettingsHash(settings());
+            saveStudy(next);
+            commitCandidate(std::move(next),placed,QStringLiteral("写回寻优参数与装配位置"));
+            updateResultInfo();
+            st->appliedModel=m_motionDoc.root;
+            btnApplyBest->setEnabled(false);
+            lblOptStatus->setText(changedParts?QString("已写回参数并更新 %1 个零件的位置。可整体撤销。").arg(changedParts)
+                                  :QString("全程复算通过，已写回参数。可撤销写回。"));
             refreshVarTable();
             logMessage(QStringLiteral("[参数寻优] 已将最优设计参数写回当前三维多体工程"));
         });
 
         connect(btnRollback, &QPushButton::clicked, panel, [=] {
             if (!st->hasRollbackSnapshot) return;
-            commitMotionDocument(st->rollbackDoc, QStringLiteral("撤销写回寻优设计参数"));
+            if(st->appliedModel!=m_motionDoc.root || st->result.assemblyHash!=layoutHash()) {
+                lblOptStatus->setText("写回后模型已修改。请依次撤销后续编辑，以免覆盖新修改。");return;
+            }
+            commitCandidate(st->rollbackDoc,st->rollbackAssembly,QStringLiteral("撤销写回寻优参数与装配位置"));
             st->hasRollbackSnapshot = false;
             btnRollback->setEnabled(false);
             for (auto& sv : st->vars)
                 readEntityNumericField(m_motionDoc, sv.collection, sv.entityId, sv.fieldPath, sv.initialValue);
             refreshVarTable();
-            logMessage(QStringLiteral("[参数寻优] 已恢复写回前的原始模型参数快照"));
+            st->result.load(m_motionDoc.root["motionData"].toObject()["designOptimization"].toObject()["result"].toObject());
+            st->stale=!sameStudy();updateResultInfo();
+            btnApplyBest->setEnabled(!st->stale && st->result.candidate.feasible);
+            lblOptStatus->setText("已恢复写回前的参数。");
         });
+
+        if(storedStudy.contains("result") && st->result.load(storedStudy["result"].toObject())) {
+            st->hasBest=st->hasResult=true;
+            st->initMetrics=st->result.baseline;st->bestMetrics=st->result.candidate;
+            st->history=st->result.history;st->bestParams=st->result.values;
+            st->solvedModel=m_motionDoc.root;st->solvedSettings=settings();
+            st->stale=!sameStudy();
+            btnApplyBest->setEnabled(!st->stale && !st->result.applied && st->bestMetrics.feasible);
+            convChart->setHistory(st->history,spMinGamma->value(),st->bestMetrics.hasTransmission);
+            updateResultInfo();refreshCompareTable();
+            lblOptStatus->setText(st->stale?"当前模型已改变。":st->result.applied?"候选方案已写回。":"已载入上次寻优结果。");
+            if(initialMode==5) QTimer::singleShot(0,panel,[=]{openReportDialog(5);});
+        } else if(storedStudy.contains("result")) {
+            lblOptStatus->setText("未能读取上次寻优结果。请检查参数范围并重新寻优。");
+        }
 
         panelHost->setMainWidget(panel);
         panelHost->activatePanelDock();
+    }
+
+    bool MxMotionWorkbench::buildParameterizedDrivetrainTemplate(int drivetrainKind,
+                                                                 const QVector<double>& params,
+                                                                 QString* outError)
+    {
+        if (!m_host.assemblyDoc)
+        {
+            if (outError)
+                *outError = QStringLiteral("装配几何文档尚未初始化");
+            return false;
+        }
+
+        auto argOr = [&](int idx, double fallback) -> double {
+            return (idx >= 0 && idx < params.size()) ? params[idx] : fallback;
+        };
+
+        m_animTimer.stop();
+        m_hasSolvedResult = false;
+        m_resultsByScenario.clear();
+        m_inputsByScenario.clear();
+        m_host.clearAllMeshes();
+
+        if (drivetrainKind == 2) // 精密行星齿轮减速器总成
+        {
+            const double inputRpm = argOr(3, 60.0);
+            m_host.assemblyDoc->buildPlanetaryGearboxShowcase();
+            m_motionDoc = MotionOcc::NativeMotionDocument{};
+            MxMotionCore::MxNextMotionBridge::ensureInitializedDocument(m_motionDoc);
+            createBodiesOneKey(false);
+            createCoaxialJointsOneKey(QStringLiteral("Revolute"));
+            const int drvId = createDefaultEntity(QStringLiteral("drives"), QStringLiteral("Velocity"), false);
+            if (drvId >= 0)
+            {
+                QJsonObject drv = m_motionDoc.entity(QStringLiteral("drives"), drvId);
+                const double omegaDeg = inputRpm * 6.0;
+                drv[QStringLiteral("constantValue")] = omegaDeg;
+                drv[QStringLiteral("expression")]    = QString::number(omegaDeg, 'g', 8);
+                upsertMotionEntityLive(QStringLiteral("drives"), drv);
+            }
+        }
+        else if (drivetrainKind == 0 || drivetrainKind == 1)
+        {
+            m_host.assemblyDoc->clear();
+            MotionOcc::NativeMotionDocument doc;
+            MxMotionCore::MxNextMotionBridge::ensureInitializedDocument(doc);
+            const uint32_t rootId = m_host.assemblyDoc->rootNodeId();
+            QString gErr;
+
+            auto upsertFresh = [&](const QString& col, QJsonObject obj) -> int {
+                obj[QStringLiteral("id")] = MxMotionCore::MxNextMotionBridge::allocateEntityId(doc, col);
+                MotionOcc::completeNativeTypedRecord(obj, col, doc);
+                return MxMotionCore::MxNextMotionBridge::upsertEntity(doc, col, obj);
+            };
+
+            auto addBoxBody = [&](const QString& name, double dx, double dy, double dz,
+                                  const QVector3D& minCorner, const QColor& col, bool isFixed) -> int {
+                MxGeo::ParametricPrimitiveSpec sp{MxGeo::PrimitiveKind::Box, dx, dy, dz};
+                QMatrix4x4 tr;
+                tr.translate(minCorner.x() + 0.5f * float(dx),
+                             minCorner.y() + 0.5f * float(dy),
+                             minCorner.z());
+                const uint32_t nid = m_host.assemblyDoc->createPrimitivePart(rootId, name, sp, tr, col, gErr);
+                double massKg = 1.0;
+                QVector3D com = minCorner + 0.5f * QVector3D(float(dx), float(dy), float(dz));
+                std::array<double, 6> iner{100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
+                computeAssignedPartsMassProps({nid}, massKg, com, iner);
+
+                QJsonObject b = buildDefaultEntityObject(QStringLiteral("bodies"), QString());
+                b[QStringLiteral("name")]         = name;
+                b[QStringLiteral("isFixed")]      = isFixed;
+                b[QStringLiteral("mass")]         = std::max(0.05, massKg);
+                b[QStringLiteral("centerOfMass")] = makeVec3Json(com);
+                b[QStringLiteral("inertia")]      = QJsonArray{iner[0], iner[1], iner[2], iner[3], iner[4], iner[5]};
+                const int bid = upsertFresh(QStringLiteral("bodies"), b);
+                doc.bodyPartBindings[bid] = QVector<int>{static_cast<int>(nid)};
+                return bid;
+            };
+
+            auto addCylBody = [&](const QString& name, double radius, double height,
+                                  const QVector3D& baseCenter, const QColor& col, bool isFixed) -> int {
+                MxGeo::ParametricPrimitiveSpec sp{MxGeo::PrimitiveKind::Cylinder, radius, height, 0.0};
+                QMatrix4x4 tr;
+                tr.translate(baseCenter);
+                const uint32_t nid = m_host.assemblyDoc->createPrimitivePart(rootId, name, sp, tr, col, gErr);
+                double massKg = 1.0;
+                QVector3D com = baseCenter + QVector3D(0, 0, float(0.5 * height));
+                std::array<double, 6> iner{100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
+                computeAssignedPartsMassProps({nid}, massKg, com, iner);
+
+                QJsonObject b = buildDefaultEntityObject(QStringLiteral("bodies"), QString());
+                b[QStringLiteral("name")]         = name;
+                b[QStringLiteral("isFixed")]      = isFixed;
+                b[QStringLiteral("mass")]         = std::max(0.05, massKg);
+                b[QStringLiteral("centerOfMass")] = makeVec3Json(com);
+                b[QStringLiteral("inertia")]      = QJsonArray{iner[0], iner[1], iner[2], iner[3], iner[4], iner[5]};
+                const int bid = upsertFresh(QStringLiteral("bodies"), b);
+                doc.bodyPartBindings[bid] = QVector<int>{static_cast<int>(nid)};
+                return bid;
+            };
+
+            auto addJoint = [&](const QString& name, const QString& jType, int actB, int baseB,
+                                const QVector3D& orig, const QVector3D& ax) -> int {
+                QJsonObject j = buildDefaultEntityObject(QStringLiteral("joints"), jType);
+                j[QStringLiteral("name")]         = name;
+                j[QStringLiteral("jointType")]    = jType;
+                j[QStringLiteral("actionBodyId")] = actB;
+                j[QStringLiteral("baseBodyId")]   = baseB;
+                j[QStringLiteral("origin")]       = makeVec3Json(orig);
+                j[QStringLiteral("axis")]         = makeVec3Json(ax);
+                return upsertFresh(QStringLiteral("joints"), j);
+            };
+
+            if (drivetrainKind == 0) // 平行轴外啮合齿轮副传动
+            {
+                const double r1       = std::max(10.0, 0.5 * argOr(0, 60.0));
+                const double r2       = std::max(12.0, 0.5 * argOr(1, 150.0));
+                const double widthB   = std::max(6.0,  argOr(2, 18.0));
+                const double omegaDeg = argOr(3, 180.0);
+                const double loadTorq = argOr(4, 0.0);
+
+                const int bHousing = addBoxBody(QStringLiteral("齿轮箱壳体"), r1 + r2 + 70.0, std::max(r1, r2) * 2.0, 12.0,
+                                                QVector3D(float(-r1 - 20.0), float(-std::max(r1, r2)), -12.0f), QColor(146, 156, 168), true);
+                const int bGear1   = addCylBody(QStringLiteral("主动小齿轮"), r1, widthB, QVector3D(0, 0, 0), QColor(227, 193, 164), false);
+                const int bGear2   = addCylBody(QStringLiteral("从动大齿轮"), r2, widthB, QVector3D(float(r1 + r2), 0, 0), QColor(127, 213, 166), false);
+
+                const int j1 = addJoint(QStringLiteral("输入轴旋转副"), QStringLiteral("Revolute"), bGear1, bHousing, QVector3D(0, 0, float(0.5 * widthB)), QVector3D(0, 0, 1));
+                const int j2 = addJoint(QStringLiteral("输出轴旋转副"), QStringLiteral("Revolute"), bGear2, bHousing, QVector3D(float(r1 + r2), 0, float(0.5 * widthB)), QVector3D(0, 0, 1));
+
+                QJsonObject cp = buildDefaultEntityObject(QStringLiteral("couplings"), QStringLiteral("Gear"));
+                cp[QStringLiteral("name")]          = QStringLiteral("外啮合齿轮副耦合");
+                cp[QStringLiteral("couplingType")]  = QStringLiteral("Gear");
+                cp[QStringLiteral("firstJointId")]  = j1;
+                cp[QStringLiteral("secondJointId")] = j2;
+                cp[QStringLiteral("joint1Id")]      = j1;
+                cp[QStringLiteral("joint2Id")]      = j2;
+                cp[QStringLiteral("gearRatio")]     = (r1 / r2);
+                cp[QStringLiteral("ratio")]         = (r1 / r2);
+                upsertFresh(QStringLiteral("couplings"), cp);
+
+                QJsonObject drv = buildDefaultEntityObject(QStringLiteral("drives"), QStringLiteral("Velocity"));
+                drv[QStringLiteral("name")]          = QStringLiteral("小齿轮输入转速");
+                drv[QStringLiteral("targetJointId")] = j1;
+                drv[QStringLiteral("constantValue")] = omegaDeg;
+                drv[QStringLiteral("expression")]    = QString::number(omegaDeg, 'g', 8);
+                upsertFresh(QStringLiteral("drives"), drv);
+
+                if (std::abs(loadTorq) > 1.0e-9)
+                {
+                    QJsonObject tq = buildDefaultEntityObject(QStringLiteral("vectorForces"), QStringLiteral("Torque"));
+                    tq[QStringLiteral("name")]        = QStringLiteral("输出轴工作负载矩");
+                    tq[QStringLiteral("loadType")]    = QStringLiteral("Torque");
+                    tq[QStringLiteral("bodyId")]      = bGear2;
+                    tq[QStringLiteral("actionPoint")] = makeVec3Json(r1 + r2, 0.0, 0.5 * widthB);
+                    tq[QStringLiteral("direction")]   = makeVec3Json(0.0, 0.0, 1.0);
+                    tq[QStringLiteral("magnitude")]   = loadTorq;
+                    upsertFresh(QStringLiteral("vectorForces"), tq);
+                }
+            }
+            else // drivetrainKind == 1: 齿轮齿条直线转换传动
+            {
+                const double rPinion  = std::max(10.0, 0.5 * argOr(0, 60.0));
+                const double L2       = std::max(60.0, argOr(1, 150.0));
+                const double widthB   = std::max(6.0,  argOr(2, 16.0));
+                const double omegaDeg = argOr(3, 180.0);
+                const double loadN    = argOr(4, 0.0);
+
+                const int bBase   = addBoxBody(QStringLiteral("齿条导轨机架"), L2 * 2.0, 30.0, 12.0, QVector3D(float(-L2), -25.0f, -12.0f), QColor(146, 156, 168), true);
+                const int bPinion = addCylBody(QStringLiteral("驱动齿轮"), rPinion, widthB, QVector3D(0, float(rPinion), 0), QColor(227, 193, 164), false);
+                const int bRack   = addBoxBody(QStringLiteral("直线齿条"), L2 * 1.5, widthB, widthB, QVector3D(float(-0.75 * L2), float(-widthB), 0.0f), QColor(127, 213, 166), false);
+
+                const int j1 = addJoint(QStringLiteral("齿轮旋转副"), QStringLiteral("Revolute"),      bPinion, bBase, QVector3D(0, float(rPinion), float(0.5 * widthB)), QVector3D(0, 0, 1));
+                const int j2 = addJoint(QStringLiteral("齿条移动副"), QStringLiteral("Translational"), bRack,   bBase, QVector3D(0, float(-0.5 * widthB), float(0.5 * widthB)), QVector3D(1, 0, 0));
+
+                QJsonObject cp = buildDefaultEntityObject(QStringLiteral("couplings"), QStringLiteral("GearRack"));
+                cp[QStringLiteral("name")]          = QStringLiteral("齿轮齿条啮合副");
+                cp[QStringLiteral("couplingType")]  = QStringLiteral("GearRack");
+                cp[QStringLiteral("firstJointId")]  = j1;
+                cp[QStringLiteral("secondJointId")] = j2;
+                cp[QStringLiteral("joint1Id")]      = j1;
+                cp[QStringLiteral("joint2Id")]      = j2;
+                cp[QStringLiteral("radius")]        = rPinion;
+                cp[QStringLiteral("ratio")]         = rPinion * 3.14159265358979323846 / 180.0;
+                upsertFresh(QStringLiteral("couplings"), cp);
+
+                QJsonObject drv = buildDefaultEntityObject(QStringLiteral("drives"), QStringLiteral("Velocity"));
+                drv[QStringLiteral("name")]          = QStringLiteral("齿轮驱动转速");
+                drv[QStringLiteral("targetJointId")] = j1;
+                drv[QStringLiteral("constantValue")] = omegaDeg;
+                drv[QStringLiteral("expression")]    = QString::number(omegaDeg, 'g', 8);
+                upsertFresh(QStringLiteral("drives"), drv);
+
+                if (std::abs(loadN) > 1.0e-9)
+                {
+                    QJsonObject fc = buildDefaultEntityObject(QStringLiteral("vectorForces"), QStringLiteral("Force"));
+                    fc[QStringLiteral("name")]        = QStringLiteral("齿条轴向负载");
+                    fc[QStringLiteral("loadType")]    = QStringLiteral("Force");
+                    fc[QStringLiteral("bodyId")]      = bRack;
+                    fc[QStringLiteral("actionPoint")] = makeVec3Json(0.0, -0.5 * widthB, 0.5 * widthB);
+                    fc[QStringLiteral("direction")]   = makeVec3Json(1.0, 0.0, 0.0);
+                    fc[QStringLiteral("magnitude")]   = loadN;
+                    upsertFresh(QStringLiteral("vectorForces"), fc);
+                }
+            }
+
+            QJsonObject scen = buildDefaultEntityObject(QStringLiteral("scenarios"), QStringLiteral("Dynamic"));
+            scen[QStringLiteral("id")]       = 0;
+            scen[QStringLiteral("name")]     = QStringLiteral("传动标准仿真方案");
+            scen[QStringLiteral("endTime")]  = 0.4;
+            scen[QStringLiteral("stepSize")] = 0.008;
+            MotionOcc::completeNativeTypedRecord(scen, QStringLiteral("scenarios"), doc);
+            MxMotionCore::MxNextMotionBridge::upsertEntity(doc, QStringLiteral("scenarios"), scen);
+
+            commitMotionDocument(std::move(doc), QStringLiteral("生成参数化传动总成"));
+        }
+        else
+        {
+            if (outError)
+                *outError = QStringLiteral("未知传动模板类型：%1").arg(drivetrainKind);
+            return false;
+        }
+
+        MxRender::MxBgfxContext::instance().syncDocumentGpuCache(*m_host.assemblyDoc);
+        if (m_host.primaryViewport)
+        {
+            m_host.primaryViewport->renderSettings().showFiniteElementMesh = false;
+            m_host.primaryViewport->fitAll();
+        }
+        if (m_host.secondaryViewport)
+        {
+            m_host.secondaryViewport->renderSettings().showFiniteElementMesh = false;
+            m_host.secondaryViewport->fitAll();
+        }
+        MxRender::MxBgfxContext::instance().requestFrame();
+        if (m_host.requestTreeRefresh)
+            m_host.requestTreeRefresh();
+        syncViewportSymbolsAndPostFrame();
+        return true;
     }
 
     // =========================================================================
@@ -3521,12 +4022,6 @@ namespace MxMotionUi
 
         // -------------------- 2. 多体模型库保存与复用 --------------------
         auto* foldLib = new MechMainWindow::FoldSection(QStringLiteral("多体模型库保存与复用"), panel->bodyWidget());
-        auto* edLibName = new QLineEdit(foldLib);
-        edLibName->setObjectName(QStringLiteral("mxLibrarySaveNameEdit"));
-        edLibName->setPlaceholderText(QStringLiteral("输入入库模型名称"));
-        edLibName->setMinimumWidth(48);
-        edLibName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        foldLib->addRow(QStringLiteral("入库名称:"), edLibName);
 
         auto* saveRow = new QWidget(foldLib);
         auto* saveLay = new QHBoxLayout(saveRow);
@@ -3635,7 +4130,7 @@ namespace MxMotionUi
             {
                 lblGrashof->setText(QStringLiteral("装配校核: 当前杆长无法闭合，需满足闭合不等式约束"));
                 lblGrashof->setStyleSheet(QStringLiteral(
-                    "color:%1; background:rgba(220,38,38,16); border:1px solid rgba(220,38,38,85); border-radius:3px; padding:3px 6px; font-size:12px;")
+                    "color:%1; background:rgba(220,38,38,16); border:1px solid rgba(220,38,38,85); border-radius:3px; padding:3px 6px; ")
                     .arg(MxFunctions::UiPalette::error().name()));
             }
             else if (grashof)
@@ -3643,7 +4138,7 @@ namespace MxMotionUi
                 lblGrashof->setText(QStringLiteral("Grashof 判据通过: s+l=%1 ≤ p+q=%2 mm，曲柄可 360° 连续整周回转")
                     .arg(s + l, 0, 'f', 1).arg(pq, 0, 'f', 1));
                 lblGrashof->setStyleSheet(QStringLiteral(
-                    "color:%1; background:rgba(22,163,74,16); border:1px solid rgba(22,163,74,85); border-radius:3px; padding:3px 6px; font-size:12px;")
+                    "color:%1; background:rgba(22,163,74,16); border:1px solid rgba(22,163,74,85); border-radius:3px; padding:3px 6px; ")
                     .arg(MxFunctions::UiPalette::success().name()));
             }
             else
@@ -3651,7 +4146,7 @@ namespace MxMotionUi
                 lblGrashof->setText(QStringLiteral("双摇杆构型: s+l=%1 > p+q=%2 mm，初始装配闭合，受限于摆动行程")
                     .arg(s + l, 0, 'f', 1).arg(pq, 0, 'f', 1));
                 lblGrashof->setStyleSheet(QStringLiteral(
-                    "color:%1; background:rgba(217,119,6,16); border:1px solid rgba(217,119,6,85); border-radius:3px; padding:3px 6px; font-size:12px;")
+                    "color:%1; background:rgba(217,119,6,16); border:1px solid rgba(217,119,6,85); border-radius:3px; padding:3px 6px; ")
                     .arg(MxFunctions::UiPalette::warning().name()));
             }
             foldTpl->refreshLayout();
@@ -3746,7 +4241,7 @@ namespace MxMotionUi
             cmbTpl->setToolTip(desc);
             if (kind >= 0 && kind < cmbTpl->count())
                 cmbTpl->setItemData(kind, desc, Qt::ToolTipRole);
-            edLibName->setText(defSaveName);
+            cmbTpl->setProperty("libraryEntryTitle", defSaveName);
             updateGrashofCheck();
         };
 
@@ -3972,9 +4467,9 @@ namespace MxMotionUi
                     const double loadTorq = p4;
 
                     const int bHousing = addBoxBody(QStringLiteral("齿轮箱壳体"), r1 + r2 + 70.0, std::max(r1, r2) * 2.0, 12.0,
-                                                    QVector3D(float(-r1 - 20.0), float(-std::max(r1, r2)), -12.0f), QColor(118, 128, 142), true);
-                    const int bGear1   = addCylBody(QStringLiteral("主动小齿轮"), r1, widthB, QVector3D(0, 0, 0), QColor(224, 96, 68), false);
-                    const int bGear2   = addCylBody(QStringLiteral("从动大齿轮"), r2, widthB, QVector3D(float(r1 + r2), 0, 0), QColor(56, 142, 232), false);
+                                                    QVector3D(float(-r1 - 20.0), float(-std::max(r1, r2)), -12.0f), QColor(146, 156, 168), true);
+                    const int bGear1   = addCylBody(QStringLiteral("主动小齿轮"), r1, widthB, QVector3D(0, 0, 0), QColor(227, 193, 164), false);
+                    const int bGear2   = addCylBody(QStringLiteral("从动大齿轮"), r2, widthB, QVector3D(float(r1 + r2), 0, 0), QColor(127, 213, 166), false);
 
                     const int j1 = addJoint(QStringLiteral("输入轴旋转副"), QStringLiteral("Revolute"), bGear1, bHousing, QVector3D(0, 0, float(0.5 * widthB)), QVector3D(0, 0, 1));
                     const int j2 = addJoint(QStringLiteral("输出轴旋转副"), QStringLiteral("Revolute"), bGear2, bHousing, QVector3D(float(r1 + r2), 0, float(0.5 * widthB)), QVector3D(0, 0, 1));
@@ -3986,8 +4481,8 @@ namespace MxMotionUi
                     cp[QStringLiteral("secondJointId")] = j2;
                     cp[QStringLiteral("joint1Id")]      = j1;
                     cp[QStringLiteral("joint2Id")]      = j2;
-                    cp[QStringLiteral("gearRatio")]     = -(r1 / r2);
-                    cp[QStringLiteral("ratio")]         = -(r1 / r2);
+                    cp[QStringLiteral("gearRatio")]     = (r1 / r2);
+                    cp[QStringLiteral("ratio")]         = (r1 / r2);
                     upsertFresh(QStringLiteral("couplings"), cp);
 
                     QJsonObject drv = buildDefaultEntityObject(QStringLiteral("drives"), QStringLiteral("Velocity"));
@@ -4154,11 +4649,14 @@ namespace MxMotionUi
                     m_host.mainWindow, QStringLiteral("存入模型库"), QStringLiteral("当前工程尚无运动体定义，请先创建或生成模型。"));
                 return;
             }
-            QString safeName = edLibName->text().trimmed();
+            QString safeName = cmbTpl->property("libraryEntryTitle").toString();
             if (safeName.isEmpty())
                 safeName = QStringLiteral("多体机构模型");
             safeName.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]+")), QStringLiteral("_"));
-            const QString outPath = QDir(resolveLibraryDir()).filePath(safeName + QStringLiteral(".motion.json"));
+            const QDir dir(resolveLibraryDir());
+            QString outPath = dir.filePath(safeName + QStringLiteral(".motion.json"));
+            for (int n = 2; QFile::exists(outPath); ++n)
+                outPath = dir.filePath(safeName + QStringLiteral("_%1.motion.json").arg(n));
             QString err;
             if (!exportMotionModelFile(outPath, &err))
             {
@@ -4229,15 +4727,18 @@ namespace MxMotionUi
         auto* foldParams = new MechMainWindow::FoldSection(
             QStringLiteral("全局参数表与模型实体参数直编"), panel->bodyWidget());
 
-        auto* paramTbl = new QTableWidget(0, 3, foldParams);
+        auto* paramTbl = new QTableWidget(0, 4, foldParams);
         paramTbl->setObjectName(QStringLiteral("mxGlobalParameterTable"));
         styleCompactDesignTable(paramTbl, 92, 132);
         paramTbl->setHorizontalHeaderLabels({
-            QStringLiteral("参数符号"), QStringLiteral("数值 / 公式"), QStringLiteral("绑定路径 · 集合:ID:字段")
+            QStringLiteral("参数符号"), QStringLiteral("数值 / 公式"), QStringLiteral("绑定路径"), QStringLiteral("单位")
         });
         paramTbl->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         paramTbl->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
         paramTbl->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        paramTbl->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+        paramTbl->horizontalHeaderItem(2)->setToolTip("留空时仅供函数引用。绑定格式为 集合:编号:字段，例如 bodies:1:mass。");
+        paramTbl->horizontalHeaderItem(3)->setToolTip("仅填写数值时采用此单位。引用前面的参数时按单位换算，例如 20[N/mm]。");
 
         const QJsonArray savedParams = m_motionDoc.root.value(QStringLiteral("globalParameters")).toArray();
         if (!savedParams.isEmpty())
@@ -4247,7 +4748,9 @@ namespace MxMotionUi
             {
                 const QJsonObject po = savedParams[i].toObject();
                 paramTbl->setItem(i, 0, new QTableWidgetItem(po.value(QStringLiteral("name")).toString()));
-                paramTbl->setItem(i, 1, new QTableWidgetItem(po.value(QStringLiteral("formula")).toString()));
+                paramTbl->item(i,0)->setData(Qt::UserRole,po.value("name").toString());
+                paramTbl->setItem(i, 1, new QTableWidgetItem(po.value("formula").toString(QString::number(po.value("value").toDouble(),'g',16))));
+                paramTbl->setItem(i, 3, new QTableWidgetItem(po.value("unit").toString()));
                 paramTbl->setItem(i, 2, new QTableWidgetItem(po.value(QStringLiteral("binding")).toString()));
             }
         }
@@ -4259,7 +4762,8 @@ namespace MxMotionUi
             paramTbl->setItem(0, 2, new QTableWidgetItem(QString()));
             paramTbl->setItem(1, 0, new QTableWidgetItem(QStringLiteral("omega_deg")));
             paramTbl->setItem(1, 1, new QTableWidgetItem(QStringLiteral("omega_rpm * 6")));
-            paramTbl->setItem(1, 2, new QTableWidgetItem(QStringLiteral("drives:0:constantValue")));
+            paramTbl->setItem(1, 2, new QTableWidgetItem);
+            for(int i=0;i<2;++i) paramTbl->setItem(i,3,new QTableWidgetItem);
         }
         foldParams->addRow(paramTbl);
 
@@ -4275,7 +4779,12 @@ namespace MxMotionUi
         btnApplyParam->setToolTip(QStringLiteral("顺序求值全局公式参数并同步更新已绑定的多体实体字段"));
         styleCompactDesignButton(btnAddParam, false, 48);
         styleCompactDesignButton(btnApplyParam, true, 64);
+        auto* removeParam=new QPushButton("删行",fBtnRow);
+        removeParam->setToolTip("删除当前行。同步公式参数时检查引用。");
+        styleCompactDesignButton(removeParam,false,40);
+        connect(removeParam,&QPushButton::clicked,panel,[=]{if(paramTbl->currentRow()>=0) paramTbl->removeRow(paramTbl->currentRow());});
         fBtnLay->addWidget(btnAddParam, 1);
+        fBtnLay->addWidget(removeParam);
         fBtnLay->addWidget(btnApplyParam, 2);
         foldParams->addRow(fBtnRow);
 
@@ -4486,43 +4995,81 @@ namespace MxMotionUi
             paramTbl->setItem(r, 0, new QTableWidgetItem(QStringLiteral("p_%1").arg(r + 1)));
             paramTbl->setItem(r, 1, new QTableWidgetItem(QStringLiteral("10.0")));
             paramTbl->setItem(r, 2, new QTableWidgetItem(QString()));
+            paramTbl->setItem(r, 3, new QTableWidgetItem);
         });
 
         connect(btnApplyParam, &QPushButton::clicked, panel, [=] {
             MotionOcc::NativeMotionDocument next = m_motionDoc;
             QJsonArray paramArr;
-            QVector<QPair<QString, double>> resolved;
-            int appliedCount = 0;
-
-            for (int r = 0; r < paramTbl->rowCount(); ++r)
-            {
-                const QString name = paramTbl->item(r, 0) ? paramTbl->item(r, 0)->text().trimmed() : QString();
-                const QString expr = paramTbl->item(r, 1) ? paramTbl->item(r, 1)->text().trimmed() : QString();
-                const QString bind = paramTbl->item(r, 2) ? paramTbl->item(r, 2)->text().trimmed() : QString();
-                if (name.isEmpty()) continue;
-
-                QString subst = expr;
-                for (const auto& kv : resolved)
-                {
-                    subst.replace(QRegularExpression(QStringLiteral("\\b%1\\b").arg(QRegularExpression::escape(kv.first))),
-                                  QString::number(kv.second, 'g', 12));
-                }
-                double val = 0.0;
-                if (MxMotionExt::evalMotionCalcText(subst, val))
-                {
-                    resolved.push_back({name, val});
-                    const QStringList tk = bind.split(QLatin1Char(':'));
-                    if (tk.size() == 3 && writeEntityNumericField(next, tk[0], tk[1].toInt(), tk[2], val))
-                        ++appliedCount;
-                }
-                paramArr.append(QJsonObject{
-                    {QStringLiteral("name"), name},
-                    {QStringLiteral("formula"), expr},
-                    {QStringLiteral("value"), val},
-                    {QStringLiteral("binding"), bind}
-                });
+            int appliedCount=0;
+            auto issue=[=](int r,const QString& reason) {
+                if(r>=0) paramTbl->setCurrentCell(r,1);
+                MechMainWindow::mFramelessMessageBox::warning(m_host.mainWindow,"全局参数未同步",
+                    (r>=0?QString("第 %1 行 · ").arg(r+1):QString())+reason);
+            };
+            for(int r=0;r<paramTbl->rowCount();++r) {
+                auto field=[&](int c){return paramTbl->item(r,c)?paramTbl->item(r,c)->text().trimmed():QString();};
+                paramArr.append(QJsonObject{{"name",field(0)},{"formula",field(1)},{"binding",field(2)},{"unit",field(3)},
+                    {"originalName",paramTbl->item(r,0)?paramTbl->item(r,0)->data(Qt::UserRole).toString():QString()}});
             }
-            next.root[QStringLiteral("globalParameters")] = paramArr;
+            int badRow=-1;
+            QString error;
+            if(!MotionOcc::applyGlobalParameters(next,paramArr,error,badRow)) { issue(badRow,error);return; }
+            const auto resolved=next.root.value("globalParameters").toArray();
+            QSet<QString> bindings;
+            for(int r=0;r<resolved.size();++r) {
+                const auto row=resolved[r].toObject();
+                const auto binding=row.value("binding").toString();
+                if(binding.isEmpty()) continue;
+                const auto tk=binding.split(':');
+                bool ok=false;
+                const int id=tk.value(1).toInt(&ok);
+                const auto col=tk.value(0),field=tk.value(2);
+                const auto obj=next.entity(col,id);
+                double raw=0;
+                if(!ok || id<0 || tk.size()!=3 || field=="id" || field.endsWith("Id") || bindings.contains(binding) ||
+                   !readEntityNumericField(next,col,id,field,raw)) {
+                    issue(r,"绑定字段不存在、不可修改或重复绑定。请检查 集合:编号:字段。");
+                    return;
+                }
+                bindings.insert(binding);
+                double val=row.value("value").toDouble();
+                const auto unit=row.value("unit").toString();
+                if(!unit.isEmpty()) {
+                    QString target;
+                    if(col=="bodies" && field=="mass") target="kg";
+                    if(field.startsWith("origin.") || field.startsWith("localPosition.") || field.startsWith("position.") ||
+                       field=="radius" || field=="stroke" || field.endsWith("Diameter")) target="mm";
+                    if(col=="scenarios" && (field=="endTime" || field=="stepSize")) target="s";
+                    if(col=="electricMotors" && field=="windingResistance") target="Ohm";
+                    if(col=="vectorForces" && field=="magnitude") target=obj.value("loadType")=="Torque"?"N*mm":"N";
+                    if(col=="springs") {
+                        const bool torsion=obj.value("springType")=="Torsional";
+                        if(field=="stiffness") target=torsion?"N*mm/deg":"N/mm";
+                        if(field=="damping") target=torsion?"N*mm*s/deg":"N*s/mm";
+                        if(field=="preload") target=torsion?"N*mm":"N";
+                        if(field=="freeValue" || field=="installValue") target=torsion?"deg":"mm";
+                    }
+                    if(col=="drives" && (field=="constantValue" || field=="effortLimit")) {
+                        const bool rotate=obj.value("motionType")=="Rotation";
+                        const auto mode=obj.value("controlMode").toString();
+                        if(mode=="Force" || mode=="Torque" || field=="effortLimit") target=rotate?"N*mm":"N";
+                        else {target=rotate?"deg":"mm";if(mode=="Velocity") target+="/s";}
+                    }
+                    if(target.isEmpty() || !MotionOcc::convertPhysicalValue(val,unit,target,val)) {
+                        issue(r,target.isEmpty()?"此字段暂不支持带单位绑定。":"绑定字段需要 "+target+"，请核对单位。");
+                        return;
+                    }
+                }
+                if(!writeEntityNumericField(next,col,id,field,val)) {issue(r,"无法更新绑定字段。"); return;}
+                ++appliedCount;
+            }
+            for(int r=0;r<resolved.size();++r) {
+                const auto row=resolved[r].toObject();
+                paramTbl->item(r,0)->setData(Qt::UserRole,row.value("name").toString());
+                paramTbl->item(r,1)->setText(row.value("formula").toString());
+                paramTbl->item(r,1)->setToolTip(QString::number(row.value("value").toDouble(),'g',12)+" "+row.value("unit").toString());
+            }
             commitMotionDocument(std::move(next), QStringLiteral("同步全局参数化变量表"));
             refreshEntityParamTable();
             logMessage(QStringLiteral("[参数化变量] 已求值 %1 个参数，同步更新 %2 处实体字段")

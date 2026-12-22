@@ -2,6 +2,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "ThemeManager.h"
+#include "MotionCurveTable.h"
 #include "UiMetrics.h"
 #include "UiPalette.h"
 #include "mCalcLineEdit.h"
@@ -192,59 +193,13 @@ namespace MxMotionExt
 
             static int pasteFromText(QTableWidget* table, const QString& text, const std::function<void()>& onMutated)
             {
-                if (!table || text.trimmed().isEmpty())
-                    return 0;
-
-                const QStringList rawLines = text.split(QRegularExpression(QStringLiteral("[\r\n]+")), QString::SkipEmptyParts);
-                QVector<QVector<double>> parsedRows;
-                parsedRows.reserve(rawLines.size());
-                for (const QString& line : rawLines)
-                {
-                    const QString trimmed = line.trimmed();
-                    if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#')) || trimmed.startsWith(QLatin1Char('$')))
-                        continue;
-                    const QStringList cols = trimmed.split(QRegularExpression(QStringLiteral("[\t,;\\s]+")), QString::SkipEmptyParts);
-                    if (cols.size() < 2)
-                        continue;
-                    double x = 0.0, y = 0.0;
-                    if (!evalMotionCalcText(cols[0], x) || !evalMotionCalcText(cols[1], y))
-                        continue; // 自动跳过表头文字行
-                    parsedRows.push_back({x, y});
-                }
-                if (parsedRows.isEmpty())
-                    return 0;
-
-                int startRow = table->currentRow();
-                if (startRow < 0)
-                    startRow = table->rowCount();
-
-                const bool prevBlocked = table->blockSignals(true);
-                while (table->rowCount() < startRow + parsedRows.size())
-                    table->insertRow(table->rowCount());
-
-                for (int i = 0; i < parsedRows.size(); ++i)
-                {
-                    const int r = startRow + i;
-                    auto* it0 = table->item(r, 0);
-                    if (!it0)
-                    {
-                        it0 = new QTableWidgetItem();
-                        table->setItem(r, 0, it0);
-                    }
-                    it0->setText(QString::number(parsedRows[i][0], 'g', 12));
-
-                    auto* it1 = table->item(r, 1);
-                    if (!it1)
-                    {
-                        it1 = new QTableWidgetItem();
-                        table->setItem(r, 1, it1);
-                    }
-                    it1->setText(QString::number(parsedRows[i][1], 'g', 12));
-                }
-                table->blockSignals(prevBlocked);
-                if (onMutated)
-                    onMutated();
-                return parsedRows.size();
+                if(!table) return 0;
+                QString error;
+                const int n=importCurveText(table,text,false,error);
+                if(n && onMutated) onMutated();
+                if(!error.isEmpty()) MechMainWindow::mFramelessMessageBox::warning(
+                    motionDialogParent(table),QStringLiteral("粘贴数据"),error);
+                return n;
             }
 
             static void copySelectionToClipboard(QTableWidget* table)
@@ -310,6 +265,14 @@ namespace MxMotionExt
         protected:
             bool eventFilter(QObject* watched, QEvent* event) override
             {
+                if (watched == m_table && event->type() == QEvent::ShortcutOverride) {
+                    auto* key = static_cast<QKeyEvent*>(event);
+                    if (key->matches(QKeySequence::Copy) || key->matches(QKeySequence::Paste)
+                        || key->key() == Qt::Key_Delete) {
+                        event->accept();
+                        return true;
+                    }
+                }
                 if (watched == m_table && event->type() == QEvent::KeyPress)
                 {
                     auto* ke = static_cast<QKeyEvent*>(event);
@@ -350,6 +313,7 @@ namespace MxMotionExt
         if (!table)
             return nullptr;
 
+        setCurveHeaders(table,col0Header,col1Header);
         table->installEventFilter(new Detail::TableClipboardFilter(table, onMutated));
         table->setToolTip(QStringLiteral("支持 Ctrl+C 复制、Ctrl+V 直接粘贴 Excel/CSV 多行两列数据，Delete 删除选中行"));
         table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -412,16 +376,9 @@ namespace MxMotionExt
             Detail::TableClipboardFilter::deleteSelectedRows(table, onMutated);
         });
 
-        QObject::connect(pasteBtn, &QPushButton::clicked, table, [table, owner, onMutated] {
+        QObject::connect(pasteBtn, &QPushButton::clicked, table, [table, onMutated] {
             const QString clip = QApplication::clipboard() ? QApplication::clipboard()->text() : QString();
-            const int n = Detail::TableClipboardFilter::pasteFromText(table, clip, onMutated);
-            if (n <= 0)
-            {
-                MechMainWindow::mFramelessMessageBox::information(
-                    motionDialogParent(owner),
-                    QStringLiteral("粘贴数据"),
-                    QStringLiteral("剪贴板中未检测到有效的两列数值数据，支持从 Excel 或 CSV 复制两列后直接粘贴。"));
-            }
+            Detail::TableClipboardFilter::pasteFromText(table,clip,onMutated);
         });
 
         if (includeCsvButtons)
@@ -457,22 +414,23 @@ namespace MxMotionExt
                         QStringLiteral("无法读取文件：%1").arg(path));
                     return;
                 }
-                QTextStream ts(&f);
-                ts.setCodec("UTF-8");
-                const QString content = ts.readAll();
-                f.close();
-
-                table->setRowCount(0);
-                const int n = Detail::TableClipboardFilter::pasteFromText(table, content, onMutated);
-                if (n <= 0)
-                {
-                    MechMainWindow::mFramelessMessageBox::warning(
-                        motionDialogParent(owner), QStringLiteral("导入失败"),
-                        QStringLiteral("文件中未找到有效的两列数值。"));
+                if(f.size()>4*1024*1024) {
+                    MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(owner),"文件过大","曲线文件最大为 4 MiB。");
+                    return;
                 }
+                const auto bytes=f.readAll();
+                if(f.error()!=QFileDevice::NoError) {
+                    MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(owner),"读取失败",f.errorString());
+                    return;
+                }
+                QString error;
+                const int n=importCurveText(table,QString::fromUtf8(bytes),true,error);
+                if(n && onMutated) onMutated();
+                if(!error.isEmpty()) MechMainWindow::mFramelessMessageBox::warning(
+                    motionDialogParent(owner),"导入失败",error);
             });
 
-            QObject::connect(expBtn, &QPushButton::clicked, table, [table, owner, col0Header, col1Header] {
+            QObject::connect(expBtn, &QPushButton::clicked, table, [table, owner] {
                 if (table->rowCount() == 0)
                 {
                     MechMainWindow::mFramelessMessageBox::information(
@@ -489,24 +447,9 @@ namespace MxMotionExt
                     return;
                 if (QFileInfo(path).suffix().isEmpty())
                     path += QStringLiteral(".csv");
-                QFile f(path);
-                if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
-                {
-                    MechMainWindow::mFramelessMessageBox::warning(
-                        motionDialogParent(owner), QStringLiteral("导出失败"),
-                        QStringLiteral("无法写入文件：%1").arg(path));
-                    return;
-                }
-                QTextStream ts(&f);
-                ts.setCodec("UTF-8");
-                ts << col0Header << QLatin1Char(',') << col1Header << QLatin1Char('\n');
-                for (int r = 0; r < table->rowCount(); ++r)
-                {
-                    const QString c0 = table->item(r, 0) ? table->item(r, 0)->text().trimmed() : QStringLiteral("0");
-                    const QString c1 = table->item(r, 1) ? table->item(r, 1)->text().trimmed() : QStringLiteral("0");
-                    ts << c0 << QLatin1Char(',') << c1 << QLatin1Char('\n');
-                }
-                f.close();
+                QString error;
+                if(!saveCurveText(table,path,error)) MechMainWindow::mFramelessMessageBox::warning(
+                    motionDialogParent(owner),"导出失败",error);
             });
         }
 

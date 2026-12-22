@@ -37,6 +37,9 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QLineEdit>
+#include <QToolButton>
+#include <QLabel>
 #include <QDir>
 #include <QListWidget>
 #include <QMouseEvent>
@@ -1238,6 +1241,8 @@ namespace MxTests
 
             bool allMpPanelsRichAndNoCommitBar = true;
             int minObservedMpControls = 999;
+            QStringList mpDetails;
+            bool pressureFormula=false;
             int hydCylId = -1;
             int ehaId = -1;
             for (const auto& sp : kMpSpecs)
@@ -1251,12 +1256,37 @@ namespace MxTests
                 QWidget* mpPanel = window.mainWidget();
                 const int nCalc  = mpPanel ? mpPanel->findChildren<MxFunctions::mCalcLineEdit*>().size() : 0;
                 const int nCombo = mpPanel ? mpPanel->findChildren<QComboBox*>().size() : 0;
-                const int totalInputs = nCalc + nCombo;
+                // 支持模型变量的指令保留完整原式。仅把有对应函数编辑入口的专用输入框计入。
+                int nFunctions=0;
+                if(mpPanel) for(auto* field:mpPanel->findChildren<QLineEdit*>()) {
+                    if(!field->objectName().startsWith("mxMpExpr_") ||
+                       qobject_cast<MxFunctions::mCalcLineEdit*>(field)) continue;
+                    const auto name=field->objectName().mid(QString("mxMpExpr_").size());
+                    auto* button=mpPanel->findChild<QToolButton*>("mxMpFunction_"+name);
+                    if(!button || !button->isEnabled() || !field->isEnabled()) continue;
+                    ++nFunctions;
+                    if(name=="pressureExpression" && col=="hydraulicNodes") {
+                        auto* label=field->parentWidget()->findChild<QLabel*>("mxCommandUnit");
+                        const QString original=field->text();
+                        const QString formula="21[MPa]+0.2[MPa/s]*t";
+                        field->setText(formula);
+                        QMetaObject::invokeMethod(field,"editingFinished",Qt::DirectConnection);
+                        const auto actual=wb->motionDocument().entity(col,eid);
+                        pressureFormula=label && label->text()=="MPa" && actual[name]==formula &&
+                            actual["pressureTableX"].toArray().isEmpty();
+                        field->setText(original);
+                        QMetaObject::invokeMethod(field,"editingFinished",Qt::DirectConnection);
+                    }
+                }
+                const int totalInputs = nCalc + nCombo + nFunctions;
+                mpDetails << QString("%1=%2(%3)").arg(col).arg(totalInputs).arg(nFunctions);
                 minObservedMpControls = std::min(minObservedMpControls, totalInputs);
                 if (!mpPanel || !hasHiddenCommitBar(mpPanel) || totalInputs < sp.minInputs)
                     allMpPanelsRichAndNoCommitBar = false;
             }
 
+            recordCheck(QStringLiteral("14B_M4_PressureCommandUnitsFormulaAndCompleteControlPairs"),
+                        pressureFormula,mpDetails.join(", "));
             // 校验机电液即时写回：在液压缸面板修改缸径为 96 mm 并触发 editingFinished，无需点击任何确定按钮即写入文档
             window.switchToPage(QStringLiteral("机电液"));
             wb->openMultiphysicsEntityPanel(QStringLiteral("hydraulicCylinders"), hydCylId);

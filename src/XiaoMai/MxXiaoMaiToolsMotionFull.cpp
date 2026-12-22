@@ -115,7 +115,8 @@ namespace MxXiaoMai
                                         std::vector<double>& outTimes,
                                         std::vector<double>& outVals,
                                         double& outAbsPeak,
-                                        double& outRms)
+                                        double& outRms,
+                                        bool exactKey = false)
         {
             outTimes.clear();
             outVals.clear();
@@ -168,10 +169,13 @@ namespace MxXiaoMai
             const Cand* picked = &cands.front();
             if (!q.isEmpty())
             {
+                picked = nullptr;
                 for (const auto& c : cands)
                 {
-                    if (c.key.toLower().contains(q)) { picked = &c; break; }
+                    if (c.key.compare(q, Qt::CaseInsensitive) == 0) { picked = &c; break; }
+                    if (!exactKey && !picked && c.key.contains(q, Qt::CaseInsensitive)) picked = &c;
                 }
+                if (!picked) return false;
             }
             outKey  = picked->key;
             outUnit = picked->unit;
@@ -179,6 +183,7 @@ namespace MxXiaoMai
             outTimes.reserve(n);
             outVals.reserve(n);
             double sq = 0.0;
+            std::size_t finiteCount = 0;
             for (std::size_t i = 0; i < n; ++i)
             {
                 const double v = picked->vals[i];
@@ -186,12 +191,13 @@ namespace MxXiaoMai
                 outVals.push_back(v);
                 if (std::isfinite(v))
                 {
+                    ++finiteCount;
                     outAbsPeak = std::max(outAbsPeak, std::abs(v));
                     sq += v * v;
                 }
             }
-            outRms = n > 0 ? std::sqrt(sq / static_cast<double>(n)) : 0.0;
-            return n > 0;
+            outRms = finiteCount ? std::sqrt(sq / static_cast<double>(finiteCount)) : 0.0;
+            return finiteCount > 0;
         }
     } // namespace
 
@@ -217,7 +223,7 @@ namespace MxXiaoMai
             QStringLiteral("多体实体高级生命周期管理：Clone 克隆实体、Rename 防重重命名、SetEnabled 启停实体、BatchContacts 批量创建多体接触对、GetHydraulicFluid 与 SetHydraulicFluid 读写全局液压油液物性及油源边界压力、SwitchFlexCoupling 切换指定运动体刚柔耦合激活态"),
             QJsonObject{
                 {QStringLiteral("action"),       pStr(QStringLiteral("Clone | Rename | SetEnabled | BatchContacts | GetHydraulicFluid | SetHydraulicFluid | SwitchFlexCoupling"))},
-                {QStringLiteral("collection"),   pStr(QStringLiteral("集合名，含 bodies, markers, joints, couplings, drives, bodyDrives, springs, softStops, tensionCables, vectorForces, contacts, autoFlexBodies, importedMnfBodies, sensors, controllers, controlInputs, hydraulicCylinders, hydraulicMotors, hydraulicNodes, hydraulicComponents, electricMotors, powerSupplies, inverters, ehaActuators, emaActuators, scenarios"))},
+                {QStringLiteral("collection"),   pStr(QStringLiteral("集合名，含 bodies, markers, joints, couplings, drives, bodyDrives, springs, softStops, tensionCables, flexibleCables, pulleyCables, vectorForces, contacts, autoFlexBodies, importedMnfBodies, sensors, controllers, controlInputs, hydraulicCylinders, hydraulicMotors, hydraulicNodes, hydraulicComponents, electricMotors, powerSupplies, inverters, ehaActuators, emaActuators, scenarios"))},
                 {QStringLiteral("id"),           pInt(QStringLiteral("实体 ID 或 bodyId"))},
                 {QStringLiteral("newName"),      pStr(QStringLiteral("Rename 新名称"))},
                 {QStringLiteral("enabled"),      pBool(QStringLiteral("SetEnabled 或 SwitchFlexCoupling 开关状态"))},
@@ -312,7 +318,8 @@ namespace MxXiaoMai
             QJsonObject{
                 {QStringLiteral("action"),       pStr(QStringLiteral("ListScenarios | ActivateScenario | RunBatchSolve"))},
                 {QStringLiteral("scenarioId"),   pInt(QStringLiteral("ActivateScenario 目标方案 ID"))},
-                {QStringLiteral("scenarioIds"),  pArr(QStringLiteral("RunBatchSolve 方案 ID 列表，留空求解全部方案"), QStringLiteral("integer"))},
+                {QStringLiteral("scenarioIds"),  pArr(QStringLiteral("RunBatchSolve 指定方案 ID 列表，省略时仅计算当前或唯一方案"), QStringLiteral("integer"))},
+                {QStringLiteral("allScenarios"), pBool(QStringLiteral("明确要求全部方案时设为 true，不能同时指定方案列表"))},
                 {QStringLiteral("metricQuery"),  pStr(QStringLiteral("可选：RunBatchSolve 重点对比的响应通道关键词"))}
             },
             {QStringLiteral("action")});
@@ -942,12 +949,29 @@ namespace MxXiaoMai
             if (act.compare(QLatin1String("RunBatchSolve"), Qt::CaseInsensitive) == 0)
             {
                 std::vector<int> sids = readIntVec(args.value(QStringLiteral("scenarioIds")));
-                if (sids.empty())
+                const auto& doc = wb->motionDocument();
+                const auto scenarios = doc.collection("scenarios");
+                if (args.value("allScenarios").toBool())
                 {
-                    for (const auto& sv : wb->motionDocument().collection(QStringLiteral("scenarios")))
-                        sids.push_back(sv.toObject().value(QStringLiteral("id")).toInt(0));
+                    if (!sids.empty()) {
+                        outResult = errRes(QStringLiteral("请选择全部方案或指定方案列表，不能同时使用。"));
+                        return true;
+                    }
+                    for (const auto& sv : scenarios)
+                        sids.push_back(sv.toObject().value("id").toInt(-1));
+                } else if (sids.empty()) {
+                    const int active = wb->activeScenarioId();
+                    if (active >= 0) sids.push_back(active);
+                    else if (scenarios.size() == 1) sids.push_back(scenarios.first().toObject().value("id").toInt(-1));
+                }
+                if (sids.empty() || std::any_of(sids.begin(), sids.end(), [&](int id) {
+                        return id < 0 || doc.entity("scenarios", id).isEmpty();
+                    })) {
+                    outResult = errRes(QStringLiteral("请指定有效的方案编号，或明确选择全部方案。"));
+                    return true;
                 }
                 const QString mq = args.value(QStringLiteral("metricQuery")).toString();
+                QString metricKey, metricUnit;
                 QJsonArray runs;
                 int okCnt = 0;
                 for (int sid : sids)
@@ -963,12 +987,17 @@ namespace MxXiaoMai
                         {
                             item[QStringLiteral("frames")] = static_cast<int>(r->frames.size());
                             QString k, u; std::vector<double> ts, vs; double pk = 0.0, rms = 0.0;
-                            if (extractSolvedChannelSeries(*r, mq, k, u, ts, vs, pk, rms))
+                            if (extractSolvedChannelSeries(*r, metricKey.isEmpty() ? mq : metricKey, k, u,
+                                                           ts, vs, pk, rms, !metricKey.isEmpty()) &&
+                                (metricKey.isEmpty() || u == metricUnit))
                             {
+                                metricKey = k;
+                                metricUnit = u;
                                 item[QStringLiteral("channel")] = k;
+                                item[QStringLiteral("unit")] = u;
                                 item[QStringLiteral("absPeak")] = pk;
                                 item[QStringLiteral("rms")]     = rms;
-                            }
+                            } else item["metricError"] = QStringLiteral("未找到同一通道和单位的有效结果。");
                         }
                     }
                     runs.push_back(item);

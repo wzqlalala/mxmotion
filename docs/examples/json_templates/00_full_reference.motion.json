@@ -339,17 +339,76 @@
         "torqueFunction": "0"
       }
     ],
-    "tensionCables": [
+        "tensionCables": [
       {
         "id": 1,
         "name": "限位牵引拉索",
         "enabled": true,
         "markerIId": 1,
         "markerJId": 2,
+        "preloadMode": "FreeLength",
         "freeLength": 140.0,
         "stiffness": 300.0,
         "damping": 1.0,
         "engagementWidth": 0.5
+      }
+    ],
+    "flexibleCables": [
+      {
+        "id": 1,
+        "name": "跨铰链拱形馈电线缆",
+        "enabled": true,
+        "bodyIId": 1,
+        "bodyJId": 2,
+        "localI": { "x": 0.0, "y": 0.0, "z": 10.0 },
+        "localJ": { "x": 120.0, "y": 0.0, "z": 10.0 },
+        "formulation": "CorotationalBeam",
+        "routeMode": "Arch",
+        "discretizationMode": "CurvatureAdaptive",
+        "elementCount": 12,
+        "endConditionI": "Clamped",
+        "endConditionJ": "Clamped",
+        "archHeight": 24.0,
+        "archDirection": { "x": 0.0, "y": 0.0, "z": 1.0 },
+        "sectionMode": "Circular",
+        "outerDiameter": 6.0,
+        "innerDiameter": 0.0,
+        "youngModulus": 2500.0,
+        "poissonRatio": 0.32,
+        "density": 1800.0,
+        "stressFreeState": "Assembled",
+        "preloadForce": 5.0,
+        "rayleighBeta": 0.002,
+        "contactEnabled": false
+      }
+    ],
+    "pulleyCables": [
+      {
+        "id": 1,
+        "name": "转向导向滑轮拉索",
+        "enabled": true,
+        "bodyIId": 1,
+        "bodyJId": 4,
+        "localI": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "localJ": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "tensionMode": "CapstanFriction",
+        "preloadMode": "PreloadForce",
+        "preloadForce": 15.0,
+        "initialSlack": 0.0,
+        "stiffness": 500.0,
+        "damping": 1.0,
+        "engagementWidth": 0.2,
+        "visualDiameter": 4.0,
+        "pulleys": [
+          {
+            "bodyId": 1,
+            "center": { "x": 120.0, "y": 100.0, "z": 0.0 },
+            "axis": { "x": 0.0, "y": 0.0, "z": 1.0 },
+            "radius": 15.0,
+            "wrapSide": 1,
+            "frictionCoeff": 0.15
+          }
+        ]
       }
     ],
     "softStops": [

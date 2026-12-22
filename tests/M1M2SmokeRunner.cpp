@@ -8,11 +8,13 @@
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QSet>
 #include <QTextStream>
+#include <QTimer>
 #include <QTreeWidget>
 
 #include <algorithm>
@@ -28,6 +30,29 @@ namespace MxTests
         {
             for (int i = 0; i < rounds; ++i)
                 QApplication::processEvents();
+        }
+
+        void sendMiddleClick(MxRender::MxBgfxViewport* vp, const QPoint& pos, bool doubleClick)
+        {
+            auto send = [&](QEvent::Type type) {
+                QMouseEvent event(type, pos, vp->mapToGlobal(pos), Qt::MiddleButton,
+                                  type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::MiddleButton, Qt::NoModifier);
+                QApplication::sendEvent(vp, &event);
+            };
+            send(QEvent::MouseButtonPress);
+            send(QEvent::MouseButtonRelease);
+            if (doubleClick)
+            {
+                send(QEvent::MouseButtonDblClick);
+                send(QEvent::MouseButtonRelease);
+            }
+        }
+
+        void waitForMiddleClick()
+        {
+            QEventLoop loop;
+            QTimer::singleShot(QApplication::doubleClickInterval() + 50, Qt::PreciseTimer, &loop, &QEventLoop::quit);
+            loop.exec(QEventLoop::ExcludeUserInputEvents);
         }
 
         int countQuantizedColorBuckets(const QImage& img)
@@ -324,6 +349,22 @@ namespace MxTests
             const float worldScale = gizmo.computeWorldScale(vp->camera(), physH);
             const QVector3D pivot0 = gizmo.pivotWorld();
             const QVector3D oldPartPos = doc.effectiveWorldMatrix(filletedBoxId, 0.0f).map(QVector3D(0, 0, 0));
+
+            // 在真实零件表面双击适屏，第一次释放不得提前设置中心，第二次也不得延迟设置。
+            QPointF projectedPivot;
+            const bool projected = vp->camera().worldToScreen(pivot0, physW, physH, projectedPivot, nullptr,
+                                                              MxRender::MxBgfxContext::instance().homogeneousDepth());
+            const QPoint surfacePos = (projectedPivot / dpr).toPoint();
+            QVector3D surfacePoint;
+            const bool hitSurface = projected && vp->pickSurfaceWorldPointAt(surfacePos, surfacePoint);
+            const auto originalMode = vp->navigationPreset();
+            const auto originalCenter = vp->rotationCenterMode();
+            vp->setNavigationPreset(MxRender::ViewportNavigationPreset::MiddleChordStyle);
+            sendMiddleClick(vp, surfacePos, true);
+            waitForMiddleClick();
+            vp->setNavigationPreset(originalMode);
+            check(QStringLiteral("05A_MiddleDoubleClickPreservesPivot"), hitSurface && vp->rotationCenterMode() == originalCenter,
+                  QStringLiteral("surface=%1, center=%2").arg(hitSurface).arg(int(vp->rotationCenterMode())));
 
             // 定位 +X 圆锥箭头在屏幕上的投影点，并投递进程内 Qt 鼠标左键拖拽事件（不移动系统真实光标！）
             const QVector3D xHandleWorld = pivot0 + QVector3D(worldScale * 0.86f, 0.0f, 0.0f);
@@ -1504,13 +1545,29 @@ namespace MxTests
 
             auto* vp = window.primaryViewport();
             const QPoint centerPt(vp->width() / 2, vp->height() / 2);
-            QMouseEvent mmbPress(QEvent::MouseButtonPress, centerPt, vp->mapToGlobal(centerPt),
-                                 Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
-            QMouseEvent mmbRelease(QEvent::MouseButtonRelease, centerPt, vp->mapToGlobal(centerPt),
-                                   Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(vp, &mmbPress);
-            QApplication::sendEvent(vp, &mmbRelease);
+            int confirmations = 0;
+            const auto confirmHook = QObject::connect(vp, &MxRender::MxBgfxViewport::middleClickConfirmRequested,
+                                                      &window, [&] { ++confirmations; });
+            auto* originalPanel = window.mainWidget();
+            sendMiddleClick(vp, centerPt, true);
+            waitForMiddleClick();
+            const bool doubleClickSafe = confirmations == 0 && originalPanel && window.mainWidget() == originalPanel;
+
+            // 旧面板的延迟单击不允许提交随后打开的面板。
+            sendMiddleClick(vp, centerPt, false);
+            window.unEditInfoWindow();
+            window.sketchWorkbench()->openCreateSketchWizardPanel(false);
+            waitForMiddleClick();
+            const bool replacementSafe = confirmations == 0;
+
+            sendMiddleClick(vp, centerPt, false);
+            waitForMiddleClick();
             pumpEvents(5);
+            QObject::disconnect(confirmHook);
+            check(QStringLiteral("19A_MiddleClickConfirmOnlyOriginalPanel"),
+                  doubleClickSafe && replacementSafe && confirmations == 1,
+                  QStringLiteral("doubleClickSafe=%1, replacementSafe=%2, confirmations=%3")
+                      .arg(doubleClickSafe).arg(replacementSafe).arg(confirmations));
 
             MxSketch::MxSketchDocument* uxSk = window.activeSketch();
             const bool mmbEnteredSketchOk = (uxSk != nullptr)
@@ -1746,6 +1803,13 @@ namespace MxTests
 
             QMouseEvent clickP(QEvent::MouseButtonPress, rimPt, vp->mapToGlobal(rimPt), Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier);
             QMouseEvent clickR(QEvent::MouseButtonRelease, rimPt, vp->mapToGlobal(rimPt), Qt::LeftButton, Qt::NoButton, Qt::ControlModifier);
+            const QPoint away = rimPt + QPoint(35, 15);
+            QMouseEvent dragAway(QEvent::MouseMove, away, vp->mapToGlobal(away), Qt::NoButton, Qt::LeftButton, Qt::ControlModifier);
+            QApplication::sendEvent(vp, &clickP);
+            QApplication::sendEvent(vp, &dragAway);
+            QApplication::sendEvent(vp, &clickR);
+            check(QStringLiteral("20B_CtrlDragBackDoesNotPick"), window.sceneSelection().selectedFinishedSketchIndex == -1,
+                  QStringLiteral("finishedSketch=%1").arg(window.sceneSelection().selectedFinishedSketchIndex));
             QApplication::sendEvent(vp, &clickP);
             QApplication::sendEvent(vp, &clickR);
             pumpEvents(4);

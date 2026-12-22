@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 398" width="760" height="398" role="img" aria-labelledby="title description">
   <title id="title">MxSim.Motion 工作台与计算模块</title>
-  <desc id="description">宿主通过扩展接口装配运动工作台。工作台读写活动模型，求解控制器从模型采集输入。运动求解和柔体模态计算返回方案结果与柔体数据，供工作台显示。</desc>
+  <desc id="description">桌面工作台提供多体建模、求解及后处理入口。工作台读写活动模型，求解控制器从模型采集输入。运动求解和柔体模态计算返回方案结果与柔体数据，供工作台显示。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z" fill="#42677c"/></marker>
     <style>
@@ -11,7 +11,7 @@
   </defs>
   <rect x="1" y="1" width="758" height="396" rx="5" fill="white" stroke="#d5e0e4"/>
   <rect x="24" y="18" width="712" height="62" rx="4" class="card"/>
-  <text x="42" y="44" class="title">RebuildGUI 宿主</text>
+  <text x="42" y="44" class="title">桌面工作台</text>
   <text x="42" y="66" class="detail">窗口与功能区、模型树、参数窗、视口、工程数据流</text>
   <path class="line" d="M191 81V111"/>
   <text x="204" y="101" class="detail">注册与事件分发</text>
@@ -32,7 +32,7 @@
   <path class="line" d="M575 294V311H191V326"/>
   <path class="line" d="M575 310V326"/>
   <rect x="24" y="328" width="334" height="52" rx="4" class="card"/>
-  <text x="42" y="360" class="title">MotionEngine</text><text x="187" y="360" class="detail">多体及机电液求解</text>
+  <text x="42" y="360" class="title">动力学求解</text><text x="187" y="360" class="detail">多体及机电液求解</text>
   <rect x="414" y="328" width="322" height="52" rx="4" class="card"/>
   <text x="432" y="360" class="title">模态计算</text><text x="531" y="360" class="detail">模态缩减与 MNF 生成</text>
 </svg>

@@ -279,6 +279,7 @@ namespace MxMotionExt
         void setAllowAbsToggle(bool allow);
 
         PiecewiseCurve1D curve() const;
+        bool tableValid() const;
         void setCurve(const PiecewiseCurve1D& c);
 
     signals:

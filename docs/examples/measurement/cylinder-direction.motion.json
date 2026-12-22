@@ -1,0 +1,2692 @@
+{
+  "formatVersion": 1,
+  "entityIdWatermarks": {},
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "双缸导轨架",
+        "isFixed": true,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -38.0
+        },
+        "mass": 32,
+        "inertia": [
+          270000.0,
+          510000.0,
+          760000.0,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 1,
+        "name": "正装杆和滑台",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 90.0,
+          "y": -68.0,
+          "z": 0.0
+        },
+        "mass": 4,
+        "inertia": [
+          4510,
+          7900,
+          9280,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 2,
+        "name": "反装杆和滑台",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": -90.0,
+          "y": 68.0,
+          "z": 0.0
+        },
+        "mass": 4,
+        "inertia": [
+          4510,
+          7900,
+          9280,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "正装滑轨",
+        "enabled": true,
+        "baseBodyId": 0,
+        "actionBodyId": 1,
+        "jointType": "Translational",
+        "origin": {
+          "x": 120.0,
+          "y": -68.0,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "反装滑轨",
+        "enabled": true,
+        "baseBodyId": 0,
+        "actionBodyId": 2,
+        "jointType": "Translational",
+        "origin": {
+          "x": -120.0,
+          "y": 68.0,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      }
+    ],
+    "hydraulicCylinders": [
+      {
+        "id": 1,
+        "name": "正装作动缸",
+        "enabled": true,
+        "mountMode": "Joint",
+        "targetJointId": 1,
+        "extensionDirection": "AlongAxis",
+        "stroke": 160,
+        "initialStroke": 80,
+        "pistonDiameter": 40,
+        "rodDiameter": 18,
+        "deadVolumeA": 10000,
+        "deadVolumeB": 10000,
+        "initialPressureA": 0.7975,
+        "initialPressureB": 1,
+        "viscousFriction": 1.25,
+        "internalLeakage": 0.001,
+        "ratedFlowLpm": 12,
+        "ratedPressureDrop": 3.5,
+        "supplyMode": "DirectionalValve",
+        "commandExpression": "step(t,0s,0,0.03s,0.7)-step(t,0.15s,0,0.19s,1.4)+step(t,0.30s,0,0.33s,0.7)"
+      },
+      {
+        "id": 2,
+        "name": "反装作动缸",
+        "enabled": true,
+        "mountMode": "Joint",
+        "targetJointId": 2,
+        "extensionDirection": "AgainstAxis",
+        "stroke": 160,
+        "initialStroke": 80,
+        "pistonDiameter": 40,
+        "rodDiameter": 18,
+        "deadVolumeA": 10000,
+        "deadVolumeB": 10000,
+        "initialPressureA": 0.7975,
+        "initialPressureB": 1,
+        "viscousFriction": 1.25,
+        "internalLeakage": 0.001,
+        "ratedFlowLpm": 12,
+        "ratedPressureDrop": 3.5,
+        "supplyMode": "DirectionalValve",
+        "commandExpression": "step(t,0s,0,0.03s,0.7)-step(t,0.15s,0,0.19s,1.4)+step(t,0.30s,0,0.33s,0.7)"
+      }
+    ],
+    "hydraulicFluid": {
+      "bulkModulus": 1400,
+      "density": 860,
+      "kinematicViscosity": 46,
+      "supplyPressure": 5,
+      "tankPressure": 0.1,
+      "vaporPressure": 0.02
+    },
+    "sensors": [
+      {
+        "id": 10,
+        "name": "正装轴向位移",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "hydraulicCylinders",
+        "sourceId": 1,
+        "variable": "AxisDisplacement"
+      },
+      {
+        "id": 11,
+        "name": "正装相对伸出量",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "hydraulicCylinders",
+        "sourceId": 1,
+        "variable": "StrokeChange"
+      },
+      {
+        "id": 12,
+        "name": "正装轴向推力",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "hydraulicCylinders",
+        "sourceId": 1,
+        "variable": "AxisForce"
+      },
+      {
+        "id": 13,
+        "name": "正装轴向速度",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "hydraulicCylinders",
+        "sourceId": 1,
+        "variable": "AxisVelocity"
+      },
+      {
+        "id": 20,
+        "name": "反装轴向位移",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "hydraulicCylinders",
+        "sourceId": 2,
+        "variable": "AxisDisplacement"
+      },
+      {
+        "id": 21,
+        "name": "反装相对伸出量",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "hydraulicCylinders",
+        "sourceId": 2,
+        "variable": "StrokeChange"
+      },
+      {
+        "id": 22,
+        "name": "反装轴向推力",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "hydraulicCylinders",
+        "sourceId": 2,
+        "variable": "AxisForce"
+      },
+      {
+        "id": 23,
+        "name": "反装轴向速度",
+        "enabled": true,
+        "sensorType": "Output",
+        "sourceType": "hydraulicCylinders",
+        "sourceId": 2,
+        "variable": "AxisVelocity"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "双缸往复",
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "gravity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "endTime": 0.36,
+        "stepSize": 0.001,
+        "hydraulicSteadyInit": false,
+        "usePreset": true,
+        "presetMode": "AUTO"
+      }
+    ],
+    "electroImports": [
+      {
+        "id": 1,
+        "name": "正装缸参数换算",
+        "enabled": true,
+        "modelKind": "Mechatronics",
+        "platform": "参数表",
+        "oneDimPackage": {
+          "modelName": "正装缸参数换算",
+          "fmiVersion": "JSON",
+          "parameters": [
+            {
+              "name": "缸径",
+              "unit": "m",
+              "defaultValue": "0.040",
+              "currentValue": "0.040",
+              "targetBinding": "hydraulicCylinders:1:pistonDiameter"
+            },
+            {
+              "name": "A 腔初压",
+              "unit": "bar",
+              "defaultValue": "7.975",
+              "currentValue": "7.975",
+              "targetBinding": "hydraulicCylinders:1:initialPressureA"
+            },
+            {
+              "name": "额定流量",
+              "unit": "m³/s",
+              "defaultValue": "0.0002",
+              "currentValue": "0.0002",
+              "targetBinding": "hydraulicCylinders:1:ratedFlowLpm"
+            },
+            {
+              "name": "黏性摩擦",
+              "unit": "N·s/m",
+              "defaultValue": "1250",
+              "currentValue": "1250",
+              "targetBinding": "hydraulicCylinders:1:viscousFriction"
+            },
+            {
+              "name": "杆径",
+              "unit": "cm",
+              "defaultValue": "1.8",
+              "currentValue": "1.8",
+              "targetBinding": "hydraulicCylinders:1:rodDiameter"
+            },
+            {
+              "name": "初始行程",
+              "unit": "mm",
+              "defaultValue": "80",
+              "currentValue": "80",
+              "targetBinding": "hydraulicCylinders:1:initialStroke"
+            }
+          ],
+          "autoSyncToSolver": false
+        }
+      }
+    ]
+  },
+  "measurementView": {
+    "viewportLabels": true,
+    "watched": [
+      "hydraulicCylinders/1/AxisDisplacement/0",
+      "hydraulicCylinders/2/AxisDisplacement/0"
+    ]
+  },
+  "geometryExchange": {
+    "stepFile": "cylinder-direction.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "安装螺栓 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 2381.067539,
+        "centroidMm": {
+          "x": -187.35,
+          "y": -120.35,
+          "z": -71.0985
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "安装螺栓 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 2381.067539,
+        "centroidMm": {
+          "x": -187.35,
+          "y": 120.35,
+          "z": -71.0985
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "安装螺栓 3",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 2381.067539,
+        "centroidMm": {
+          "x": 187.35,
+          "y": -120.35,
+          "z": -71.0985
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 4,
+        "occurrence": "4",
+        "name": "安装螺栓 4",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 2381.067539,
+        "centroidMm": {
+          "x": 187.35,
+          "y": 120.35,
+          "z": -71.0985
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 5,
+        "occurrence": "5",
+        "name": "台架安装板",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 1705302.272859,
+        "centroidMm": {
+          "x": -0.0,
+          "y": 0.0,
+          "z": -82.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 6,
+        "occurrence": "6",
+        "name": "正装缸体",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 259181.393921,
+        "centroidMm": {
+          "x": -32.5,
+          "y": -68.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 7,
+        "occurrence": "7",
+        "name": "正装端盖",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 32345.837961,
+        "centroidMm": {
+          "x": 54.5,
+          "y": -68.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 8,
+        "occurrence": "8",
+        "name": "正装密封圈",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 5243.757962,
+        "centroidMm": {
+          "x": 62.0,
+          "y": -68.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 9,
+        "occurrence": "9",
+        "name": "正装底盖",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 38484.510006,
+        "centroidMm": {
+          "x": -120.0,
+          "y": -68.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 10,
+        "occurrence": "10",
+        "name": "正装油口 1",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 3308.097064,
+        "centroidMm": {
+          "x": -103.0,
+          "y": -68.0,
+          "z": 32.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 11,
+        "occurrence": "11",
+        "name": "正装油嘴 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 2338.26859,
+        "centroidMm": {
+          "x": -103.0,
+          "y": -68.0,
+          "z": 43.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 12,
+        "occurrence": "12",
+        "name": "正装接管 1",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 678.584013,
+        "centroidMm": {
+          "x": -103.0,
+          "y": -68.0,
+          "z": 52.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 13,
+        "occurrence": "13",
+        "name": "正装支座 1",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 64881.960688,
+        "centroidMm": {
+          "x": -103.0,
+          "y": -68.0,
+          "z": -39.660747373797
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 14,
+        "occurrence": "14",
+        "name": "正装油口 2",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 3308.097064,
+        "centroidMm": {
+          "x": 38.0,
+          "y": -68.0,
+          "z": 32.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 15,
+        "occurrence": "15",
+        "name": "正装油嘴 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 2338.26859,
+        "centroidMm": {
+          "x": 38.0,
+          "y": -68.0,
+          "z": 43.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 16,
+        "occurrence": "16",
+        "name": "正装接管 2",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 678.584013,
+        "centroidMm": {
+          "x": 38.0,
+          "y": -68.0,
+          "z": 52.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 17,
+        "occurrence": "17",
+        "name": "正装支座 2",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 64881.960688,
+        "centroidMm": {
+          "x": 38.0,
+          "y": -68.0,
+          "z": -39.660747373797
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 18,
+        "occurrence": "18",
+        "name": "正装活塞",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 18755.425952,
+        "centroidMm": {
+          "x": -37.5,
+          "y": -68.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 19,
+        "occurrence": "19",
+        "name": "正装活塞杆",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 34353.315667,
+        "centroidMm": {
+          "x": 37.5,
+          "y": -68.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 20,
+        "occurrence": "20",
+        "name": "正装叉头",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 38202.245088,
+        "centroidMm": {
+          "x": 120.0,
+          "y": -68.0,
+          "z": -9.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 21,
+        "occurrence": "21",
+        "name": "正装销轴",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 11259.46807,
+        "centroidMm": {
+          "x": 120.0,
+          "y": -68.0,
+          "z": -5.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 22,
+        "occurrence": "22",
+        "name": "正装滑块",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 60816.0,
+        "centroidMm": {
+          "x": 120.0,
+          "y": -68.0,
+          "z": -40.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 23,
+        "occurrence": "23",
+        "name": "正装滑轨 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 22512.0,
+        "centroidMm": {
+          "x": 125.0,
+          "y": -104.0,
+          "z": -54.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 24,
+        "occurrence": "24",
+        "name": "正装紧固螺钉 1-1",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 207.846097,
+        "centroidMm": {
+          "x": 104.0,
+          "y": -104.0,
+          "z": -30.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 25,
+        "occurrence": "25",
+        "name": "正装紧固螺钉 1-2",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 207.846097,
+        "centroidMm": {
+          "x": 136.0,
+          "y": -104.0,
+          "z": -30.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 26,
+        "occurrence": "26",
+        "name": "正装滑轨 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 22512.0,
+        "centroidMm": {
+          "x": 125.0,
+          "y": -32.0,
+          "z": -54.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 27,
+        "occurrence": "27",
+        "name": "正装紧固螺钉 2-1",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 207.846097,
+        "centroidMm": {
+          "x": 104.0,
+          "y": -32.0,
+          "z": -30.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 28,
+        "occurrence": "28",
+        "name": "正装紧固螺钉 2-2",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 207.846097,
+        "centroidMm": {
+          "x": 136.0,
+          "y": -32.0,
+          "z": -30.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 29,
+        "occurrence": "29",
+        "name": "正装贯穿拉杆 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 4655.08633,
+        "centroidMm": {
+          "x": -31.5,
+          "y": -91.0,
+          "z": 23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 30,
+        "occurrence": "30",
+        "name": "正装拉杆螺帽 1",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 226.3444,
+        "centroidMm": {
+          "x": 61.25,
+          "y": -91.0,
+          "z": 23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 31,
+        "occurrence": "31",
+        "name": "正装贯穿拉杆 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 4655.08633,
+        "centroidMm": {
+          "x": -31.5,
+          "y": -45.0,
+          "z": 23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 32,
+        "occurrence": "32",
+        "name": "正装拉杆螺帽 2",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 226.3444,
+        "centroidMm": {
+          "x": 61.25,
+          "y": -45.0,
+          "z": 23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 33,
+        "occurrence": "33",
+        "name": "正装贯穿拉杆 3",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 4655.08633,
+        "centroidMm": {
+          "x": -31.5,
+          "y": -91.0,
+          "z": -23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 34,
+        "occurrence": "34",
+        "name": "正装拉杆螺帽 3",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 226.3444,
+        "centroidMm": {
+          "x": 61.25,
+          "y": -91.0,
+          "z": -23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 35,
+        "occurrence": "35",
+        "name": "正装贯穿拉杆 4",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 4655.08633,
+        "centroidMm": {
+          "x": -31.5,
+          "y": -45.0,
+          "z": -23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 36,
+        "occurrence": "36",
+        "name": "正装拉杆螺帽 4",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 226.3444,
+        "centroidMm": {
+          "x": 61.25,
+          "y": -45.0,
+          "z": -23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 37,
+        "occurrence": "37",
+        "name": "反装缸体",
+        "color": [
+          53,
+          142,
+          139
+        ],
+        "volumeMm3": 259181.393921,
+        "centroidMm": {
+          "x": 32.5,
+          "y": 68.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 38,
+        "occurrence": "38",
+        "name": "反装端盖",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 32345.837961,
+        "centroidMm": {
+          "x": -54.5,
+          "y": 68.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 39,
+        "occurrence": "39",
+        "name": "反装密封圈",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 5243.757962,
+        "centroidMm": {
+          "x": -62.0,
+          "y": 68.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 40,
+        "occurrence": "40",
+        "name": "反装底盖",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 38484.510006,
+        "centroidMm": {
+          "x": 120.0,
+          "y": 68.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 41,
+        "occurrence": "41",
+        "name": "反装油口 1",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 3308.097064,
+        "centroidMm": {
+          "x": 103.0,
+          "y": 68.0,
+          "z": 32.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 42,
+        "occurrence": "42",
+        "name": "反装油嘴 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 2338.26859,
+        "centroidMm": {
+          "x": 103.0,
+          "y": 68.0,
+          "z": 43.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 43,
+        "occurrence": "43",
+        "name": "反装接管 1",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 678.584013,
+        "centroidMm": {
+          "x": 103.0,
+          "y": 68.0,
+          "z": 52.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 44,
+        "occurrence": "44",
+        "name": "反装支座 1",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 64881.960688,
+        "centroidMm": {
+          "x": 103.0,
+          "y": 68.0,
+          "z": -39.660747373797
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 45,
+        "occurrence": "45",
+        "name": "反装油口 2",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 3308.097064,
+        "centroidMm": {
+          "x": -38.0,
+          "y": 68.0,
+          "z": 32.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 46,
+        "occurrence": "46",
+        "name": "反装油嘴 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 2338.26859,
+        "centroidMm": {
+          "x": -38.0,
+          "y": 68.0,
+          "z": 43.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 47,
+        "occurrence": "47",
+        "name": "反装接管 2",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 678.584013,
+        "centroidMm": {
+          "x": -38.0,
+          "y": 68.0,
+          "z": 52.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 48,
+        "occurrence": "48",
+        "name": "反装支座 2",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 64881.960688,
+        "centroidMm": {
+          "x": -38.0,
+          "y": 68.0,
+          "z": -39.660747373797
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 49,
+        "occurrence": "49",
+        "name": "反装活塞",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 18755.425952,
+        "centroidMm": {
+          "x": 37.5,
+          "y": 68.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 50,
+        "occurrence": "50",
+        "name": "反装活塞杆",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 34353.315667,
+        "centroidMm": {
+          "x": -37.5,
+          "y": 68.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 51,
+        "occurrence": "51",
+        "name": "反装叉头",
+        "color": [
+          53,
+          142,
+          139
+        ],
+        "volumeMm3": 38202.245088,
+        "centroidMm": {
+          "x": -120.0,
+          "y": 68.0,
+          "z": -9.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 52,
+        "occurrence": "52",
+        "name": "反装销轴",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 11259.46807,
+        "centroidMm": {
+          "x": -120.0,
+          "y": 68.0,
+          "z": -5.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 53,
+        "occurrence": "53",
+        "name": "反装滑块",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 60816.0,
+        "centroidMm": {
+          "x": -120.0,
+          "y": 68.0,
+          "z": -40.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 54,
+        "occurrence": "54",
+        "name": "反装滑轨 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 22512.0,
+        "centroidMm": {
+          "x": -125.0,
+          "y": 104.0,
+          "z": -54.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 55,
+        "occurrence": "55",
+        "name": "反装紧固螺钉 1-1",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 207.846097,
+        "centroidMm": {
+          "x": -104.0,
+          "y": 104.0,
+          "z": -30.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 56,
+        "occurrence": "56",
+        "name": "反装紧固螺钉 1-2",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 207.846097,
+        "centroidMm": {
+          "x": -136.0,
+          "y": 104.0,
+          "z": -30.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 57,
+        "occurrence": "57",
+        "name": "反装滑轨 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 22512.0,
+        "centroidMm": {
+          "x": -125.0,
+          "y": 32.0,
+          "z": -54.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 58,
+        "occurrence": "58",
+        "name": "反装紧固螺钉 2-1",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 207.846097,
+        "centroidMm": {
+          "x": -104.0,
+          "y": 32.0,
+          "z": -30.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 59,
+        "occurrence": "59",
+        "name": "反装紧固螺钉 2-2",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 207.846097,
+        "centroidMm": {
+          "x": -136.0,
+          "y": 32.0,
+          "z": -30.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 60,
+        "occurrence": "60",
+        "name": "反装贯穿拉杆 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 4655.08633,
+        "centroidMm": {
+          "x": 31.5,
+          "y": 91.0,
+          "z": 23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 61,
+        "occurrence": "61",
+        "name": "反装拉杆螺帽 1",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 226.3444,
+        "centroidMm": {
+          "x": -61.25,
+          "y": 91.0,
+          "z": 23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 62,
+        "occurrence": "62",
+        "name": "反装贯穿拉杆 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 4655.08633,
+        "centroidMm": {
+          "x": 31.5,
+          "y": 45.0,
+          "z": 23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 63,
+        "occurrence": "63",
+        "name": "反装拉杆螺帽 2",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 226.3444,
+        "centroidMm": {
+          "x": -61.25,
+          "y": 45.0,
+          "z": 23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 64,
+        "occurrence": "64",
+        "name": "反装贯穿拉杆 3",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 4655.08633,
+        "centroidMm": {
+          "x": 31.5,
+          "y": 91.0,
+          "z": -23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 65,
+        "occurrence": "65",
+        "name": "反装拉杆螺帽 3",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 226.3444,
+        "centroidMm": {
+          "x": -61.25,
+          "y": 91.0,
+          "z": -23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 66,
+        "occurrence": "66",
+        "name": "反装贯穿拉杆 4",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 4655.08633,
+        "centroidMm": {
+          "x": 31.5,
+          "y": 45.0,
+          "z": -23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 67,
+        "occurrence": "67",
+        "name": "反装拉杆螺帽 4",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 226.3444,
+        "centroidMm": {
+          "x": -61.25,
+          "y": 45.0,
+          "z": -23.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          23,
+          26,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          54,
+          57,
+          60,
+          61,
+          62,
+          63,
+          64,
+          65,
+          66,
+          67
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          18,
+          19,
+          20,
+          21,
+          22,
+          24,
+          25,
+          27,
+          28
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          49,
+          50,
+          51,
+          52,
+          53,
+          55,
+          56,
+          58,
+          59
+        ]
+      }
+    ]
+  }
+}

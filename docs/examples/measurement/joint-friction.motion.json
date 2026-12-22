@@ -1,0 +1,752 @@
+{
+  "entityIdWatermarks": {
+    "autoFlexBodies": 1,
+    "drives": 0
+  },
+  "formatVersion": 1,
+  "motionData": {
+    "autoFlexBodies": [],
+    "bodies": [
+      {
+        "enabled": true,
+        "id": 0,
+        "isFixed": true,
+        "mass": 3,
+        "name": "台架"
+      },
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 1,
+        "inertia": [
+          12000,
+          12000,
+          12000,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "initialAngularVelocity": {
+          "x": 0,
+          "y": 0,
+          "z": -180
+        },
+        "initialVelocity": {
+          "x": 0,
+          "y": 0,
+          "z": 200
+        },
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 2,
+        "name": "支座试件"
+      }
+    ],
+    "drives": [],
+    "joints": [
+      {
+        "actionBodyId": 1,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "friction": {
+          "effectiveRadius": 5,
+          "enabled": true,
+          "kineticCoefficient": 0.2,
+          "rotationDamping": 2,
+          "staticCoefficient": 0.3,
+          "translationDamping": 0.01
+        },
+        "id": 0,
+        "jointType": "Cylindrical",
+        "name": "试验副",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "scenarios": [
+      {
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "endTime": 0.004,
+        "gravity": {
+          "x": -10000,
+          "y": 0,
+          "z": 0
+        },
+        "id": 0,
+        "integratorMaxIters": 50,
+        "integratorTol": 1e-07,
+        "integratorType": "EULER_IMPLICIT_LINEARIZED",
+        "name": "柱面副轴向与转动摩擦",
+        "solverType": "SPARSE_QR",
+        "stepSize": 0.0001,
+        "usePreset": false
+      }
+    ],
+    "sensors": [
+      {
+        "componentMode": "Z",
+        "enabled": true,
+        "id": 2,
+        "name": "轴向摩擦力",
+        "sensorType": "JointReaction",
+        "targetJointId": 0,
+        "variable": "FrictionForceZ"
+      },
+      {
+        "componentMode": "Z",
+        "enabled": true,
+        "id": 3,
+        "name": "轴向摩擦力矩",
+        "sensorType": "JointReaction",
+        "targetJointId": 0,
+        "variable": "FrictionTorqueZ"
+      },
+      {
+        "componentMode": "Z",
+        "enabled": true,
+        "id": 4,
+        "name": "径向载荷",
+        "sensorType": "JointReaction",
+        "targetJointId": 0,
+        "variable": "RadialLoad"
+      },
+      {
+        "enabled": true,
+        "expression": "J0_FrictionForceZ - S2",
+        "id": 5,
+        "name": "摩擦校核",
+        "outputUnit": "N",
+        "sensorType": "Expression",
+        "variable": "Expression"
+      }
+    ]
+  },
+  "geometryExchange": {
+    "stepFile": "joint-friction.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "安装螺栓 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": -51.85,
+          "y": -45.85,
+          "z": -56.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "安装螺栓 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": -51.85,
+          "y": 45.85,
+          "z": -56.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "安装螺栓 3",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": 51.85,
+          "y": -45.85,
+          "z": -56.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 4,
+        "occurrence": "4",
+        "name": "安装螺栓 4",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": 51.85,
+          "y": 45.85,
+          "z": -56.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 5,
+        "occurrence": "5",
+        "name": "台架安装板",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 109540.483184,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -0.0,
+          "z": -62.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 6,
+        "occurrence": "6",
+        "name": "轴承座",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 97414.505003,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -42.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 7,
+        "occurrence": "7",
+        "name": "摩擦衬套",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 10386.105313,
+        "centroidMm": {
+          "x": -0.0,
+          "y": -0.0,
+          "z": -39.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 8,
+        "occurrence": "8",
+        "name": "试验轴",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 55216.632479,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -4.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 9,
+        "occurrence": "9",
+        "name": "摩擦转盘",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 159278.747537,
+        "centroidMm": {
+          "x": -0.0,
+          "y": -0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 10,
+        "occurrence": "10",
+        "name": "压环",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 14335.087278,
+        "centroidMm": {
+          "x": -0.0,
+          "y": -0.0,
+          "z": 14.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 11,
+        "occurrence": "11",
+        "name": "轴端标记",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 180.0,
+        "centroidMm": {
+          "x": 4.5,
+          "y": 0.0,
+          "z": 49.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 12,
+        "occurrence": "12",
+        "name": "紧固螺钉 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 259.807621,
+        "centroidMm": {
+          "x": 38.0,
+          "y": 0.0,
+          "z": 12.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 13,
+        "occurrence": "13",
+        "name": "紧固螺钉 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 259.807621,
+        "centroidMm": {
+          "x": 19.0,
+          "y": 32.908965343809,
+          "z": 12.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 14,
+        "occurrence": "14",
+        "name": "紧固螺钉 3",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 259.807621,
+        "centroidMm": {
+          "x": -19.0,
+          "y": 32.908965343809,
+          "z": 12.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 15,
+        "occurrence": "15",
+        "name": "紧固螺钉 4",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 259.807621,
+        "centroidMm": {
+          "x": -38.0,
+          "y": 0.0,
+          "z": 12.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 16,
+        "occurrence": "16",
+        "name": "紧固螺钉 5",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 259.807621,
+        "centroidMm": {
+          "x": -19.0,
+          "y": -32.908965343809,
+          "z": 12.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 17,
+        "occurrence": "17",
+        "name": "紧固螺钉 6",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 259.807621,
+        "centroidMm": {
+          "x": 19.0,
+          "y": -32.908965343809,
+          "z": 12.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ]
+      }
+    ]
+  }
+}

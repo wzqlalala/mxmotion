@@ -1,6 +1,9 @@
 #include "MotionWorkbench/MxMotionPanelHelpers.h"
+#include "Engine/NativeCableDefaults.h"
 
 #include "mFramelessDialog.h"
+#include "MotionCore/Engine/NativePhysicalInput.h"
+#include "MotionCore/Engine/NativeActuatorAxis.h"
 
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -45,6 +48,8 @@ namespace MxMotionUi
             static const QMap<QString, QString> kLabels{
                 {QStringLiteral("bodyDrives"),          QStringLiteral("运动体驱动")},
                 {QStringLiteral("tensionCables"),       QStringLiteral("只拉绳索")},
+                {QStringLiteral("flexibleCables"),      QStringLiteral("柔性线缆")},
+                {QStringLiteral("pulleyCables"),        QStringLiteral("滑轮拉索")},
                 {QStringLiteral("softStops"),           QStringLiteral("单边止挡")},
                 {QStringLiteral("controlInputs"),       QStringLiteral("控制输入")},
                 {QStringLiteral("hydraulicCylinders"),  QStringLiteral("液压缸")},
@@ -106,6 +111,7 @@ namespace MxMotionUi
 
         QVector<QPair<QString, QString>> enumChoicesForKey(const QString& collection, const QString& key)
         {
+            if (key=="extensionDirection") return {{"沿副轴正向","AlongAxis"},{"沿副轴反向","AgainstAxis"}};
             if (key == QLatin1String("mountMode"))
             {
                 return {
@@ -310,17 +316,19 @@ namespace MxMotionUi
             return QStringLiteral("点击在二维机电液交互原理图中居中定位并编辑拓扑连线");
         }
 
-        // 1:1 复刻无边框时间函数构建器与采样表弹窗（540×440，支持 CSV 导入导出、Excel 粘贴与单元格公式求值）
+        // 表格优先。输入公式时使用多体工作台的变量树、量纲校验和试算。
         bool openExpressionAndTableDialog(QWidget* parent,
                                           QString& inOutExpression,
                                           QJsonArray& inOutTableX,
                                           QJsonArray& inOutTableY,
                                           const QString& unitLabel,
-                                          double durationSec)
+                                          double durationSec,
+                                          const std::function<void(MxUi::MxExprBuilderWidget*)>& attach)
         {
             MechMainWindow::mFramelessDialog dlg(MxMotionExt::motionDialogParent(parent));
-            dlg.setWindowTitle(QStringLiteral("编辑时间函数与采样表"));
-            dlg.resize(540, 440);
+            dlg.setWindowTitle(QStringLiteral("指令函数与时间采样表"));
+            dlg.setObjectName("mxCommandFunctionDialog");
+            dlg.resize(594, 506);
             auto* layout = new QVBoxLayout();
             layout->setSpacing(6);
 
@@ -328,17 +336,31 @@ namespace MxMotionUi
                 "当下方采样表至少 2 行且时间严格递增时优先按表插值；清空表格则使用表达式 f(t)，时间 t 单位 s，参考时长 %1 s。")
                 .arg(durationSec, 0, 'g', 4);
 
-            auto* exprBuilder = new MxUi::MxExprBuilderWidget(inOutExpression, &dlg, unitLabel, false);
+            auto* exprBuilder = new MxUi::MxExprBuilderWidget(inOutExpression, &dlg, unitLabel.isEmpty()?"1":unitLabel, false);
+            attach(exprBuilder);
             exprBuilder->setToolTip(funcTip);
             layout->addWidget(exprBuilder);
 
+            auto* priority=new QLabel(&dlg);
+            priority->setObjectName("mxCommandPriority");
+            priority->setWordWrap(true);
+            layout->addWidget(priority);
             const int nRows = std::max(inOutTableX.size(), inOutTableY.size());
             const QString col0Title = QStringLiteral("时间 t / s");
             const QString col1Title = unitLabel.isEmpty()
-                ? QStringLiteral("幅值")
+                ? QStringLiteral("幅值 / 1")
                 : QStringLiteral("幅值 / %1").arg(unitLabel);
             auto* table = new QTableWidget(nRows, 2, &dlg);
             table->setToolTip(funcTip);
+            const auto updatePriority=[table,priority] {
+                const bool tabulated=table->rowCount()>0;
+                priority->setText(tabulated?"输入来源  时间表":"输入来源  指令函数");
+                priority->setToolTip(tabulated?"时间表优先。清空表格后，指令函数才会参与计算。":
+                    "可引用测量和全局参数，反馈已求得的输出时请指定上一步初值。");
+            };
+            QObject::connect(table->model(),&QAbstractItemModel::rowsInserted,priority,updatePriority);
+            QObject::connect(table->model(),&QAbstractItemModel::rowsRemoved,priority,updatePriority);
+            updatePriority();
             table->setHorizontalHeaderLabels({col0Title, col1Title});
             table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
             table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -387,8 +409,15 @@ namespace MxMotionUi
                 for (int r = 0; r < table->rowCount(); ++r)
                 {
                     double vx = NAN, vy = NAN;
-                    const bool okX = table->item(r, 0) && MxMotionExt::evalMotionCalcText(table->item(r, 0)->text(), vx);
-                    const bool okY = table->item(r, 1) && MxMotionExt::evalMotionCalcText(table->item(r, 1)->text(), vy);
+                    const auto readCell=[&](int col,const QString& unit,double& result) {
+                        if(!table->item(r,col)) return false;
+                        const auto text=table->item(r,col)->text();
+                        QString why;
+                        if(MotionOcc::usesPhysicalInput(text))
+                            return MotionOcc::parsePhysicalValue(text,unit.isEmpty()?"1":unit,result,why);
+                        return MxMotionExt::evalMotionCalcText(text,result);
+                    };
+                    const bool okX=readCell(0,"s",vx),okY=readCell(1,unitLabel,vy);
                     if (!okX || !okY || !std::isfinite(vx) || !std::isfinite(vy))
                     {
                         MechMainWindow::mFramelessMessageBox::warning(
@@ -408,6 +437,10 @@ namespace MxMotionUi
                     ty.append(vy);
                 }
                 const QString exprTxt = exprBuilder->expression().trimmed();
+                if(tx.isEmpty() && MotionOcc::usesPhysicalInput(exprTxt) && !exprBuilder->isValidSyntax()) {
+                    MechMainWindow::mFramelessMessageBox::warning(&dlg,"指令函数","请修正函数中标出的变量、量纲或表达式错误。");
+                    return;
+                }
                 inOutExpression = exprTxt.isEmpty() ? QStringLiteral("0") : exprTxt;
                 inOutTableX = tx;
                 inOutTableY = ty;
@@ -484,8 +517,43 @@ namespace MxMotionUi
         else if (collection == QLatin1String("tensionCables"))
         {
             merge(pair);
-            merge({{QStringLiteral("freeLength"), 100.0}, {QStringLiteral("stiffness"), 10.0},
-                   {QStringLiteral("damping"), 0.1}, {QStringLiteral("engagementWidth"), 0.1}});
+            merge({{QStringLiteral("preloadMode"), QStringLiteral("FreeLength")},
+                   {QStringLiteral("freeLength"), 100.0},
+                   {QStringLiteral("preloadForce"), 20.0},
+                   {QStringLiteral("initialSlack"), 0.0},
+                   {QStringLiteral("stiffness"), 10.0},
+                   {QStringLiteral("damping"), 0.1},
+                   {QStringLiteral("engagementWidth"), 0.1}});
+        }
+        else if (collection == QLatin1String("flexibleCables"))
+        {
+            // 两个视口后端共用安装方向、初始拱形、截面与夹持默认值。
+            merge(MotionOcc::newCableGeometry(collection,movable));
+        }
+        else if (collection == QLatin1String("pulleyCables"))
+        {
+            merge(pair);
+            merge({
+                {QStringLiteral("tensionMode"), QStringLiteral("CapstanFriction")},
+                {QStringLiteral("preloadMode"), QStringLiteral("PreloadForce")},
+                {QStringLiteral("freeLength"), 120.0},
+                {QStringLiteral("preloadForce"), 25.0},
+                {QStringLiteral("initialSlack"), 0.0},
+                {QStringLiteral("stiffness"), 500.0},
+                {QStringLiteral("damping"), 1.0},
+                {QStringLiteral("engagementWidth"), 0.1},
+                {QStringLiteral("visualDiameter"), 4.0},
+                {QStringLiteral("pulleys"), QJsonArray{
+                    QJsonObject{
+                        {QStringLiteral("bodyId"), -1},
+                        {QStringLiteral("center"), makeVec3Json(50, 0, 40)},
+                        {QStringLiteral("axis"), makeVec3Json(0, 1, 0)},
+                        {QStringLiteral("radius"), 12.0},
+                        {QStringLiteral("wrapSide"), 1},
+                        {QStringLiteral("frictionCoeff"), 0.12}
+                    }
+                }}
+            });
         }
         else if (collection == QLatin1String("softStops"))
         {
@@ -1036,10 +1104,8 @@ namespace MxMotionUi
                             if (idx >= 0) pairedBodyCombo->setCurrentIndex(idx);
                         }
                     }
-                    const QVector3D com = (targetBid >= 0)
-                        ? bodyLocalToWorldPoint(targetBid, QVector3D(0, 0, 0))
-                        : QVector3D(0, 0, 0);
-                    picker->setCoordinate(worldPt - com);
+                    // 作动器初始化使用装配坐标，不在拾取时扣除质心两次。
+                    picker->setCoordinate(worldPt);
                     if (*commitLive) (*commitLive)();
                 });
             }
@@ -1066,17 +1132,22 @@ namespace MxMotionUi
             auto* h = new QHBoxLayout(wrap);
             h->setContentsMargins(0, 0, 0, 0);
             h->setSpacing(MxFunctions::UiMetrics::choiceGap());
-            auto* edit = new MxFunctions::mCalcLineEdit(
-                row.value(exprKey).toString(defExpr), MxFunctions::mCalcLineEdit::CalcMode::Standard, wrap);
+            // 指令是持久化的公式，不能由数值框在失焦时折算或截短。
+            auto* edit=new QLineEdit(wrap);
+            edit->setMaxLength(2*1024*1024);
+            edit->setText(row.value(exprKey).toString(defExpr));
+            edit->setCursorPosition(0);
             edit->setObjectName(QStringLiteral("mxMpExpr_") + exprKey);
-            if (!unitStr.isEmpty())
-                edit->setUnit(unitStr);
+            auto* unitLabel=new QLabel(unitStr,wrap);
+            unitLabel->setObjectName("mxCommandUnit");
             auto* fnBtn = new QToolButton(wrap);
             fnBtn->setIcon(iconRes("homepage/hanshu3x.png"));
-            fnBtn->setToolTip(QStringLiteral("编辑时间函数与采样表…"));
+            fnBtn->setObjectName("mxMpFunction_"+exprKey);
+            fnBtn->setToolTip("编辑指令函数、测量引用和时间采样表");
             const int hCtrl = MxFunctions::UiMetrics::controlHeight();
             fnBtn->setFixedSize(hCtrl, hCtrl);
             h->addWidget(edit, 1);
+            h->addWidget(unitLabel);
             h->addWidget(fnBtn);
 
             auto* lbl = new PanelLabel(labelText);
@@ -1084,24 +1155,26 @@ namespace MxMotionUi
                 *outLabel = lbl;
             target->addRow(lbl, wrap);
 
-            auto syncState = [edit, txArr, unitHolder] {
+            auto syncState = [edit, txArr, unitHolder,unitLabel] {
                 edit->setReadOnly(!txArr->isEmpty());
-                edit->setUnit(*unitHolder);
+                unitLabel->setText(*unitHolder);
                 edit->setToolTip(!txArr->isEmpty()
                     ? QStringLiteral("当前启用时间采样表 · 共 %1 点").arg(txArr->size())
-                    : QStringLiteral("输入常值或关于时间 t 的函数，单位 s"));
+                    : QStringLiteral("输入常量或函数。使用函数编辑器插入全局参数和测量。"));
             };
             syncState();
 
             connect(edit, &QLineEdit::editingFinished, panel, [commitLive] {
                 if (*commitLive) (*commitLive)();
             });
-            connect(fnBtn, &QToolButton::clicked, panel, [panel, edit, txArr, tyArr, unitHolder, durationSec, syncState, commitLive] {
+            connect(fnBtn, &QToolButton::clicked, panel, [this, panel, edit, txArr, tyArr, unitHolder, durationSec, syncState, commitLive] {
                 QString expr = edit->text();
                 QJsonArray tx = *txArr, ty = *tyArr;
-                if (!openExpressionAndTableDialog(panel, expr, tx, ty, *unitHolder, durationSec))
+                if (!openExpressionAndTableDialog(panel, expr, tx, ty, *unitHolder, durationSec,
+                        [this](MxUi::MxExprBuilderWidget* editor) {attachModelFunctionEditor(editor);}))
                     return;
-                edit->setExpression(expr);
+                edit->setText(expr);
+                edit->setCursorPosition(0);
                 *txArr = tx;
                 *tyArr = ty;
                 syncState();
@@ -1113,6 +1186,22 @@ namespace MxMotionUi
             return std::make_pair(wrap, unitHolder);
         };
 
+        QLabel* extensionHint=nullptr;
+        auto appendDirection=[&](MechMainWindow::FoldSection* sec) {
+            auto* direction=addEnumCombo(sec,"extensionDirection","伸出方向");
+            extensionHint=new QLabel(sec);
+            extensionHint->setObjectName("mxActuatorOrientationText");
+            extensionHint->setWordWrap(true);
+            extensionHint->setMinimumHeight(extensionHint->fontMetrics().lineSpacing()+4);
+            extensionHint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            sec->addRow(extensionHint);
+            return direction;
+        };
+        auto refWidget=[](QComboBox* combo)->QWidget* {
+            for(QWidget* w=combo->parentWidget();w;w=w->parentWidget())
+                if(auto* picker=dynamic_cast<MxMotionBodyPickerWidget*>(w)) return picker;
+            return combo;
+        };
         // ==================== 按 9 大机电液集合构建完整专业参数组 ====================
         if (collection == QLatin1String("hydraulicCylinders"))
         {
@@ -1124,12 +1213,14 @@ namespace MxMotionUi
             auto* bodyJCombo = addRefCombo(mountSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("缸筒体 2:"));
             auto* localJPicker = addPointPicker(mountSec, QStringLiteral("localJ"), QStringLiteral("缸筒基座铰点 · mm"), bodyJCombo);
 
+            auto* direction=appendDirection(mountSec);
             auto syncMount = [=] {
                 const bool byJoint = (mountCombo->currentData().toString() == QLatin1String("Joint"));
                 mountSec->setRowVisible(targetJointCombo, byJoint);
-                mountSec->setRowVisible(bodyICombo, !byJoint);
+                mountSec->setRowVisible(direction,byJoint);
+                mountSec->setRowVisible(refWidget(bodyICombo), !byJoint);
                 mountSec->setRowVisible(localIPicker, !byJoint);
-                mountSec->setRowVisible(bodyJCombo, !byJoint);
+                mountSec->setRowVisible(refWidget(bodyJCombo), !byJoint);
                 mountSec->setRowVisible(localJPicker, !byJoint);
                 mountSec->refreshLayout();
             };
@@ -1165,8 +1256,8 @@ namespace MxMotionUi
                 ctrlSec->setRowEnabled(dpNomEdit, m == QLatin1String("DirectionalValve"));
                 cmdLbl->setText(m == QLatin1String("FlowCommand") ? QStringLiteral("供油流量:") : QStringLiteral("阀芯指令:"));
                 *cmdRow.second = (m == QLatin1String("FlowCommand")) ? QStringLiteral("L/min") : QString();
-                if (auto* calc = cmdRow.first->findChild<MxFunctions::mCalcLineEdit*>())
-                    calc->setUnit(*cmdRow.second);
+                if (auto* unit = cmdRow.first->findChild<QLabel*>("mxCommandUnit"))
+                    unit->setText(*cmdRow.second);
                 ctrlSec->refreshLayout();
             };
             connect(smCombo, qOverload<int>(&QComboBox::currentIndexChanged), panel, syncSupply);
@@ -1206,8 +1297,8 @@ namespace MxMotionUi
                 ctrlSec->setRowEnabled(dpNomEdit, m == QLatin1String("DirectionalValve"));
                 cmdLbl->setText(m == QLatin1String("FlowCommand") ? QStringLiteral("供油流量:") : QStringLiteral("阀芯指令:"));
                 *cmdRow.second = (m == QLatin1String("FlowCommand")) ? QStringLiteral("L/min") : QString();
-                if (auto* calc = cmdRow.first->findChild<MxFunctions::mCalcLineEdit*>())
-                    calc->setUnit(*cmdRow.second);
+                if (auto* unit = cmdRow.first->findChild<QLabel*>("mxCommandUnit"))
+                    unit->setText(*cmdRow.second);
                 ctrlSec->refreshLayout();
             };
             connect(smCombo, qOverload<int>(&QComboBox::currentIndexChanged), panel, syncSupply);
@@ -1416,22 +1507,30 @@ namespace MxMotionUi
             ctrlSec->addRow(new PanelLabel(QStringLiteral("控制模式:")), modeCombo);
             readers->insert(QStringLiteral("controlMode"), [modeCombo] { return modeCombo->currentData().toString(); });
 
+            const auto servo=MotionOcc::nativeServoUnits(collection,row,m_motionDoc);
             PanelLabel* cmdLbl = nullptr;
             auto cmdPair = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
-                                           QStringLiteral("目标指令:"), QStringLiteral("rpm"), QStringLiteral("0"), &cmdLbl);
-            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kpSpeed"),    QStringLiteral("速度比例 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kiSpeed"),    QStringLiteral("速度积分 Ki:"));
-            addCalcField(ctrlSec, QStringLiteral("kpCurrent"),  QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
+                                           QStringLiteral("目标指令:"), servo.speed, QStringLiteral("0"), &cmdLbl);
+            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"), servo.kpPosition);
+            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"), servo.kpSpeed);
+            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"), servo.kiSpeed);
+            if (!servo.kpCurrent.isEmpty())
+                addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), servo.kpCurrent);
 
-            auto syncInv = [modeCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second] {
+            const auto syncInv = [servo, modeCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second] {
                 const QString m = modeCombo->currentData().toString();
-                if (m == QLatin1String("DutyCommand"))            { cmdLbl->setText(QStringLiteral("占空比指令:")); *unitPtr = QString(); }
+                if (m == QLatin1String("DutyCommand")) { cmdLbl->setText(QStringLiteral("占空比指令:")); *unitPtr = QString(); }
                 else if (m == QLatin1String("CurrentClosedLoop")) { cmdLbl->setText(QStringLiteral("目标相电流:")); *unitPtr = QStringLiteral("A"); }
-                else if (m == QLatin1String("PositionClosedLoop")){ cmdLbl->setText(QStringLiteral("目标位置:"));   *unitPtr = QStringLiteral("°"); }
-                else                                              { cmdLbl->setText(QStringLiteral("目标转速:"));   *unitPtr = QStringLiteral("rpm"); }
-                if (auto* calc = cmdWrap->findChild<MxFunctions::mCalcLineEdit*>())
-                    calc->setUnit(*unitPtr);
+                else if (m == QLatin1String("PositionClosedLoop")) {
+                    cmdLbl->setText(servo.position=="mm" ? QStringLiteral("目标行程:") : QStringLiteral("目标位置:"));
+                    *unitPtr = servo.position;
+                } else {
+                    cmdLbl->setText(servo.speed=="mm/s" ? QStringLiteral("推杆速度:") :
+                                    servo.speed=="rpm" ? QStringLiteral("目标转速:") : QStringLiteral("目标速度:"));
+                    *unitPtr = servo.speed;
+                }
+                if (auto* unit = cmdWrap->findChild<QLabel*>("mxCommandUnit"))
+                    unit->setText(*unitPtr);
             };
             connect(modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), panel, [syncInv, commitLive](int) {
                 syncInv();
@@ -1470,10 +1569,12 @@ namespace MxMotionUi
             PanelLabel* cmdLbl = nullptr;
             auto cmdPair = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                            QStringLiteral("目标转速:"), QStringLiteral("rpm"), QStringLiteral("0"), &cmdLbl);
-            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kpSpeed"),    QStringLiteral("速度比例 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kiSpeed"),    QStringLiteral("速度积分 Ki:"));
-            addCalcField(ctrlSec, QStringLiteral("kpCurrent"),  QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
+            const auto servo=MotionOcc::nativeServoUnits(collection,row,m_motionDoc);
+            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"), servo.kpPosition);
+            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"), servo.kpSpeed);
+            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"), servo.kiSpeed);
+            if (!servo.kpCurrent.isEmpty())
+                addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), servo.kpCurrent);
 
             auto syncEm = [modeCombo, invCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second, ctrlSec] {
                 const QString m = modeCombo->currentData().toString();
@@ -1482,8 +1583,8 @@ namespace MxMotionUi
                 else if (m == QLatin1String("CurrentClosedLoop")) { cmdLbl->setText(QStringLiteral("目标电流:"));   *unitPtr = QStringLiteral("A"); }
                 else if (m == QLatin1String("PositionClosedLoop")){ cmdLbl->setText(QStringLiteral("目标转角:"));   *unitPtr = QStringLiteral("°"); }
                 else                                              { cmdLbl->setText(QStringLiteral("目标转速:"));   *unitPtr = QStringLiteral("rpm"); }
-                if (auto* calc = cmdWrap->findChild<MxFunctions::mCalcLineEdit*>())
-                    calc->setUnit(*unitPtr);
+                if (auto* unit = cmdWrap->findChild<QLabel*>("mxCommandUnit"))
+                    unit->setText(*unitPtr);
                 ctrlSec->setRowVisible(invCombo, ext);
                 ctrlSec->setRowVisible(cmdWrap, !ext);
                 ctrlSec->refreshLayout();
@@ -1505,12 +1606,14 @@ namespace MxMotionUi
             auto* bodyJCombo = addRefCombo(mountSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("基座体 2:"));
             auto* localJPicker = addPointPicker(mountSec, QStringLiteral("localJ"), QStringLiteral("壳体基座铰点 · mm"), bodyJCombo);
 
+            auto* direction=appendDirection(mountSec);
             auto syncMount = [=] {
                 const bool byJoint = (mountCombo->currentData().toString() == QLatin1String("Joint"));
                 mountSec->setRowVisible(targetJointCombo, byJoint);
-                mountSec->setRowVisible(bodyICombo, !byJoint);
+                mountSec->setRowVisible(direction,byJoint);
+                mountSec->setRowVisible(refWidget(bodyICombo), !byJoint);
                 mountSec->setRowVisible(localIPicker, !byJoint);
-                mountSec->setRowVisible(bodyJCombo, !byJoint);
+                mountSec->setRowVisible(refWidget(bodyJCombo), !byJoint);
                 mountSec->setRowVisible(localJPicker, !byJoint);
                 mountSec->refreshLayout();
             };
@@ -1567,11 +1670,12 @@ namespace MxMotionUi
             PanelLabel* cmdLbl = nullptr;
             auto cmdPair = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                            QStringLiteral("目标行程:"), QStringLiteral("mm"), QStringLiteral("150"), &cmdLbl);
-            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kpSpeed"),    QStringLiteral("速度比例 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kiSpeed"),    QStringLiteral("速度积分 Ki:"));
-            if (!isEha)
-                addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
+            const auto servo=MotionOcc::nativeServoUnits(collection,row,m_motionDoc);
+            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"), servo.kpPosition);
+            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"), servo.kpSpeed);
+            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"), servo.kiSpeed);
+            if (!servo.kpCurrent.isEmpty())
+                addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), servo.kpCurrent);
 
             auto syncInt = [modeCombo, invCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second, ctrlSec] {
                 const QString m = modeCombo->currentData().toString();
@@ -1580,8 +1684,8 @@ namespace MxMotionUi
                 else if (m == QLatin1String("SpeedCommand"))  { cmdLbl->setText(QStringLiteral("目标泵转速:")); *unitPtr = QStringLiteral("rpm"); }
                 else if (m == QLatin1String("VelocityServo")) { cmdLbl->setText(QStringLiteral("推杆速度:"));   *unitPtr = QStringLiteral("mm/s"); }
                 else                                          { cmdLbl->setText(QStringLiteral("目标行程:"));   *unitPtr = QStringLiteral("mm"); }
-                if (auto* calc = cmdWrap->findChild<MxFunctions::mCalcLineEdit*>())
-                    calc->setUnit(*unitPtr);
+                if (auto* unit = cmdWrap->findChild<QLabel*>("mxCommandUnit"))
+                    unit->setText(*unitPtr);
                 ctrlSec->setRowVisible(invCombo, ext);
                 ctrlSec->setRowVisible(cmdWrap, !ext);
                 ctrlSec->refreshLayout();
@@ -1597,7 +1701,7 @@ namespace MxMotionUi
         auto updateAlarm = attachDynamicAlarmSection(panel);
 
         // --- 跨回路元件关联三维红/蓝包围盒与三维铰点标记联动高亮 ---
-        auto updateViewportRefHighlight = [this, collection, id](const QJsonObject& curRow) {
+        auto updateViewportRefHighlight = [this, collection, id,extensionHint](const QJsonObject& curRow) {
             int bodyA = -1;
             int bodyB = -1;
             std::vector<MxRender::TransientPointMarker3D> ptMarkers;
@@ -1627,8 +1731,8 @@ namespace MxMotionUi
                 {
                     bodyA = actObj.value(QStringLiteral("bodyIId")).toInt(-1);
                     bodyB = actObj.value(QStringLiteral("bodyJId")).toInt(-1);
-                    const QVector3D wI = bodyLocalToWorldPoint(bodyA, readVec3Json(actObj.value(QStringLiteral("localI"))));
-                    const QVector3D wJ = bodyLocalToWorldPoint(bodyB, readVec3Json(actObj.value(QStringLiteral("localJ"))));
+                    const QVector3D wI = readVec3Json(actObj.value(QStringLiteral("localI")));
+                    const QVector3D wJ = readVec3Json(actObj.value(QStringLiteral("localJ")));
                     ptMarkers.push_back({wI, QColor(255, 128, 0), 4.6f});
                     ptMarkers.push_back({wJ, QColor(255, 0, 255), 4.6f});
                     return (bodyA >= 0 || bodyB >= 0);
@@ -1769,14 +1873,53 @@ namespace MxMotionUi
                 }
             }
 
+            std::vector<MxRender::TransientDirectionMarker3D> arrows;
+            if(extensionHint) {
+                const bool joint=curRow["mountMode"]=="Joint";
+                const double sign=MotionOcc::actuatorExtensionSign(curRow);
+                const auto j=m_motionDoc.entity("joints",curRow["targetJointId"].toInt(-1));
+                auto begin=readVec3Json(joint?j["origin"]:curRow["localJ"]);
+                const QVector3D axis=joint?readVec3Json(j["axis"],QVector3D(0,0,1))*float(sign):
+                                             readVec3Json(curRow["localI"])-begin;
+                auto unit=axis.normalized();
+                auto label=joint?QString("沿副轴 +1 mm 时，行程%1 1 mm。").arg(sign>0?"增加":"减少"):
+                    QString("两点间距增加时伸出");
+                if(unit.isNull() || (joint && (j.isEmpty() || (j["jointType"]!="Translational" && j["jointType"]!="Cylindrical"))))
+                    label=joint?"请指定移动副或柱面副。":"请选两个不同的安装点。";
+                else {
+                    const auto len=joint?float(std::clamp(curRow["stroke"].toDouble()*.4,15.,120.)):axis.length();
+                    arrows.push_back({begin,begin+unit*len,QColor(10,148,113),true});
+                    label+=QString("\n伸出方向  (%1, %2, %3)").arg(unit.x(),0,'g',4).arg(unit.y(),0,'g',4).arg(unit.z(),0,'g',4);
+                    if(collection=="hydraulicCylinders" || collection=="ehaActuators")
+                        label+="\nA 腔伸出，B 腔回缩";
+                }
+                extensionHint->setText(label);
+                extensionHint->setToolTip("正速度伸出，负速度回缩。行程从全缩位置起算，伸出量为当前行程减去初始行程。两点安装采用初始装配坐标。");
+                extensionHint->setMinimumHeight(std::max(extensionHint->fontMetrics().lineSpacing()+4,
+                    extensionHint->heightForWidth(std::max(165,extensionHint->width()))));
+            }
             highlightDualBodiesInViewport(bodyA, bodyB);
-            setPanelTransientMarkers(ptMarkers);
+            setPanelTransientMarkers(ptMarkers,arrows);
         };
 
         auto refreshCheckAndSummary = [this, btnLocateSchem, updateAlarm, savedRow, collection] {
             if (btnLocateSchem)
                 btnLocateSchem->setToolTip(multiphysicsTopologySummary(m_motionDoc, collection, *savedRow));
             QString issue = MotionOcc::nativeTypedRecordIssue(*savedRow, collection, m_motionDoc);
+            if(collection=="inverters" && savedRow->value("enabled").toBool(true) &&
+               MotionOcc::nativeServoUnits(collection,*savedRow,m_motionDoc).position.isEmpty())
+                issue=QStringLiteral("请在一个已启用的执行器中选用该逆变器，避免未关联或重复关联。");
+            if(issue.isEmpty() && savedRow->value("enabled").toBool(true) && savedRow->value("controlMode")!="ExternalInverter" &&
+               savedRow->value("supplyMode")!="ClosedPort" && savedRow->value("supplyMode")!="ExternalCircuit") {
+                const auto unit=MotionOcc::nativeCommandUnit(collection,*savedRow,m_motionDoc);
+                for(const QString& key:QStringList{"command","pressure","flow","speed","voltage"}) {
+                    auto table=key=="pressure" || key=="voltage"?key:"command";
+                    if(!savedRow->value(table+"TableX").toArray().isEmpty()) continue;
+                    const auto expr=savedRow->value(key+"Expression").toString();
+                    if(MotionOcc::usesPhysicalInput(expr) &&
+                       !MotionOcc::checkPhysicalInput(expr,unit.isEmpty()?"1":unit,m_motionDoc,&issue)) break;
+                }
+            }
             if (issue.isEmpty())
                 issue = computeEntityValidationIssue(collection, *savedRow);
             updateAlarm(issue);

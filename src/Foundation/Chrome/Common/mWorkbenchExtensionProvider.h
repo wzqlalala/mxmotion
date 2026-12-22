@@ -82,6 +82,8 @@ namespace MechCommon
 
 	// 扫描运行目录及 extensions 子目录下的 MxExt_* 动态库并调用其注册入口（幂等）
 	COMMON_EXPORT void loadWorkbenchExtensions();
+	COMMON_EXPORT void setPluginSdkHostPointer(void* sdkHostPtr);
+	COMMON_EXPORT void* pluginSdkHostPointer();
 
 	/*
 	* 2. 前处理模型树扩展贡献者接口（由 mTreeModel 与 mTreeView 统一驱动）

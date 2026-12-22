@@ -8,6 +8,8 @@
 #include "MotionWorkbench/MxMotionPanelHelpers.h"
 #include "MotionWorkbench/MxMotionPlotDockWidget.h"
 #include "MotionWorkbench/MxMotionWorkbench.h"
+#include "PluginBridge/MxHostProviders.h"
+#include "PluginBridge/MxPluginHostImpl.h"
 #include "RenderBgfx/MxBgfxContext.h"
 #include "RenderBgfx/MxPostOverlayTypes.h"
 #include "UiMetrics.h"
@@ -164,33 +166,63 @@ namespace MxTests
         const bool only34 = (qEnvironmentVariableIntValue("MX_M5_ONLY_34") == 1);
         const bool only35 = (qEnvironmentVariableIntValue("MX_M5_ONLY_35") == 1);
         const bool only36 = (qEnvironmentVariableIntValue("MX_M5_ONLY_36") == 1);
+        const bool only37 = (qEnvironmentVariableIntValue("MX_M5_ONLY_37") == 1);
 
         // =====================================================================
-        // 01. 功能区 16 页签完整性、规划功能动态显隐切换、主页组与 JSON 模板 Schema 导出
+        // 01. 功能区 17 页签完整性、规划功能动态显隐切换、主页组与 JSON 模板 Schema 导出
         // =====================================================================
-        if (!only29 && !only34 && !only35 && !only36)
+        if (!only29 && !only34 && !only35 && !only36 && !only37)
         {
         {
             window.setHidePlannedFeatures(false);
             QApplication::processEvents();
             const QStringList tabsAll = window.tabTexts();
-            const QStringList expected16{
+            const QStringList expectedTabs{
                 QStringLiteral("体定义"), QStringLiteral("柔性体"), QStringLiteral("运动副与约束"),
                 QStringLiteral("驱动"), QStringLiteral("连接与力元"), QStringLiteral("传感与控制"),
                 QStringLiteral("机电液"), QStringLiteral("传动"), QStringLiteral("振动耐久"),
                 QStringLiteral("设计分析"), QStringLiteral("自动化"), QStringLiteral("求解"),
-                QStringLiteral("运动结果"), QStringLiteral("航空"), QStringLiteral("车辆"), QStringLiteral("机器人")
+                QStringLiteral("运动结果"), QStringLiteral("航空"), QStringLiteral("线缆"), QStringLiteral("车辆"), QStringLiteral("机器人")
             };
-            bool hasAll16 = true;
-            for (const QString& t : expected16)
-                if (!tabsAll.contains(t)) hasAll16 = false;
+            bool hasAllTabs = true;
+            for (const QString& t : expectedTabs)
+                if (!tabsAll.contains(t)) hasAllTabs = false;
 
             window.setHidePlannedFeatures(true);
             QApplication::processEvents();
             const QStringList tabsHidden = window.tabTexts();
+            const QString previousPage = window.currentTabText();
+            window.switchToPage(QStringLiteral("线缆"));
+            QApplication::processEvents();
+            const auto cableActionReady = [](QWidget* root, const QString& action) {
+                QToolButton* match = nullptr;
+                for (auto* button : root->findChildren<QToolButton*>()) {
+                    if (button->property("mxActionId").toString() != action)
+                        continue;
+                    if (match)
+                        return false;
+                    match = button;
+                }
+                if (!match || !match->isVisibleTo(root) || !match->isEnabled())
+                    return false;
+                const QImage icon = match->icon().pixmap(match->iconSize()).toImage();
+                for (int y = 0; y < icon.height(); ++y)
+                    for (int x = 0; x < icon.width(); ++x)
+                        if (qAlpha(icon.pixel(x, y)) != 0)
+                            return true;
+                return false;
+            };
+            recordCheck(QStringLiteral("01_M5_CableRibbonActions"),
+                        tabsAll.indexOf("线缆") == tabsAll.indexOf("航空") + 1 &&
+                        window.currentTabText() == QStringLiteral("线缆") &&
+                        cableActionReady(&window, "mxRouteDragAction") &&
+                        cableActionReady(&window, "mxRouteOptimizeAction"),
+                        QStringLiteral("隐藏规划功能后线缆页仍可使用交互布线与路径优化"));
+            window.switchToPage(previousPage);
             const bool plannedHiddenOk = !tabsHidden.contains(QStringLiteral("航空")) &&
-                                         !tabsHidden.contains(QStringLiteral("车辆")) &&
+                                         tabsHidden.contains(QStringLiteral("线缆")) &&
                                          !tabsHidden.contains(QStringLiteral("机器人")) &&
+                                         tabsHidden.contains(QStringLiteral("车辆")) &&
                                          tabsHidden.contains(QStringLiteral("传动")) &&
                                          tabsHidden.contains(QStringLiteral("振动耐久")) &&
                                          tabsHidden.contains(QStringLiteral("设计分析")) &&
@@ -200,6 +232,7 @@ namespace MxTests
             QApplication::processEvents();
             const QStringList tabsRestored = window.tabTexts();
             const bool plannedRestoredOk = tabsRestored.contains(QStringLiteral("航空")) &&
+                                           tabsRestored.indexOf("线缆") == tabsRestored.indexOf("航空") + 1 &&
                                            tabsRestored.contains(QStringLiteral("机器人"));
 
             const bool homeGroupOk = (window.homeGroup(0) != nullptr);
@@ -210,7 +243,7 @@ namespace MxTests
                 QFileInfo::exists(QDir(tplDir).filePath(QStringLiteral("motion-model.schema.json")));
 
             recordCheck(QStringLiteral("01_M5_Ribbon16PagesPlannedHideToggleAndJsonSchemaExport"),
-                        hasAll16 && plannedHiddenOk && plannedRestoredOk && homeGroupOk && jsonTplOk,
+                        hasAllTabs && plannedHiddenOk && plannedRestoredOk && homeGroupOk && jsonTplOk,
                         QStringLiteral("tabsAll=%1, tabsHidden=%2, tabsRestored=%3, homeGroup=%4, tplFiles=%5")
                             .arg(tabsAll.size()).arg(tabsHidden.size()).arg(tabsRestored.size())
                             .arg(homeGroupOk ? 1 : 0).arg(exportedTplCount));
@@ -343,24 +376,22 @@ namespace MxTests
                 }
             }
 
-            // 后处理子节点点击精确路由：__post_export__ -> mMotionLoadExportPanel, __post_curves__ -> mMotionCurvePanel
-            QTreeWidgetItem* postExpIt = findTreeItemByCollection(treeW->topLevelItem(0), QStringLiteral("__post_export__"));
-            const bool handledExp = postExpIt && wb->handleMotionTreeItemClicked(postExpIt);
-            const bool routedLoadExport = handledExp && window.mainWidget() &&
-                                          (window.mainWidget()->objectName() == QLatin1String("mMotionLoadExportPanel"));
-
-            QTreeWidgetItem* postCurvIt = findTreeItemByCollection(treeW->topLevelItem(0), QStringLiteral("__post_curves__"));
-            const bool handledCurv = postCurvIt && wb->handleMotionTreeItemClicked(postCurvIt);
-            const bool routedCurvePanel = handledCurv && window.mainWidget() &&
-                                          (window.mainWidget()->objectName() == QLatin1String("mMotionCurvePanel"));
+            // 未求解的方案保留结果入口，避免错误打开其他方案的曲线与载荷。
+            const auto unavailable = [treeW](const QString& key) {
+                auto* node = findTreeItemByCollection(treeW->topLevelItem(0), key);
+                return node && node->isDisabled() && !node->toolTip(0).isEmpty();
+            };
+            const bool exportPending = unavailable(QStringLiteral("__post_export__"));
+            const bool curvesPending = unavailable(QStringLiteral("__post_curves__"));
+            const bool animationPending = unavailable(QStringLiteral("__post_animation__"));
 
             recordCheck(QStringLiteral("02_M5_ModelTree23GroupsIconsWarnBadgeSortFilterAndPostRouting"),
                         hasCoreFolders && distinctIconsOk && warnBadgeOk && filterComboHasMultibody &&
-                        sortAscDescOk && searchFilterOk && routedLoadExport && routedCurvePanel,
-                        QStringLiteral("folders=%1, icons=%2, warn='%3', filterCmb=%4, sort=%5, search=%6, postExport=%7, postCurve=%8")
+                        sortAscDescOk && searchFilterOk && exportPending && curvesPending && animationPending,
+                        QStringLiteral("folders=%1, icons=%2, warn='%3', filterCmb=%4, sort=%5, search=%6, pending=%7/%8/%9")
                             .arg(hasCoreFolders ? 1 : 0).arg(distinctIconsOk ? 1 : 0).arg(warnTxt)
                             .arg(filterComboHasMultibody ? 1 : 0).arg(sortAscDescOk ? 1 : 0)
-                            .arg(searchFilterOk ? 1 : 0).arg(routedLoadExport ? 1 : 0).arg(routedCurvePanel ? 1 : 0));
+                            .arg(searchFilterOk ? 1 : 0).arg(exportPending).arg(curvesPending).arg(animationPending));
         }
 
         // =====================================================================
@@ -663,6 +694,28 @@ namespace MxTests
                 testCsvOk = plotW->importAndCompareExternalCsv(expCsvPath, 1, &cmpErr) &&
                             plotW->currentTestComparison().valid;
                 pearsonR = plotW->currentTestComparison().correlationR;
+            if (testCsvOk && dynChIndices.size() >= 3) {
+                const auto hasExternal = [&] {
+                    const auto& overlays = plotW->overlayCurves();
+                    return std::any_of(overlays.cbegin(), overlays.cend(), [](const auto& item) {return item.isExternalTest;});
+                };
+                const int target = plotW->analysisTargetUid();
+                const int other = plotW->overlayCurves()[1].uid;
+                const auto color = plotW->overlayCurves()[0].color;
+                plotW->setOverlayCurveColor(0, QColor(25, 100, 155));
+                plotW->setTimeWindow(false, 0.0, 2.0);
+                testCsvOk = plotW->currentTestComparison().valid && hasExternal();
+                plotW->setTimeWindow(true, 0.05, 0.35);
+                testCsvOk = testCsvOk && !plotW->currentTestComparison().valid && !hasExternal();
+                plotW->setTimeWindow(false, 0.0, 10.0);
+                plotW->setOverlayCurveColor(0, color);
+                testCsvOk = testCsvOk && plotW->importAndCompareExternalCsv(expCsvPath, 1, &cmpErr);
+                plotW->setAnalysisTargetUid(other);
+                testCsvOk = testCsvOk && !plotW->currentTestComparison().valid && !hasExternal();
+                plotW->setAnalysisTargetUid(target);
+                testCsvOk = testCsvOk && plotW->importAndCompareExternalCsv(expCsvPath, 1, &cmpErr)
+                    && plotW->currentTestComparison().valid && hasExternal();
+            }
             }
 
             // 导出带 UTF-8 BOM 等步长重采样多列 CSV 及 SVG / PDF / PNG 出版级矢量图表
@@ -1136,6 +1189,24 @@ namespace MxTests
                         QStringLiteral("5loadFormats=%1, importedFlexId=%2, gaugeSamples=%3(%4), 3dProbe=%5 (err='%6')")
                             .arg(all5LoadFormatsOk ? 1 : 0).arg(importedBeamFlexId)
                             .arg(gaugeT.size()).arg(gaugeUnit).arg(hasProbeGlyph ? 1 : 0).arg(solveErr));
+
+            // 用本次真实求解的方案 0 检查结果入口。打开面板时模型树可能重建，逐次取新节点。
+            QApplication::processEvents();
+            const auto openResultLeaf = [&](const QString& key, const QString& expectedPanel) {
+                auto* tree = window.assemblyTreeWidget();
+                auto* item = tree ? findTreeItemByCollection(tree->topLevelItem(0), key, 0) : nullptr;
+                if (!item || item->isDisabled() || !wb->handleMotionTreeItemClicked(item)) return false;
+                QApplication::processEvents();
+                return window.mainWidget() && window.mainWidget()->objectName() == expectedPanel;
+            };
+            const bool routedLoadExport = flexSolved &&
+                openResultLeaf(QStringLiteral("__post_export__"), QStringLiteral("mMotionLoadExportPanel"));
+            const bool routedCurvePanel = flexSolved &&
+                openResultLeaf(QStringLiteral("__post_curves__"), QStringLiteral("mMotionCurvePanel"));
+            recordCheck(QStringLiteral("02b_M5_SolvedScenarioExportAndCurveRouting"),
+                        routedLoadExport && routedCurvePanel,
+                        QStringLiteral("postExport=%1, postCurve=%2").arg(routedLoadExport).arg(routedCurvePanel));
+            window.unEditInfoWindow();
         }
 
         // =====================================================================
@@ -1541,8 +1612,21 @@ namespace MxTests
                 };
                 for (const QString& entryRel : pureTemplates)
                 {
-                    const QByteArray rawBytes = tplZip.fileData(entryRel);
                     const QString shortFn = QFileInfo(entryRel).fileName();
+                    QByteArray rawBytes = tplZip.fileData(entryRel);
+                    if (rawBytes.isEmpty())
+                        rawBytes = tplZip.fileData(shortFn);
+                    if (rawBytes.isEmpty())
+                    {
+                        for (const auto& zfi : tplZip.fileInfoList())
+                        {
+                            if (QFileInfo(zfi.filePath).fileName().compare(shortFn, Qt::CaseInsensitive) == 0)
+                            {
+                                rawBytes = tplZip.fileData(zfi.filePath);
+                                break;
+                            }
+                        }
+                    }
                     const QString diskJson = pureJsonDir.filePath(shortFn);
                     QFile jf(diskJson);
                     if (jf.open(QIODevice::WriteOnly))
@@ -2588,6 +2672,7 @@ namespace MxTests
             bool treePickBodyOk      = false;
             bool animLayoutCleanOk   = false;
             bool signedGlobalScaleOk = false;
+            QString contourDetail;
             bool animTeardownResetOk = false;
             bool savedBodyPickerShot = false;
             bool savedAnimPanelShot  = false;
@@ -2805,12 +2890,16 @@ namespace MxTests
                             break;
                         }
                     }
-                    const int foldCount = ap->findChildren<MechMainWindow::FoldSection*>().size();
+                    // 只有结构柔性体时，线缆检查仍已构造，但不应出现在播放面板里。
+                    const auto sections = ap->findChildren<MechMainWindow::FoldSection*>();
+                    const auto* cableStudy = ap->findChild<MechMainWindow::FoldSection*>(QStringLiteral("motionCableStudy"));
                     const int formCount = ap->findChildren<QFormLayout*>().size();
-                    const bool noNestedForm = (foldCount == 7) && (formCount == foldCount);
+                    const bool noNestedForm = sections.size() == 8 && formCount == sections.size() &&
+                                              cableStudy && cableStudy->isHidden();
                     auto* spdCmb   = ap->findChild<QComboBox*>(QStringLiteral("motionPlaySpeedCombo"));
                     auto* symChk   = ap->findChild<QCheckBox*>(QStringLiteral("mxAnimShowSymbolsChk"));
                     auto* adpChk   = ap->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale"));
+                    auto* groupCmb = ap->findChild<QComboBox*>(QStringLiteral("motionFlexContourGroup"));
                     auto* qtyCmb   = ap->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour"));
                     auto* scopeCmb = ap->findChild<QComboBox*>(QStringLiteral("originalMotionFlexScope"));
                     auto* peakBtn  = ap->findChild<QPushButton*>(QStringLiteral("motionJumpFlexPeakBtn"));
@@ -2856,15 +2945,19 @@ namespace MxTests
 
                     animLayoutCleanOk = flexSolved26B && !hasRawStepToolBtn && noNestedForm &&
                                         (spdCmb != nullptr) && (symChk != nullptr) && (adpChk != nullptr) &&
-                                        (qtyCmb != nullptr) && (scopeCmb != nullptr) &&
+                                        groupCmb && !groupCmb->isHidden() && qtyCmb && scopeCmb &&
                                         (peakBtn != nullptr) && (expImg != nullptr) &&
                                         (expVid != nullptr) && speedParseOk && animSymbolToggleOk;
 
                     // 切换至有符号最小主应力 MinPrincipalStress 并关闭“逐帧自适应”，严格校验真实求解柔体跨帧固定色标且保留负压应力下限（无空分支假通过）
-                    if (flexSolved26B && qtyCmb && adpChk && wb->lastSolvedResult() && !wb->lastSolvedResult()->flexBodies.empty())
+                    if (flexSolved26B && qtyCmb && groupCmb && adpChk && wb->lastSolvedResult() &&
+                        !wb->lastSolvedResult()->flexBodies.empty())
                     {
-                        const int minPrinIdx = qtyCmb->findData(
-                            static_cast<int>(MxMotionCore::FlexDynamicQuantity::MinPrincipalStress));
+                        const int stress = groupCmb->findText(QStringLiteral("应力"));
+                        if (stress >= 0)
+                            groupCmb->setCurrentIndex(stress);
+                        const int minStress = static_cast<int>(MxMotionCore::FlexDynamicQuantity::MinPrincipalStress);
+                        const int minPrinIdx = qtyCmb->findData(minStress);
                         if (minPrinIdx >= 0)
                             qtyCmb->setCurrentIndex(minPrinIdx);
                         adpChk->setChecked(false);
@@ -2889,7 +2982,13 @@ namespace MxTests
                         const float fixedMin2 = window.postRenderState().legendHud.minValue;
                         const float fixedMax2 = window.postRenderState().legendHud.maxValue;
 
-                        signedGlobalScaleOk = window.postRenderState().legendHud.visible &&
+                        contourDetail = QStringLiteral("sections=%1, forms=%2, cableHidden=%3, symbols=%4, speed=%5, group=%6, quantity=%7, min=%8/%9")
+                            .arg(sections.size()).arg(formCount).arg(cableStudy && cableStudy->isHidden())
+                            .arg(animSymbolToggleOk).arg(speedParseOk).arg(groupCmb->currentText())
+                            .arg(qtyCmb->currentData().toInt()).arg(fixedMin1).arg(fixedMin2);
+                        signedGlobalScaleOk = stress >= 0 && minPrinIdx >= 0 && groupCmb->currentIndex() == stress &&
+                                              qtyCmb->currentData().toInt() == minStress && !adpChk->isChecked() &&
+                                              window.postRenderState().legendHud.visible &&
                                               !window.postRenderState().deformedFlexBatches.empty() &&
                                               (fixedMin1 < -1.0e-5f) &&
                                               (std::abs(fixedMin1 - fixedMin2) < 1.0e-5f) &&
@@ -2923,7 +3022,7 @@ namespace MxTests
                             .arg(signedGlobalScaleOk ? 1 : 0)
                             .arg(animTeardownResetOk ? 1 : 0)
                             .arg(savedBodyPickerShot ? 1 : 0)
-                            .arg(savedAnimPanelShot ? 1 : 0));
+                            .arg(savedAnimPanelShot ? 1 : 0) + QStringLiteral(", ") + contourDetail);
         }
 
         // =====================================================================
@@ -3246,7 +3345,7 @@ namespace MxTests
         // =====================================================================
         // 29. 国产 CAD 模型（皇冠CAD .ccad / GB18030 中文 STEP AP242）部件名、装配子级、材料物性与装配约束直导多体及刚柔耦合求解
         // =====================================================================
-        if (!only34 && !only35 && !only36)
+        if (!only34 && !only35 && !only36 && !only37)
         {
             QTemporaryDir cadTmpDir;
             // 构建含子装配层级与两件实体零件的标准 STEP 装配，随后将其中的中文名称编码为 GB18030 并追加 STEP AP242 材料与运动副实体，打包为 .ccad 国产 CAD 装配包
@@ -3458,7 +3557,7 @@ namespace MxTests
         // =====================================================================
         // 30. 重构版二维机电液回路原理图（ISO 1219 / IEC 60617 矢量图标元件库 + 点击放置与拖拽放置双模交互 + 去 AI 化审计）
         // =====================================================================
-        if (!only29 && !only34 && !only35 && !only36)
+        if (!only29 && !only34 && !only35 && !only36 && !only37)
         {
             window.newEmptyProject();
             QApplication::processEvents();
@@ -4318,7 +4417,7 @@ namespace MxTests
             }
         }
 
-        if (!only29 && !only35 && !only36)
+        if (!only29 && !only35 && !only36 && !only37)
         {
             // =====================================================================
             // 34. 导入几何默认部件颜色 1:1 对齐原版 PartColorLoop 八色轮换（无色 STEP / 全同色默认材质 STEP / 显式多色保留 + 实机活塞压气机 2560x1600 渲染核验）
@@ -4527,7 +4626,7 @@ namespace MxTests
             }
         }
 
-        if (!only29 && !only34 && !only36)
+        if (!only29 && !only34 && !only36 && !only37)
         {
             // =====================================================================
             // 35. 工程材料管理全链路（模型树「材料」分组 / 部件栏 L3 管理入口 / 功能区入口 / 新建校验 / 刚柔质量模量实时联动 / JSON 材料库导入导出 / Ctrl+Z 撤销 + 2560x1600 截图）
@@ -4738,7 +4837,7 @@ namespace MxTests
             }
         }
 
-        if (!only29 && !only34 && !only35)
+        if (!only29 && !only34 && !only35 && !only37)
         {
             // =====================================================================
             // 36. 启动纯净空白工作区、移除菜单栏「xxx示例」突兀按钮、内置《案例库/》四大领域目录扫描与案例库浏览加载窗口 2560x1600 核验
@@ -4847,6 +4946,306 @@ namespace MxTests
                                 .arg(dialogUiOk ? 1 : 0)
                                 .arg(loadedCaseFromDialogOk ? 1 : 0)
                                 .arg(savedCaseLibShot ? 1 : 0));
+            }
+        }
+
+        if (!only29 && !only34 && !only35 && !only36)
+        {
+            // =====================================================================
+            // 37. 车辆与传动专用模块动态插件化（MxExt_Drivetrain.dll / MxExt_Vehicle.dll 热插拔加载、
+            //     功能区与窄栏 V1.3 参数面板、双色三维选体高亮、模型树原位刷新、Ctrl+Z 撤销重做、
+            //     空模型 0 字节 MXEX 流及 .motion.json 双通道持久化 + 2560x1600 截图验收）
+            // =====================================================================
+            {
+                window.newEmptyProject();
+                QApplication::processEvents();
+
+                // 1) 校验动态 DLL 加载清单与树类型号段（31000..31999 / 32000..32999 零冲突）
+                const QStringList dynIds = window.pluginSummary().dynamicDllIds;
+                bool hasDrivetrainDll = false;
+                bool hasVehicleDll    = false;
+                for (const QString& tag : dynIds)
+                {
+                    if (tag.startsWith(QStringLiteral("MxExt.Drivetrain")))
+                        hasDrivetrainDll = true;
+                    if (tag.startsWith(QStringLiteral("MxExt.Vehicle")))
+                        hasVehicleDll = true;
+                }
+                auto& plugHost = MxPlugin::MxPluginHostImpl::instance();
+                const bool treeRangeIsolated =
+                    (plugHost.findTreeContributorForType(MxPluginSdk::kDrivetrainTreeTypeMin) != nullptr) &&
+                    (plugHost.findTreeContributorForType(MxPluginSdk::kVehicleTreeTypeMin) != nullptr) &&
+                    (plugHost.findTreeContributorForType(MxPluginSdk::kDrivetrainTreeTypeMin) !=
+                     plugHost.findTreeContributorForType(MxPluginSdk::kVehicleTreeTypeMin));
+
+                // 2) 空工程下所有动态扩展插件持久化段严格输出 0 字节且不写入 pluginExtensions 键（CAE-UI-07 纯底座兼容）
+                bool emptyZeroBytesOk = (plugHost.persistenceParticipants().size() >= 2);
+                for (const auto* pp : plugHost.persistenceParticipants())
+                {
+                    if (!pp || pp->hasModelData(1) || !pp->serializeModelBinary(1).isEmpty())
+                        emptyZeroBytesOk = false;
+                }
+                QJsonObject probeEmptyRoot;
+                plugHost.exportPluginsToMotionJsonRoot(probeEmptyRoot, 1);
+                if (probeEmptyRoot.contains(QStringLiteral("pluginExtensions")))
+                    emptyZeroBytesOk = false;
+
+                auto findPluginCmdBtn = [&](const QString& cmdId) -> QToolButton* {
+                    for (auto* tb : window.findChildren<QToolButton*>())
+                    {
+                        if (tb && tb->property("mxPluginCommandId").toString() == cmdId)
+                            return tb;
+                    }
+                    return nullptr;
+                };
+
+                auto auditPluginPanelClean = [&](QWidget* panel, QStringList& violations) {
+                    if (!panel)
+                    {
+                        violations.push_back(QStringLiteral("null_panel"));
+                        return;
+                    }
+                    if (panel->minimumSizeHint().width() > 248)
+                        violations.push_back(QStringLiteral("%1:minW=%2").arg(panel->objectName()).arg(panel->minimumSizeHint().width()));
+                    auto hasBadPunct = [](const QString& s) {
+                        return s.contains(QLatin1Char('(')) || s.contains(QLatin1Char(')')) ||
+                               s.contains(QChar(0xFF08))    || s.contains(QChar(0xFF09))    ||
+                               s.contains(QLatin1Char('"')) || s.contains(QChar(0x201C))    || s.contains(QChar(0x201D));
+                    };
+                    for (auto* lbl : panel->findChildren<QLabel*>())
+                    {
+                        if (!lbl->isVisible() || lbl->text().trimmed().isEmpty()) continue;
+                        if (hasBadPunct(lbl->text()))
+                            violations.push_back(QStringLiteral("%1/lbl:%2").arg(panel->objectName(), lbl->text().left(20)));
+                    }
+                    for (auto* pb : panel->findChildren<QPushButton*>())
+                    {
+                        if (!pb->isVisible() || pb->text().trimmed().isEmpty()) continue;
+                        if (pb->toolTip().trimmed().isEmpty())
+                            violations.push_back(QStringLiteral("%1/noTip:%2").arg(panel->objectName(), pb->text()));
+                        if (hasBadPunct(pb->text()) || hasBadPunct(pb->toolTip()))
+                            violations.push_back(QStringLiteral("%1/btnPunct:%2").arg(panel->objectName(), pb->text()));
+                    }
+                };
+
+                // 3) 切换到「传动」插件页签，打开齿轮副面板，一键生成三维平行轴齿轮样机并提交齿轮副 + 滚动轴承支承
+                window.switchToPage(QStringLiteral("传动"));
+                QApplication::processEvents();
+                QToolButton* btnDtGear    = findPluginCmdBtn(QStringLiteral("dt.gear_pair"));
+                QToolButton* btnDtBearing = findPluginCmdBtn(QStringLiteral("dt.bearing_support"));
+                QToolButton* btnDtPlanned = findPluginCmdBtn(QStringLiteral("dt.efficiency_map"));
+                const bool dtButtonsFound = (btnDtGear != nullptr) && (btnDtBearing != nullptr) && (btnDtPlanned != nullptr);
+
+                QStringList uiViolations;
+                bool dtPanelCommitted = false;
+                bool savedDrivetrainShot = false;
+                if (btnDtGear)
+                {
+                    btnDtGear->click();
+                    QApplication::processEvents();
+                    QWidget* gearPanel = window.mainWidget();
+                    auditPluginPanelClean(gearPanel, uiViolations);
+
+                    if (auto* build3DBtn = gearPanel ? gearPanel->findChild<QPushButton*>(QStringLiteral("mxDtBuild3DPrototypeBtn")) : nullptr)
+                    {
+                        build3DBtn->click();
+                        QApplication::processEvents();
+                    }
+                    if (auto* actionFrame = qobject_cast<MxUi::MxActionPanelFrame*>(gearPanel))
+                    {
+                        if (actionFrame->applyButton())
+                        {
+                            actionFrame->applyButton()->click();
+                            QApplication::processEvents();
+                        }
+                    }
+
+                    MxRender::MxBgfxContext::instance().renderAllViewportsNow();
+                    QApplication::processEvents();
+                    MxRender::MxBgfxContext::instance().renderAllViewportsNow();
+                    const QImage dtShot = window.captureCompositeScreenshot();
+                    savedDrivetrainShot = !dtShot.isNull()
+                        && (dtShot.width() == 2560) && (dtShot.height() == 1600)
+                        && dtShot.save(outDir.filePath(QStringLiteral("m5_parity_24_drivetrain_plugin_scaffold_2560x1600.png")));
+                }
+
+                if (btnDtBearing)
+                {
+                    btnDtBearing->click();
+                    QApplication::processEvents();
+                    auditPluginPanelClean(window.mainWidget(), uiViolations);
+                    if (auto* actionFrame = qobject_cast<MxUi::MxActionPanelFrame*>(window.mainWidget()))
+                    {
+                        if (actionFrame->okButton())
+                        {
+                            actionFrame->okButton()->click();
+                            QApplication::processEvents();
+                        }
+                    }
+                }
+
+                // 4) 切换到「车辆」插件页签，创建双叉臂悬架子系统 + 轮胎模型（.tir）+ 三维路面谱，并抓取 2560x1600 验收截图
+                window.switchToPage(QStringLiteral("车辆"));
+                QApplication::processEvents();
+                QToolButton* btnVehSusp    = findPluginCmdBtn(QStringLiteral("veh.suspension"));
+                QToolButton* btnVehTire    = findPluginCmdBtn(QStringLiteral("veh.tire_model"));
+                QToolButton* btnVehRoad    = findPluginCmdBtn(QStringLiteral("veh.road_profile"));
+                QToolButton* btnVehPlanned = findPluginCmdBtn(QStringLiteral("veh.driver_closed_loop"));
+                const bool vehButtonsFound = (btnVehSusp != nullptr) && (btnVehTire != nullptr) &&
+                                             (btnVehRoad != nullptr) && (btnVehPlanned != nullptr);
+
+                // 校验规划按钮显隐联动：开启隐藏规划功能后，插件内的规划按钮自动隐藏而可用按钮继续保留
+                window.setHidePlannedFeatures(true);
+                QApplication::processEvents();
+                const bool plannedBtnHideOk = btnDtPlanned && btnVehPlanned &&
+                                              !btnDtPlanned->isVisible() && !btnVehPlanned->isVisible() &&
+                                              btnVehSusp && btnVehSusp->isVisible();
+                window.setHidePlannedFeatures(false);
+                QApplication::processEvents();
+
+                if (btnVehSusp)
+                {
+                    btnVehSusp->click();
+                    QApplication::processEvents();
+                    auditPluginPanelClean(window.mainWidget(), uiViolations);
+                    if (auto* actionFrame = qobject_cast<MxUi::MxActionPanelFrame*>(window.mainWidget()))
+                    {
+                        if (actionFrame->okButton())
+                        {
+                            actionFrame->okButton()->click();
+                            QApplication::processEvents();
+                        }
+                    }
+                }
+                if (btnVehRoad)
+                {
+                    btnVehRoad->click();
+                    QApplication::processEvents();
+                    auditPluginPanelClean(window.mainWidget(), uiViolations);
+                    if (auto* actionFrame = qobject_cast<MxUi::MxActionPanelFrame*>(window.mainWidget()))
+                    {
+                        if (actionFrame->okButton())
+                        {
+                            actionFrame->okButton()->click();
+                            QApplication::processEvents();
+                        }
+                    }
+                }
+
+                bool savedVehicleShot = false;
+                if (btnVehTire)
+                {
+                    btnVehTire->click();
+                    QApplication::processEvents();
+                    QWidget* tirePanel = window.mainWidget();
+                    auditPluginPanelClean(tirePanel, uiViolations);
+                    if (auto* actionFrame = qobject_cast<MxUi::MxActionPanelFrame*>(tirePanel))
+                    {
+                        if (actionFrame->applyButton())
+                        {
+                            actionFrame->applyButton()->click();
+                            QApplication::processEvents();
+                        }
+                    }
+                    MxRender::MxBgfxContext::instance().renderAllViewportsNow();
+                    QApplication::processEvents();
+                    MxRender::MxBgfxContext::instance().renderAllViewportsNow();
+                    const QImage vehShot = window.captureCompositeScreenshot();
+                    savedVehicleShot = !vehShot.isNull()
+                        && (vehShot.width() == 2560) && (vehShot.height() == 1600)
+                        && vehShot.save(outDir.filePath(QStringLiteral("m5_parity_25_vehicle_plugin_scaffold_2560x1600.png")));
+                }
+
+                // 5) 核验模型树「传动子系统」与「车辆子系统」节点、原位无闪烁重命名、Ctrl+Z/Y 撤销重做以及 .motion.json + MXEX 双通道持久化往返
+                auto countTreeFolderChildren = [&](const QString& folderTitle) -> int {
+                    auto* tw = window.assemblyTreeWidget();
+                    if (!tw || tw->topLevelItemCount() == 0) return -1;
+                    QTreeWidgetItem* root = tw->topLevelItem(0);
+                    for (int i = 0; i < root->childCount(); ++i)
+                    {
+                        if (root->child(i)->text(0) == folderTitle)
+                            return root->child(i)->childCount();
+                    }
+                    return 0;
+                };
+                const int dtCountBefore  = countTreeFolderChildren(QStringLiteral("传动子系统"));
+                const int vehCountBefore = countTreeFolderChildren(QStringLiteral("车辆子系统"));
+                dtPanelCommitted = (dtCountBefore == 2) && (vehCountBefore == 3);
+
+                // 测试 Ctrl+Z 撤销最近一次轮胎创建，再 Ctrl+Y 重做恢复
+                window.undoStack().undo();
+                QApplication::processEvents();
+                const int vehAfterUndo = countTreeFolderChildren(QStringLiteral("车辆子系统"));
+                window.undoStack().redo();
+                QApplication::processEvents();
+                const int vehAfterRedo = countTreeFolderChildren(QStringLiteral("车辆子系统"));
+                const bool undoRedoPluginOk = (vehAfterUndo == 2) && (vehAfterRedo == 3);
+
+                // 测试原位树节点更新（不触发树重建）
+                const bool inPlaceUpdateOk = plugHost.updatePluginTreeItemInPlace(
+                    32201, 3, QStringLiteral("前左魔术公式轮胎"), QStringLiteral("R325"), QString(), 1);
+
+                // 测试 MXEX 二进制扩展流与 .motion.json 双通道持久化往返
+                const QByteArray mxexPayload = MxPlugin::serializeAllExtensionStreams(1);
+                bool jsonRoundTripOk = false;
+                bool mxexRoundTripOk = false;
+                QTemporaryDir plugIoTmp;
+                if (plugIoTmp.isValid() && !mxexPayload.isEmpty())
+                {
+                    const QString jsonFile = QDir(plugIoTmp.path()).filePath(QStringLiteral("plugin_roundtrip.motion.json"));
+                    QString ioErr;
+                    const bool expOk = wb->exportMotionModelFile(jsonFile, &ioErr);
+
+                    window.newEmptyProject();
+                    QApplication::processEvents();
+                    const bool clearedOk = (countTreeFolderChildren(QStringLiteral("传动子系统")) == 0) &&
+                                           (countTreeFolderChildren(QStringLiteral("车辆子系统")) == 0);
+
+                    const bool impOk = expOk && wb->importMotionModelFile(jsonFile, &ioErr);
+                    QApplication::processEvents();
+                    jsonRoundTripOk = clearedOk && impOk &&
+                                      (countTreeFolderChildren(QStringLiteral("传动子系统")) == 2) &&
+                                      (countTreeFolderChildren(QStringLiteral("车辆子系统")) == 3);
+
+                    window.newEmptyProject();
+                    QApplication::processEvents();
+                    const bool binOk = MxPlugin::deserializeAllExtensionStreams(mxexPayload, 1);
+                    window.refreshAssemblyTree();
+                    QApplication::processEvents();
+                    mxexRoundTripOk = binOk &&
+                                      (countTreeFolderChildren(QStringLiteral("传动子系统")) == 2) &&
+                                      (countTreeFolderChildren(QStringLiteral("车辆子系统")) == 3);
+                }
+
+                window.newEmptyProject();
+                QApplication::processEvents();
+
+                const bool all37Ok = hasDrivetrainDll && hasVehicleDll && treeRangeIsolated &&
+                                     emptyZeroBytesOk && dtButtonsFound && vehButtonsFound &&
+                                     plannedBtnHideOk && uiViolations.isEmpty() && dtPanelCommitted &&
+                                     undoRedoPluginOk && inPlaceUpdateOk && jsonRoundTripOk &&
+                                     mxexRoundTripOk && savedDrivetrainShot && savedVehicleShot;
+
+                recordCheck(QStringLiteral("37_M5_VehicleAndDrivetrainDynamicPluginsScaffoldAndPersistence"),
+                            all37Ok,
+                            QStringLiteral("dlls=%1/%2, rangeOk=%3, zeroEmpty=%4, btns=%5/%6, planHide=%7, uiViol=%8(%9), tree=%10/%11, undo=%12, inPlace=%13, jsonRT=%14, mxexRT=%15, shots=%16/%17")
+                                .arg(hasDrivetrainDll ? 1 : 0)
+                                .arg(hasVehicleDll ? 1 : 0)
+                                .arg(treeRangeIsolated ? 1 : 0)
+                                .arg(emptyZeroBytesOk ? 1 : 0)
+                                .arg(dtButtonsFound ? 1 : 0)
+                                .arg(vehButtonsFound ? 1 : 0)
+                                .arg(plannedBtnHideOk ? 1 : 0)
+                                .arg(uiViolations.size())
+                                .arg(uiViolations.mid(0, 4).join(';'))
+                                .arg(dtCountBefore)
+                                .arg(vehCountBefore)
+                                .arg(undoRedoPluginOk ? 1 : 0)
+                                .arg(inPlaceUpdateOk ? 1 : 0)
+                                .arg(jsonRoundTripOk ? 1 : 0)
+                                .arg(mxexRoundTripOk ? 1 : 0)
+                                .arg(savedDrivetrainShot ? 1 : 0)
+                                .arg(savedVehicleShot ? 1 : 0));
             }
         }
 

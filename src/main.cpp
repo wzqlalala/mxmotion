@@ -11,6 +11,8 @@
 #include "M3MeshSmokeRunner.h"
 #include "M4MotionSmokeRunner.h"
 #include "M5MotionParitySmokeRunner.h"
+#include "MeasurementSmokeRunner.h"
+#include "CableNextSmokeRunner.h"
 #include "XiaoMaiV2SmokeRunner.h"
 #include "LegacyExamplesSmokeRunner.h"
 #include "FpsBenchmarkRunner.h"
@@ -309,6 +311,23 @@ int main(int argc, char* argv[])
                     {"&Paste",                QStringLiteral("粘贴")},
                     {"Delete",                QStringLiteral("删除")},
                     {"Select All",            QStringLiteral("全选")},
+                    {"Look in:",              QStringLiteral("查找范围")},
+                    {"Look &in:",             QStringLiteral("查找范围")},
+                    {"File &name:",           QStringLiteral("文件名")},
+                    {"File name:",            QStringLiteral("文件名")},
+                    {"Files of &type:",       QStringLiteral("文件类型")},
+                    {"Files of type:",        QStringLiteral("文件类型")},
+                    {"&Save",                 QStringLiteral("保存")},
+                    {"Save",                  QStringLiteral("保存")},
+                    {"&Open",                 QStringLiteral("打开")},
+                    {"Open",                  QStringLiteral("打开")},
+                    {"My Computer",           QStringLiteral("此电脑")},
+                    {"Computer",              QStringLiteral("此电脑")},
+                    {"Name",                  QStringLiteral("名称")},
+                    {"Size",                  QStringLiteral("大小")},
+                    {"Type",                  QStringLiteral("类型")},
+                    {"Date Modified",         QStringLiteral("修改日期")},
+                    {"File Folder",           QStringLiteral("文件夹")},
                 };
                 const auto it = kDict.find(QByteArray(sourceText));
                 return (it != kDict.end()) ? it.value() : QString();
@@ -369,6 +388,8 @@ int main(int argc, char* argv[])
     QString m3SmokeOutDir;
     QString m4SmokeOutDir;
     QString m5ParityOutDir;
+    QString measurementOutDir;
+    QString cableNextOutDir;
     QString xiaoMaiV2OutDir;
     QString legacyExamplesOutDir;
     QString fpsBenchOutDir;
@@ -419,6 +440,20 @@ int main(int argc, char* argv[])
                 : QDir(appDir).filePath(QStringLiteral("m5_motion_parity_out"));
             break;
         }
+        if (args[i] == QStringLiteral("--measurement-smoke"))
+        {
+            measurementOutDir = (i + 1 < args.size())
+                ? args[i + 1]
+                : QDir(appDir).filePath(QStringLiteral("measurement_smoke_out"));
+            break;
+        }
+        if (args[i] == QStringLiteral("--cable-next-smoke"))
+        {
+            cableNextOutDir = (i + 1 < args.size())
+                ? args[i + 1]
+                : QDir(appDir).filePath(QStringLiteral("cable_next_smoke_out"));
+            break;
+        }
         if (args[i] == QStringLiteral("--xiaomai-v2-smoke"))
         {
             xiaoMaiV2OutDir = (i + 1 < args.size())
@@ -448,8 +483,8 @@ int main(int argc, char* argv[])
 
     const bool isAutomatedSmokeOrBench =
         !m0SmokeOutDir.isEmpty() || !m1m2SmokeOutDir.isEmpty() || !m3SmokeOutDir.isEmpty() ||
-        !m4SmokeOutDir.isEmpty() || !m5ParityOutDir.isEmpty() || !xiaoMaiV2OutDir.isEmpty() ||
-        !legacyExamplesOutDir.isEmpty() || !fpsBenchOutDir.isEmpty();
+        !m4SmokeOutDir.isEmpty() || !m5ParityOutDir.isEmpty() || !measurementOutDir.isEmpty() || !cableNextOutDir.isEmpty() ||
+        !xiaoMaiV2OutDir.isEmpty() || !legacyExamplesOutDir.isEmpty() || !fpsBenchOutDir.isEmpty();
     app.setProperty("mxmotion_automated_smoke", isAutomatedSmokeOrBench);
 
     // 启动期许可证强校验：严禁自动伪造本地许可证文件；子进程门禁测试模式可直接返回状态码 77 验证无许可拦截
@@ -731,6 +766,27 @@ int main(int argc, char* argv[])
     {
         QTimer::singleShot(120, &mainWin, [&mainWin, &app, m5ParityOutDir, &exitCode] {
             exitCode = MxTests::runM5MotionParitySmokeSuite(mainWin, m5ParityOutDir);
+            MxRender::MxBgfxContext::instance().shutdown();
+            app.exit(exitCode);
+        });
+        const int rc = app.exec();
+        return (exitCode != 0) ? exitCode : rc;
+    }
+
+    if (!measurementOutDir.isEmpty())
+    {
+        QTimer::singleShot(120, &mainWin, [&mainWin, &app, measurementOutDir, &exitCode] {
+            exitCode = MxTests::runMeasurementSmokeSuite(mainWin, measurementOutDir);
+            MxRender::MxBgfxContext::instance().shutdown();
+            app.exit(exitCode);
+        });
+        const int rc = app.exec();
+        return (exitCode != 0) ? exitCode : rc;
+    }
+    if (!cableNextOutDir.isEmpty())
+    {
+        QTimer::singleShot(120, &mainWin, [&mainWin, &app, cableNextOutDir, &exitCode] {
+            exitCode = MxTests::runCableNextSmokeSuite(mainWin, cableNextOutDir);
             MxRender::MxBgfxContext::instance().shutdown();
             app.exit(exitCode);
         });

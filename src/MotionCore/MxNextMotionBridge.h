@@ -10,6 +10,7 @@
 #include "NativeMotionDocument.h"
 #include "NativeMotionGeometry.h"
 #include "NativeMotionLoadExport.h"
+#include "Engine/NativeCablePartSnapshot.h"
 #include "NativeMotionSolver.h"
 
 #include <QJsonArray>
@@ -18,6 +19,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <array>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,6 +35,11 @@ namespace MxMotionCore
     class MxNextMotionBridge
     {
     public:
+        // 空选择仅列出装配零件，指定编号则读取安装位置的世界坐标三角面（mm）。
+        static std::vector<MotionOcc::CablePartSnapshot> cableRoutingParts(
+            const MxGeo::MxAssemblyDocument* assembly, const MotionOcc::NativeMotionDocument& doc,
+            const std::vector<int>& requested, QString& error);
+
         // 初始化标准空白多体文档（含默认动力学求解方案与液压油液默认参数）
         static void ensureInitializedDocument(MotionOcc::NativeMotionDocument& doc);
 
@@ -98,6 +105,34 @@ namespace MxMotionCore
             const MxGeo::MxAssemblyDocument& assembly,
             const MotionOcc::NativeMotionDocument& doc,
             const MxGeo::SmartPickHit& hit);
+
+        // 根据三维视口拾取的圆柱、圆边、圆环槽或圆锥面，解析滑轮圆心、旋转轴向与节圆半径
+        struct SmartPulleyPickSeed
+        {
+            bool valid = false;
+            int bodyId = -1;
+            uint32_t nodeId = 0;
+            QVector3D centerMm{0.0f, 0.0f, 0.0f};
+            QVector3D axisDir{0.0f, 0.0f, 1.0f};
+            double radiusMm = 10.0;
+            QString featureKind;
+            QString summary;
+        };
+        static SmartPulleyPickSeed resolvePickToPulleySeed(
+            const MxGeo::MxAssemblyDocument& assembly,
+            const MotionOcc::NativeMotionDocument& doc,
+            const MxGeo::SmartPickHit& hit);
+
+        // 从 CAD 实体边界精确提取等弧长 B-Rep 样条/折线控制点，生成柔性线缆型值点序列
+        static bool extractCableWaypointsFromPickedEdge(
+            const MxGeo::MxAssemblyDocument& assembly,
+            const MotionOcc::NativeMotionDocument& doc,
+            const MxGeo::SmartPickHit& hit,
+            int sampleCount,
+            std::vector<QVector3D>& outPointsWorldMm,
+            int* outBodyId = nullptr,
+            QString* outSummary = nullptr,
+            std::vector<std::array<double,3>>* preciseWorldMm = nullptr);
 
         // 零拷贝准备 NativeMotionInput（自动按需调用自研 MxMeshEngine 为 AutoFlex 运动体生成四面体网格并仅写回对应部件实例 nodeId）
         static bool prepareMotionInput(

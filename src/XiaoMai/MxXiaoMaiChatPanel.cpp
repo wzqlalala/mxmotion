@@ -1,5 +1,6 @@
 #include "XiaoMai/MxXiaoMaiChatPanel.h"
 
+#include "XiaoMaiPanelUi.h"
 #include "UiMetrics.h"
 #include "UiPalette.h"
 #include "mUiMenu.h"
@@ -95,104 +96,6 @@ namespace MxXiaoMai
                 }
             }
         };
-
-        enum class LinearIconKind
-        {
-            Report,
-            DockRight,
-            UndockFloat,
-            Sliders,
-            Camera,
-            Undo,
-            ClearTrash
-        };
-
-        // 统一 16px / 1.5px 线宽工程线性图标（随当前主题语义色自动重绘，零花哨 Emoji）
-        QIcon makeLinearIcon(LinearIconKind kind, const QColor& stroke)
-        {
-            QPixmap pm(32, 32);
-            pm.setDevicePixelRatio(2.0);
-            pm.fill(Qt::transparent);
-
-            QPainter p(&pm);
-            p.setRenderHint(QPainter::Antialiasing, true);
-            QPen pen(stroke, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-            p.setPen(pen);
-            p.setBrush(Qt::NoBrush);
-
-            switch (kind)
-            {
-            case LinearIconKind::Report:
-                p.drawRoundedRect(QRectF(3.5, 2.0, 9.0, 12.0), 1.5, 1.5);
-                p.drawLine(QPointF(5.5, 5.5), QPointF(10.5, 5.5));
-                p.drawLine(QPointF(5.5, 8.2), QPointF(10.5, 8.2));
-                p.drawLine(QPointF(5.5, 10.9), QPointF(8.8, 10.9));
-                break;
-            case LinearIconKind::DockRight:
-                p.drawRoundedRect(QRectF(2.0, 3.0, 12.0, 10.0), 1.6, 1.6);
-                p.drawLine(QPointF(9.5, 3.2), QPointF(9.5, 12.8));
-                break;
-            case LinearIconKind::UndockFloat:
-                p.drawRoundedRect(QRectF(4.5, 2.5, 9.0, 7.5), 1.4, 1.4);
-                p.drawLine(QPointF(2.5, 6.5), QPointF(2.5, 13.0));
-                p.drawLine(QPointF(2.5, 13.0), QPointF(10.5, 13.0));
-                break;
-            case LinearIconKind::Sliders:
-                p.drawLine(QPointF(2.5, 4.5), QPointF(13.5, 4.5));
-                p.drawEllipse(QPointF(6.0, 4.5), 1.6, 1.6);
-                p.drawLine(QPointF(2.5, 8.0), QPointF(13.5, 8.0));
-                p.drawEllipse(QPointF(10.5, 8.0), 1.6, 1.6);
-                p.drawLine(QPointF(2.5, 11.5), QPointF(13.5, 11.5));
-                p.drawEllipse(QPointF(7.2, 11.5), 1.6, 1.6);
-                break;
-            case LinearIconKind::Camera:
-                p.drawRoundedRect(QRectF(2.0, 4.5, 12.0, 8.5), 1.6, 1.6);
-                p.drawLine(QPointF(5.5, 4.5), QPointF(6.5, 2.8));
-                p.drawLine(QPointF(6.5, 2.8), QPointF(9.5, 2.8));
-                p.drawLine(QPointF(9.5, 2.8), QPointF(10.5, 4.5));
-                p.drawEllipse(QPointF(8.0, 8.8), 2.2, 2.2);
-                break;
-            case LinearIconKind::Undo:
-                p.drawArc(QRectF(4.0, 4.5, 9.5, 8.0), 0 * 16, 180 * 16);
-                p.drawLine(QPointF(3.8, 8.5), QPointF(6.2, 6.2));
-                p.drawLine(QPointF(3.8, 8.5), QPointF(6.4, 10.6));
-                break;
-            case LinearIconKind::ClearTrash:
-                p.drawLine(QPointF(3.0, 4.2), QPointF(13.0, 4.2));
-                p.drawLine(QPointF(6.2, 2.5), QPointF(9.8, 2.5));
-                p.drawRoundedRect(QRectF(4.4, 4.2, 7.2, 9.3), 1.2, 1.2);
-                p.drawLine(QPointF(6.8, 6.6), QPointF(6.8, 11.2));
-                p.drawLine(QPointF(9.2, 6.6), QPointF(9.2, 11.2));
-                break;
-            }
-            return QIcon(pm);
-        }
-
-        // 精确计算自动折行 QLabel 的包裹宽高，避免 QHBoxLayout 中高度收缩裁切末行文字
-        void syncWrappedBubbleLabelSize(QLabel* lb, int maxW, int padX, int padY, bool shrinkToIdealWidth)
-        {
-            if (!lb)
-                return;
-            QFont f(UiMetrics::uiFontFamily());
-            f.setPixelSize(UiMetrics::bodyFontSize());
-            QTextDocument doc;
-            doc.setDefaultFont(f);
-            doc.setDocumentMargin(0.0);
-            QTextOption opt;
-            opt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-            doc.setDefaultTextOption(opt);
-
-            const int maxTextW = std::max(100, maxW - padX);
-            doc.setTextWidth(maxTextW);
-            doc.setPlainText(lb->text());
-            const int idealW = static_cast<int>(std::ceil(doc.idealWidth()));
-            const int chosenTextW = shrinkToIdealWidth ? std::clamp(idealW + 2, 36, maxTextW) : maxTextW;
-            doc.setTextWidth(chosenTextW);
-            const int textH = static_cast<int>(std::ceil(doc.size().height()));
-
-            lb->setFixedWidth(std::min(maxW, chosenTextW + padX));
-            lb->setFixedHeight(std::max(26, textH + padY));
-        }
 
         // 将工程 Markdown（含围栏代码块、数据表格与三维零件/草图/运动体/柔性体/运动副定位标记）转为富文本 HTML
         QString renderEngineeringMarkdownToHtml(const QString& raw)
@@ -292,7 +195,7 @@ namespace MxXiaoMai
                     if (i < lines.size()) ++i;
                     html += QStringLiteral(
                         "<pre style='background:%1;color:%2;border:1px solid %3;padding:6px 8px;margin:4px 0px;"
-                        "font-family:\"%5\";font-size:12px;white-space:pre-wrap;'>%4</pre>")
+                        "font-family:\"%5\";white-space:pre-wrap;'>%4</pre>")
                         .arg(codeBg, codeFg, borderHex, codeLines.join(QLatin1Char('\n')), UiMetrics::uiFontFamily());
                     continue;
                 }
@@ -305,7 +208,7 @@ namespace MxXiaoMai
                     {
                         html += QStringLiteral(
                             "<table width='100%' cellspacing='0' cellpadding='4' "
-                            "style='border-collapse:collapse;margin:5px 0px;border:1px solid %1;font-size:12px;'>")
+                            "style='border-collapse:collapse;margin:5px 0px;border:1px solid %1;'>")
                             .arg(borderHex);
                         auto splitCells = [](const QString& row) {
                             QString inner = row.trimmed();
@@ -344,12 +247,12 @@ namespace MxXiaoMai
 
                 if (tr.startsWith(QLatin1String("### ")))
                 {
-                    html += QStringLiteral("<div style='color:%1;font-weight:600;margin-top:4px;margin-bottom:2px;'>%2</div>")
+                    html += QStringLiteral("<div style='color:%1;font-weight:600;margin-top:4px;margin-bottom:2px;'>%2</div><br/>")
                                 .arg(hdrCol, formatInline(tr.mid(4)));
                 }
                 else if (tr.startsWith(QLatin1String("## ")))
                 {
-                    html += QStringLiteral("<div style='color:%1;font-weight:600;font-size:13px;margin-top:5px;margin-bottom:2px;'>%2</div>")
+                    html += QStringLiteral("<div style='color:%1;font-weight:600;margin-top:5px;margin-bottom:2px;'>%2</div><br/>")
                                 .arg(hdrCol, formatInline(tr.mid(3)));
                 }
                 else if (tr.startsWith(QLatin1String("- ")) || tr.startsWith(QLatin1String("* ")))
@@ -373,97 +276,10 @@ namespace MxXiaoMai
         }
     } // namespace
 
-    class AutoFitEngineeringBubble final : public QTextBrowser
-    {
-    public:
-        explicit AutoFitEngineeringBubble(int bubbleW, QWidget* parent = nullptr)
-            : QTextBrowser(parent)
-            , m_bubbleWidth(bubbleW)
-        {
-            setObjectName(QStringLiteral("mxXmAssistantBubble"));
-            setFrameShape(QFrame::NoFrame);
-            setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-            setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-            setOpenLinks(false);
-            setOpenExternalLinks(false);
-            setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-            setLineWrapMode(QTextEdit::FixedPixelWidth);
-            QFont baseFont(UiMetrics::uiFontFamily());
-            baseFont.setPixelSize(UiMetrics::bodyFontSize());
-            baseFont.setStyleStrategy(QFont::PreferAntialias);
-            setFont(baseFont);
-            document()->setDefaultFont(baseFont);
-            document()->setDocumentMargin(2.0);
-            QTextOption opt;
-            opt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-            document()->setDefaultTextOption(opt);
-        }
-
-        void setHtmlContent(const QString& html)
-        {
-            m_hasTable = html.contains(QLatin1String("<table"), Qt::CaseInsensitive);
-            setHtml(html);
-            syncHeight();
-        }
-
-        void setBubbleWidth(int w)
-        {
-            const int clamped = std::max(180, w);
-            if (m_bubbleWidth == clamped)
-                return;
-            m_bubbleWidth = clamped;
-            syncHeight();
-        }
-
-        void syncHeight()
-        {
-            if (m_syncingHeight)
-                return;
-            m_syncingHeight = true;
-
-            const int innerW = std::max(120, m_bubbleWidth - 22);
-            setLineWrapColumnOrWidth(innerW);
-            document()->setTextWidth(innerW);
-            const double docH = document()->size().height();
-            const bool needHScroll = document()->idealWidth() > innerW + 4.0;
-            const int hExtra = (needHScroll ? 10 : 0) + (m_hasTable ? 24 : 6);
-            const int targetH = std::max(38, static_cast<int>(std::ceil(docH)) + 26 + hExtra);
-            if (width() != m_bubbleWidth || height() != targetH)
-            {
-                setFixedSize(m_bubbleWidth, targetH);
-                updateGeometry();
-            }
-            m_syncingHeight = false;
-        }
-
-    protected:
-        void showEvent(QShowEvent* event) override
-        {
-            QTextBrowser::showEvent(event);
-            syncHeight();
-        }
-
-        void changeEvent(QEvent* event) override
-        {
-            QTextBrowser::changeEvent(event);
-            if (event && (event->type() == QEvent::StyleChange ||
-                          event->type() == QEvent::FontChange ||
-                          event->type() == QEvent::Polish))
-            {
-                syncHeight();
-            }
-        }
-
-    private:
-        int m_bubbleWidth = 320;
-        bool m_syncingHeight = false;
-        bool m_hasTable = false;
-    };
-
     MxXiaoMaiChatPanel::MxXiaoMaiChatPanel(const QPixmap& avatar, QWidget* parent)
         : QWidget(parent)
-        , m_avatar(avatar)
     {
+        Q_UNUSED(avatar)
         auto* outer = new QVBoxLayout(this);
         outer->setContentsMargins(0, 0, 0, 0);
         outer->setSpacing(0);
@@ -483,63 +299,38 @@ namespace MxXiaoMai
         hdr->setContentsMargins(6, 5, 6, 5);
         hdr->setSpacing(2);
 
-        m_avatarBadge = new QLabel(m_headerFrame);
-        m_avatarBadge->setObjectName(QStringLiteral("mxXmAvatarBadge"));
-        m_avatarBadge->setFixedSize(26, 26);
-        m_avatarBadge->setAlignment(Qt::AlignCenter);
-        m_avatarBadge->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        if (!m_avatar.isNull())
-            m_avatarBadge->setPixmap(m_avatar.scaled(22, 22, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-
-        auto* titleRow = new QHBoxLayout();
-        titleRow->setContentsMargins(2, 0, 2, 0);
-        titleRow->setSpacing(5);
-
-        m_statusDot = new QLabel(m_headerFrame);
-        m_statusDot->setFixedSize(7, 7);
-        m_statusDot->setToolTip(m_idleBadgeText);
-
-        m_titleLbl = new QLabel(QStringLiteral("小迈智能体"), m_headerFrame);
+        m_titleLbl = new ElidedStatusLabel(QStringLiteral("小迈助手"), m_headerFrame);
         m_titleLbl->setObjectName(QStringLiteral("mxXmHeaderTitle"));
-        m_titleLbl->setMinimumWidth(0);
         m_titleLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_titleLbl->setToolTip(m_idleBadgeText);
-        m_subLbl = nullptr;
-
-        titleRow->addWidget(m_statusDot);
-        titleRow->addWidget(m_titleLbl, 1);
 
         auto makeHdrBtn = [this](const QString& text, const QString& tip) {
             auto* b = new QPushButton(text, m_headerFrame);
             b->setObjectName(QStringLiteral("mxXmHdrBtn"));
-            b->setFixedHeight(24);
+            b->setFixedHeight(UiMetrics::controlHeight());
             b->setMinimumWidth(0);
             b->setCursor(Qt::PointingHandCursor);
             b->setToolTip(tip);
             return b;
         };
 
-        m_btnReport   = makeHdrBtn(QStringLiteral("报告"), QStringLiteral("打开多模板 Word / PDF / HTML 分析计算书生成器"));
-        m_btnDockMode = makeHdrBtn(QStringLiteral("停靠"), QStringLiteral("在右侧停靠副驾驶窗与悬浮六关节伴侣间无缝切换"));
-        m_btnWideMode = makeHdrBtn(QStringLiteral("宽屏"), QStringLiteral("在紧凑视图与宽屏副驾驶视图间切换"));
-        m_btnConfig   = makeHdrBtn(QStringLiteral("模型"), QStringLiteral("配置云端兼容接口或本地 Ollama / 内网 vLLM 大模型"));
-        m_btnClear    = makeHdrBtn(QString(),             QStringLiteral("清空当前会话与上下文历史"));
-        m_btnClear->setFixedSize(23, 23);
+        m_btnReport   = makeHdrBtn(QStringLiteral("报告"), QStringLiteral("生成分析报告"));
+        m_btnDockMode = makeHdrBtn(QStringLiteral("停靠"), QStringLiteral("切换停靠或悬浮窗口"));
+        m_btnWideMode = makeHdrBtn(QStringLiteral("宽屏"), QStringLiteral("切换窗口宽度"));
+        m_btnConfig   = makeHdrBtn(QStringLiteral("设置"), QStringLiteral("模型接口与工具列表"));
 
         m_btnClose = new QToolButton(m_headerFrame);
         m_btnClose->setObjectName(QStringLiteral("mxXmCloseBtn"));
         m_btnClose->setText(QStringLiteral("×"));
-        m_btnClose->setFixedSize(22, 23);
         m_btnClose->setCursor(Qt::PointingHandCursor);
         m_btnClose->setToolTip(QStringLiteral("收起小迈面板，快捷键 F2"));
 
-        hdr->addWidget(m_avatarBadge);
-        hdr->addLayout(titleRow, 1);
+        m_btnClose->setAccessibleName(QStringLiteral("收起对话窗口"));
+        hdr->addWidget(m_titleLbl, 1);
         hdr->addWidget(m_btnReport);
         hdr->addWidget(m_btnDockMode);
         hdr->addWidget(m_btnWideMode);
         hdr->addWidget(m_btnConfig);
-        hdr->addWidget(m_btnClear);
         hdr->addWidget(m_btnClose);
         cv->addWidget(m_headerFrame);
 
@@ -556,60 +347,47 @@ namespace MxXiaoMai
         connect(m_btnConfig, &QPushButton::clicked, this, [this] {
             if (onOpenConfig) onOpenConfig();
         });
-        connect(m_btnClear, &QPushButton::clicked, this, [this] {
-            if (onClearHistory)
-                onClearHistory();
-            else
-                clearConversation();
-        });
         connect(m_btnClose, &QToolButton::clicked, this, [this] {
             if (onCloseRequested) onCloseRequested();
         });
 
-        // 1B. 紧凑多会话管理与多 AI 配置档快切栏（单行 28px，不挤压 1080p 对话视口高度）
+        // 会话与配置切换保留在顶部，完整标题在悬停时可读。
         m_sessionBarFrame = new QFrame(m_cardFrame);
         m_sessionBarFrame->setObjectName(QStringLiteral("mxXmSessionBar"));
-        m_sessionBarFrame->setFixedHeight(28);
         auto* sbLay = new QHBoxLayout(m_sessionBarFrame);
         sbLay->setContentsMargins(8, 3, 6, 3);
         sbLay->setSpacing(4);
 
-        m_btnSessionDrawer = new QPushButton(QStringLiteral("会话: 新对话"), m_sessionBarFrame);
+        m_btnSessionDrawer = new QPushButton(QStringLiteral("历史"), m_sessionBarFrame);
         m_btnSessionDrawer->setObjectName(QStringLiteral("mxXmSessionDrawerBtn"));
-        m_btnSessionDrawer->setFixedHeight(22);
-        m_btnSessionDrawer->setMinimumWidth(0);
-        m_btnSessionDrawer->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_btnSessionDrawer->setCursor(Qt::PointingHandCursor);
-        m_btnSessionDrawer->setToolTip(QStringLiteral("展开或收起历史对话列表，支持搜索、切换、置顶、重命名与删除历史会话"));
+        m_btnSessionDrawer->setCheckable(true);
+        m_btnSessionDrawer->setToolTip(QStringLiteral("搜索或切换历史对话"));
 
         m_btnNewSession = new QPushButton(QStringLiteral("新建"), m_sessionBarFrame);
         m_btnNewSession->setObjectName(QStringLiteral("mxXmHdrBtn"));
-        m_btnNewSession->setFixedHeight(22);
         m_btnNewSession->setCursor(Qt::PointingHandCursor);
-        m_btnNewSession->setToolTip(QStringLiteral("开启一段全新的工程对话，当前会话自动归档保存"));
+        m_btnNewSession->setToolTip(QStringLiteral("新建对话，保留当前会话"));
 
         m_profileQuickCombo = new ElidedQuickComboBox(m_sessionBarFrame);
         m_profileQuickCombo->setObjectName(QStringLiteral("mxXmProfileQuickCombo"));
-        m_profileQuickCombo->setFixedHeight(22);
-        m_profileQuickCombo->setMinimumWidth(92);
-        m_profileQuickCombo->setMaximumWidth(164);
         m_profileQuickCombo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         m_profileQuickCombo->setCursor(Qt::PointingHandCursor);
-        m_profileQuickCombo->setToolTip(QStringLiteral("一键切换当前使用的模型配置档，支持云端、本地 Ollama、内网 vLLM 与离线确定性内核"));
+        m_profileQuickCombo->setToolTip(QStringLiteral("切换模型配置"));
 
         m_btnSessionMore = new QPushButton(QStringLiteral("⋯"), m_sessionBarFrame);
         m_btnSessionMore->setObjectName(QStringLiteral("mxXmHdrBtn"));
-        m_btnSessionMore->setFixedSize(24, 22);
+        m_btnSessionMore->setProperty("square", true);
+        m_btnSessionMore->setAccessibleName(QStringLiteral("更多会话操作"));
+        m_profileQuickCombo->setAccessibleName(QStringLiteral("切换模型配置"));
         m_btnSessionMore->setCursor(Qt::PointingHandCursor);
-        m_btnSessionMore->setToolTip(QStringLiteral("会话管理菜单：重命名、置顶、导出 Markdown/JSON、清空或删除会话"));
+        m_btnSessionMore->setToolTip(QStringLiteral("重命名、置顶、导出、清空或删除当前会话"));
 
-        sbLay->addWidget(m_btnSessionDrawer, 1);
-        sbLay->addWidget(m_btnNewSession, 0);
-        sbLay->addWidget(m_profileQuickCombo, 0);
-        sbLay->addWidget(m_btnSessionMore, 0);
+        sbLay->addWidget(m_btnSessionDrawer);
+        sbLay->addWidget(m_btnNewSession);
+        sbLay->addWidget(m_btnSessionMore);
+        sbLay->addWidget(m_profileQuickCombo, 1);
         cv->addWidget(m_sessionBarFrame);
 
-        // 1C. 可折叠历史会话管理抽屉（默认隐藏，点击“会话:”展开）
         m_sessionDrawerFrame = new QFrame(m_cardFrame);
         m_sessionDrawerFrame->setObjectName(QStringLiteral("mxXmSessionDrawer"));
         m_sessionDrawerFrame->setVisible(false);
@@ -621,23 +399,26 @@ namespace MxXiaoMai
         sdTopRow->setSpacing(4);
         m_sessionSearchEdit = new QLineEdit(m_sessionDrawerFrame);
         m_sessionSearchEdit->setObjectName(QStringLiteral("mxXmSessionSearchEdit"));
-        m_sessionSearchEdit->setPlaceholderText(QStringLiteral("搜索历史对话标题或内容摘要…"));
+        m_sessionSearchEdit->setPlaceholderText(QStringLiteral("搜索标题或内容摘要"));
         m_sessionSearchEdit->setClearButtonEnabled(true);
-        m_sessionSearchEdit->setFixedHeight(24);
+        m_sessionSearchEdit->setAccessibleName(QStringLiteral("搜索历史对话"));
         auto* btnCollapseSessions = new QPushButton(QStringLiteral("收起"), m_sessionDrawerFrame);
         btnCollapseSessions->setObjectName(QStringLiteral("mxXmHdrBtn"));
-        btnCollapseSessions->setFixedHeight(24);
         btnCollapseSessions->setCursor(Qt::PointingHandCursor);
-        btnCollapseSessions->setToolTip(QStringLiteral("收起历史会话管理抽屉"));
+        btnCollapseSessions->setToolTip(QStringLiteral("收起历史对话"));
         sdTopRow->addWidget(m_sessionSearchEdit, 1);
         sdTopRow->addWidget(btnCollapseSessions, 0);
         sdv->addLayout(sdTopRow);
 
         m_sessionListWidget = new QListWidget(m_sessionDrawerFrame);
         m_sessionListWidget->setObjectName(QStringLiteral("mxXmSessionList"));
-        m_sessionListWidget->setFixedHeight(148);
+        m_sessionListWidget->setMinimumHeight(UiMetrics::controlHeight() * 2);
+        m_sessionListWidget->setTextElideMode(Qt::ElideRight);
         m_sessionListWidget->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         m_sessionListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
+        m_emptySessions = new QLabel(m_sessionDrawerFrame);
+        m_emptySessions->setAlignment(Qt::AlignCenter);
+        sdv->addWidget(m_emptySessions);
         sdv->addWidget(m_sessionListWidget);
         cv->addWidget(m_sessionDrawerFrame);
 
@@ -676,7 +457,7 @@ namespace MxXiaoMai
         connect(m_sessionSearchEdit, &QLineEdit::textChanged, this, [this](const QString&) {
             rebuildFilteredSessionList();
         });
-        connect(m_sessionListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) {
+        auto openSession = [this](QListWidgetItem* it) {
             if (!it)
                 return;
             const QString sid = it->data(Qt::UserRole).toString();
@@ -685,6 +466,11 @@ namespace MxXiaoMai
             setSessionDrawerExpanded(false);
             if (sid != m_activeSessionId && onSwitchSessionRequested)
                 onSwitchSessionRequested(sid);
+        };
+        connect(m_sessionListWidget, &QListWidget::itemClicked, this, openSession);
+        connect(m_sessionListWidget, &QListWidget::itemActivated, this, openSession);
+        connect(m_sessionSearchEdit, &QLineEdit::returnPressed, this, [this, openSession] {
+            openSession(m_sessionListWidget->currentItem() ? m_sessionListWidget->currentItem() : m_sessionListWidget->item(0));
         });
         connect(m_sessionListWidget, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
             QListWidgetItem* it = m_sessionListWidget->itemAt(pos);
@@ -713,11 +499,11 @@ namespace MxXiaoMai
         });
         connect(m_btnSessionMore, &QPushButton::clicked, this, [this] {
             mUiMenu menu(this);
-            menu.addAction(QStringLiteral("新建对话会话"), this, [this] {
+            menu.addAction(QStringLiteral("新建对话"), this, [this] {
                 setSessionDrawerExpanded(false);
                 if (onNewSessionRequested) onNewSessionRequested();
             });
-            QAction* actDrawer = menu.addAction(QStringLiteral("展开历史会话管理列表"));
+            QAction* actDrawer = menu.addAction(QStringLiteral("历史对话"));
             actDrawer->setCheckable(true);
             actDrawer->setChecked(isSessionDrawerExpanded());
             connect(actDrawer, &QAction::triggered, this, [this](bool on) {
@@ -740,15 +526,16 @@ namespace MxXiaoMai
                 });
             }
             menu.addSeparator();
-            menu.addAction(QStringLiteral("导出当前对话为 Markdown .md…"), this, [this] {
+            menu.addAction(QStringLiteral("导出为 Markdown…"), this, [this] {
                 if (onExportSessionRequested) onExportSessionRequested(true);
             });
-            menu.addAction(QStringLiteral("导出当前对话为 JSON .json…"), this, [this] {
+            menu.addAction(QStringLiteral("导出为 JSON…"), this, [this] {
                 if (onExportSessionRequested) onExportSessionRequested(false);
             });
             menu.addSeparator();
             menu.addAction(QStringLiteral("清空当前会话消息"), this, [this] {
                 if (onClearHistory) onClearHistory();
+                else clearConversation();
             });
             if (!curSid.isEmpty())
             {
@@ -759,43 +546,51 @@ namespace MxXiaoMai
             menu.exec(m_btnSessionMore->mapToGlobal(QPoint(0, m_btnSessionMore->height() + 2)));
         });
 
-        // 2. 领域分段导航栏 (全部 | 几何草图 | 有限元网格 | 多体机电液 | 求解后处理)
         auto* bodyHost = new QWidget(m_cardFrame);
         auto* bv = new QVBoxLayout(bodyHost);
-        bv->setContentsMargins(8, 6, 8, 6);
-        bv->setSpacing(5);
+        bv->setSpacing(UiMetrics::rowGap());
 
-        auto* segFrame = new QFrame(bodyHost);
-        segFrame->setObjectName(QStringLiteral("mxXmDomainBar"));
-        auto* segLay = new QHBoxLayout(segFrame);
-        segLay->setContentsMargins(2, 2, 2, 2);
-        segLay->setSpacing(2);
-
-        const QStringList domainNames{
-            QStringLiteral("全栈"),
-            QStringLiteral("几何"),
-            QStringLiteral("网格"),
-            QStringLiteral("多体"),
-            QStringLiteral("求解")
-        };
-        for (int di = 0; di < domainNames.size(); ++di)
-        {
-            auto* tb = new QPushButton(domainNames[di], segFrame);
-            tb->setObjectName(QStringLiteral("mxXmDomainTab"));
-            tb->setCheckable(true);
-            tb->setChecked(di == 0);
-            tb->setFixedHeight(22);
-            tb->setMinimumWidth(0);
-            tb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-            tb->setCursor(Qt::PointingHandCursor);
-            tb->setToolTip(QStringLiteral("切换快捷指令分类至 %1 领域").arg(domainNames[di]));
-            connect(tb, &QPushButton::clicked, this, [this, di] {
-                rebuildQuickChipsForDomain(di);
-            });
-            m_domainTabs.push_back(tb);
-            segLay->addWidget(tb, 1);
-        }
-        bv->addWidget(segFrame);
+        // 领域与流程共用两行操作区，保留当前领域，切换不执行任何命令。
+        m_actionBar = new QWidget(bodyHost);
+        auto* actions = new QHBoxLayout(m_actionBar);
+        actions->setContentsMargins(0, 0, 0, 0);
+        actions->setSpacing(UiMetrics::rowGap());
+        m_quickToggle = new QPushButton(QStringLiteral("常用"), m_actionBar);
+        m_quickToggle->setObjectName(QStringLiteral("mxXmQuickToggle"));
+        m_quickToggle->setCheckable(true);
+        m_quickToggle->setToolTip(QStringLiteral("展开或收起常用操作"));
+        actions->addWidget(m_quickToggle);
+        connect(m_quickToggle, &QPushButton::clicked, this, [this](bool on) {
+            if (on) {
+                m_sopToggle->setChecked(false);
+                m_scriptDrawerToggle->setChecked(false);
+            }
+            updateActionVisibility();
+        });
+        m_domainCombo = new QComboBox(m_actionBar);
+        m_domainCombo->setObjectName(QStringLiteral("mxXmDomainCombo"));
+        m_domainCombo->addItems({QStringLiteral("常用操作"), QStringLiteral("几何"), QStringLiteral("网格"),
+                                 QStringLiteral("多体"), QStringLiteral("求解")});
+        m_domainCombo->setAccessibleName(QStringLiteral("快捷操作分类"));
+        m_domainCombo->setToolTip(QStringLiteral("切换快捷操作分类"));
+        m_sopToggle = new QPushButton(QStringLiteral("建模流程"), m_actionBar);
+        m_sopToggle->setObjectName(QStringLiteral("mxXmSopToggle"));
+        m_sopToggle->setCheckable(true);
+        m_sopToggle->setToolTip(QStringLiteral("切换快捷操作和建模流程"));
+        actions->addWidget(m_domainCombo, 1);
+        actions->addWidget(m_sopToggle);
+        bv->addWidget(m_actionBar);
+        connect(m_domainCombo, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+            m_sopToggle->setChecked(false);
+            rebuildQuickChipsForDomain(index);
+        });
+        connect(m_sopToggle, &QPushButton::toggled, this, [this](bool on) {
+            if (on) {
+                m_quickToggle->setChecked(false);
+                setScriptDrawerExpanded(false);
+            }
+            updateActionVisibility();
+        });
 
         m_chipHost = new QWidget(bodyHost);
         m_chipGrid = new QGridLayout(m_chipHost);
@@ -804,23 +599,22 @@ namespace MxXiaoMai
         m_chipGrid->setVerticalSpacing(4);
         bv->addWidget(m_chipHost);
 
-        // 2B. v2 紧凑 6 阶段 MBD SOP 进度条（默认常驻精简展示，点击可直接触发对应阶段或切入引导）
         m_sopBarFrame = new QFrame(bodyHost);
         m_sopBarFrame->setObjectName(QStringLiteral("mxXmSopBar"));
         auto* sopGrid = new QGridLayout(m_sopBarFrame);
-        sopGrid->setContentsMargins(4, 4, 4, 4);
+        sopGrid->setContentsMargins(0, 0, 0, 0);
         sopGrid->setHorizontalSpacing(4);
         sopGrid->setVerticalSpacing(4);
         const QStringList defaultStageLabels{
-            QStringLiteral("1.模型感知"), QStringLiteral("2.机构工况"), QStringLiteral("3.模型检查"),
-            QStringLiteral("4.求解看护"), QStringLiteral("5.指标校核"), QStringLiteral("6.报告导出")
+            QStringLiteral("1 读模型"), QStringLiteral("2 设工况"), QStringLiteral("3 检查"),
+            QStringLiteral("4 求解"), QStringLiteral("5 校核"), QStringLiteral("6 报告")
         };
         for (int si = 0; si < defaultStageLabels.size(); ++si)
         {
             auto* sb = new QPushButton(defaultStageLabels[si], m_sopBarFrame);
             sb->setObjectName(QStringLiteral("mxXmSopChip"));
             sb->setProperty("sopState", QStringLiteral("pending"));
-            sb->setFixedHeight(22);
+            sb->setFixedHeight(UiMetrics::controlHeight());
             sb->setMinimumWidth(0);
             sb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             sb->setCursor(Qt::PointingHandCursor);
@@ -838,12 +632,14 @@ namespace MxXiaoMai
         m_scrollArea->setWidgetResizable(true);
         m_scrollArea->setFrameShape(QFrame::NoFrame);
         m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        m_scrollArea->setMinimumHeight(140);
+        m_scrollArea->setObjectName(QStringLiteral("mxXmFeed"));
+        m_scrollArea->setMinimumHeight(100);
+        m_scrollArea->viewport()->installEventFilter(this);
 
         m_msgHost = new QWidget(m_scrollArea);
         m_msgHost->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_msgLayout = new QVBoxLayout(m_msgHost);
-        m_msgLayout->setContentsMargins(0, 2, 4, 6);
+        m_msgLayout->setContentsMargins(0, 0, 0, 0);
         m_msgLayout->setSpacing(8);
         m_msgLayout->setAlignment(Qt::AlignTop);
         m_scrollArea->setWidget(m_msgHost);
@@ -859,31 +655,29 @@ namespace MxXiaoMai
         auto* sdHdr = new QHBoxLayout();
         sdHdr->setContentsMargins(0, 0, 0, 0);
         sdHdr->setSpacing(6);
-        m_scriptDrawerToggle = new QPushButton(QStringLiteral("脚本记录 · 0条 · 可回滚 0"), m_scriptDrawerFrame);
+        m_scriptDrawerToggle = new QPushButton(QStringLiteral("脚本记录"), m_actionBar);
+        m_scriptDrawerToggle->setCheckable(true);
         m_scriptDrawerToggle->setObjectName(QStringLiteral("mxXmScriptToggle"));
         m_scriptDrawerToggle->setCursor(Qt::PointingHandCursor);
-        m_scriptDrawerToggle->setFixedHeight(22);
-        m_scriptDrawerToggle->setMinimumWidth(0);
-        m_scriptDrawerToggle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_scriptDrawerToggle->setToolTip(QStringLiteral("展开或收起已执行建模事务脚本记录与多步回滚抽屉"));
+        m_scriptDrawerToggle->setToolTip(QStringLiteral("查看或回滚脚本记录"));
 
         m_btnExportScript = new QPushButton(QStringLiteral("导出 .py"), m_scriptDrawerFrame);
         m_btnExportScript->setObjectName(QStringLiteral("mxXmHdrBtn"));
-        m_btnExportScript->setFixedHeight(22);
         m_btnExportScript->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         m_btnExportScript->setCursor(Qt::PointingHandCursor);
         m_btnExportScript->setToolTip(QStringLiteral("将本会话已执行的可复现建模与修复宏导出为 Python MCP 脚本"));
 
-        sdHdr->addWidget(m_scriptDrawerToggle, 1);
+        actions->addWidget(m_scriptDrawerToggle);
+        sdHdr->addStretch(1);
         sdHdr->addWidget(m_btnExportScript);
         sdV->addLayout(sdHdr);
 
         m_scriptDrawerBody = new QWidget(m_scriptDrawerFrame);
-        m_scriptDrawerBody->setVisible(false);
         auto* sBodyScroll = new QScrollArea(m_scriptDrawerBody);
         sBodyScroll->setWidgetResizable(true);
         sBodyScroll->setFrameShape(QFrame::NoFrame);
-        sBodyScroll->setFixedHeight(60);
+        sBodyScroll->setMinimumHeight(UiMetrics::controlHeight() + 6);
+        sBodyScroll->setMaximumHeight(3 * UiMetrics::controlHeight());
         auto* sListHost = new QWidget(sBodyScroll);
         m_scriptListLayout = new QVBoxLayout(sListHost);
         m_scriptListLayout->setContentsMargins(0, 2, 0, 2);
@@ -893,7 +687,7 @@ namespace MxXiaoMai
         sBodyLay->setContentsMargins(0, 0, 0, 0);
         sBodyLay->addWidget(sBodyScroll);
         sdV->addWidget(m_scriptDrawerBody);
-        bv->addWidget(m_scriptDrawerFrame);
+        bv->insertWidget(bv->indexOf(m_scrollArea), m_scriptDrawerFrame);
 
         connect(m_scriptDrawerToggle, &QPushButton::clicked, this, [this] {
             setScriptDrawerExpanded(!isScriptDrawerExpanded());
@@ -906,33 +700,35 @@ namespace MxXiaoMai
         m_composerFrame = new QFrame(bodyHost);
         m_composerFrame->setObjectName(QStringLiteral("mxXmComposer"));
         auto* inRow = new QHBoxLayout(m_composerFrame);
-        inRow->setContentsMargins(6, 4, 6, 4);
+        inRow->setContentsMargins(0, 0, 0, 0);
         inRow->setSpacing(6);
 
         m_btnSlash = new QPushButton(QStringLiteral("/"), m_composerFrame);
         m_btnSlash->setObjectName(QStringLiteral("mxXmSlashBtn"));
-        m_btnSlash->setFixedSize(26, 26);
+        m_btnSlash->setProperty("square", true);
+        m_btnSlash->setAccessibleName(QStringLiteral("快捷指令"));
         m_btnSlash->setCursor(Qt::PointingHandCursor);
-        m_btnSlash->setToolTip(QStringLiteral("工程快捷剧本菜单，含几何建模、草图拉伸、网格剖分、多体刚柔耦合与参数扫描"));
+        m_btnSlash->setToolTip(QStringLiteral("快捷指令 (/)"));
 
         m_btnVisionSnap = new QPushButton(QStringLiteral("视口"), m_composerFrame);
         m_btnVisionSnap->setObjectName(QStringLiteral("mxXmVisionBtn"));
         m_btnVisionSnap->setCheckable(true);
-        m_btnVisionSnap->setFixedHeight(26);
-        m_btnVisionSnap->setMinimumWidth(0);
+        m_btnVisionSnap->setAccessibleName(QStringLiteral("发送时附带视口截图"));
         m_btnVisionSnap->setCursor(Qt::PointingHandCursor);
-        m_btnVisionSnap->setToolTip(QStringLiteral("开启后向视觉大模型发送本轮指令时自动附带当前三维视口高清渲染画面"));
+        m_btnVisionSnap->setToolTip(QStringLiteral("开启后发送问题时一并发送当前三维视口截图"));
 
         m_inputEdit = new QLineEdit(m_composerFrame);
         m_inputEdit->setObjectName(QStringLiteral("mxXmInput"));
         m_inputEdit->setMinimumWidth(0);
-        m_inputEdit->setPlaceholderText(QStringLiteral("输入建模/仿真需求，键入 / 调剧本..."));
+        m_inputEdit->setPlaceholderText(QStringLiteral("输入问题或指令"));
 
         m_btnSend = new QPushButton(QStringLiteral("发送"), m_composerFrame);
         m_btnSend->setObjectName(QStringLiteral("mxXmSendBtn"));
-        m_btnSend->setFixedSize(48, 26);
+        m_btnSend->setProperty("primary", true);
+        m_inputEdit->setAccessibleName(QStringLiteral("输入问题或指令"));
+        m_inputEdit->setToolTip(QStringLiteral("按 Enter 发送，输入 / 打开快捷指令"));
         m_btnSend->setCursor(Qt::PointingHandCursor);
-        m_btnSend->setToolTip(QStringLiteral("发送当前工程指令，快捷键 Enter"));
+        m_btnSend->setToolTip(QStringLiteral("发送 (Enter)"));
 
         inRow->addWidget(m_btnSlash);
         inRow->addWidget(m_btnVisionSnap);
@@ -946,15 +742,15 @@ namespace MxXiaoMai
             mUiMenu menu(this);
             struct SlashItem { const char* title; const char* payload; bool directQuick; };
             static const SlashItem kItems[] = {
-                {"/体检    全栈检查几何零件、有限元网格与多体自由度",             "diagnose",       true},
+                {"/体检    检查几何、网格与多体自由度",             "diagnose",       true},
                 {"/几何    自动构建带孔与圆角的参数化轴承支座实体",               "geo-wizard",     true},
                 {"/草图    在 XY 基准面绘制五孔法兰约束草图并拉伸成体",           "sketch-extrude", true},
                 {"/网格    并行剖分当前装配体四面体网格并输出雅可比质量",         "mesh-all",       true},
-                {"/建机构  从三维 CAD 装配一键生成运动体与同轴旋转副",            "cad-to-motion",  true},
+                {"/建机构  从 CAD 装配生成运动体与同轴旋转副",            "cad-to-motion",  true},
                 {"/刚转柔  将活动运动体转为 Craig-Bampton 柔性体并提取模态频率",  "rigid-to-flex",  true},
                 {"/原理图  打开二维交互机电液回路原理图工作台",                   "mp-schematic",   true},
                 {"/求解    立即执行当前方案多体/刚柔/机电液耦合求解",             "solve",          true},
-                {"/解读    统计全部已求解响应通道峰值与均方根排行榜",             "interpret",      true},
+                {"/解读    逐通道查看绝对峰值与均方根，优先列出测量与载荷",        "interpret",      true},
                 {"/扫参    执行多水平刚度/质量自动参数扫描批算对比",              "sweep",          true},
                 {"/报告    打开多模板 Word / PDF / HTML 签审计算书生成器",        "report",         true},
                 {"/自定义建模  用草图与布尔特征从零建立机械零件并划分网格...",    "请清空工作区，在 XY 平面绘制 120x80 中心矩形与半径 18 中心圆孔草图，拉伸 24mm 生成法兰底座，对立边倒圆角 4mm，并为其剖分 6mm 四面体有限元网格。", false}
@@ -1010,16 +806,35 @@ namespace MxXiaoMai
         rebuildQuickChipsForDomain(0);
         syncThemeFromPalette();
 
-        addMessage(QStringLiteral(
-            "你好，我是 **小迈** 工程智能体，支持三维几何造型、参数约束草图、四面体网格剖分与多体机电液耦合仿真。"),
-            false);
+        updateActionVisibility();
+    }
+
+    void MxXiaoMaiChatPanel::updateActionVisibility()
+    {
+        const bool history = !m_sessionDrawerFrame->isHidden();
+        const bool stages = m_sopToggle->isChecked() && !m_sopToggle->isHidden();
+        const bool scripts = m_scriptDrawerToggle->isChecked();
+        const bool hasMessages = m_msgLayout->count() != 0;
+        const bool expanded = hasMessages && m_quickToggle->isChecked();
+        m_actionBar->setVisible(!history);
+        m_quickToggle->setVisible(hasMessages);
+        m_quickToggle->setText(expanded ? QStringLiteral("收起") : QStringLiteral("常用"));
+        if (hasMessages && !expanded) m_domainCombo->hide();
+        m_sopToggle->setText(expanded ? QStringLiteral("流程") : QStringLiteral("建模流程"));
+        m_scriptDrawerToggle->setText(expanded ? QStringLiteral("脚本") : QStringLiteral("脚本记录"));
+        if (!hasMessages || expanded) m_domainCombo->show();
+        m_chipHost->setVisible(!history && !stages && !scripts && (!hasMessages || expanded));
+        m_sopBarFrame->setVisible(!history && stages && !scripts);
+        m_scriptDrawerFrame->setVisible(!history && scripts);
     }
 
     void MxXiaoMaiChatPanel::rebuildQuickChipsForDomain(int domainIndex)
     {
-        m_activeDomainIndex = std::clamp(domainIndex, 0, std::max(0, m_domainTabs.size() - 1));
-        for (int i = 0; i < m_domainTabs.size(); ++i)
-            m_domainTabs[i]->setChecked(i == m_activeDomainIndex);
+        m_activeDomainIndex = std::clamp(domainIndex, 0, m_domainCombo->count() - 1);
+        m_domainCombo->setCurrentIndex(m_activeDomainIndex);
+        m_sopToggle->setChecked(false);
+        setScriptDrawerExpanded(false);
+        updateActionVisibility();
 
         for (QPushButton* b : m_chipButtons)
         {
@@ -1035,12 +850,12 @@ namespace MxXiaoMai
         if (m_activeDomainIndex == 0)
         {
             specs = {
-                {"全栈体检",   "diagnose",      true},
-                {"几何支座",   "geo-wizard",    true},
-                {"一键体网格", "mesh-all",      true},
-                {"CAD建机构",  "cad-to-motion", true},
-                {"刚体转柔体", "rigid-to-flex", true},
-                {"立即求解",   "solve",         true}
+                {"模型检查",   "diagnose",      true},
+                {"轴承座",   "geo-wizard",    true},
+                {"体网格", "mesh-all",      true},
+                {"建机构",  "cad-to-motion", true},
+                {"刚转柔", "rigid-to-flex", true},
+                {"开始求解",   "solve",         true}
             };
         }
         else if (m_activeDomainIndex == 1)
@@ -1048,35 +863,35 @@ namespace MxXiaoMai
             specs = {
                 {"轴承座特征建模", "geo-wizard",     true},
                 {"草图拉伸五孔盘", "sketch-extrude", true},
-                {"长方体 100×60×24","创建一个长 100 宽 60 高 24 的长方体", false},
+                {"长方体","创建一个长 100 宽 60 高 24 的长方体", false},
                 {"立边倒圆角 R3",  "对当前零件倒圆角 3mm",                false}
             };
         }
         else if (m_activeDomainIndex == 2)
         {
             specs = {
-                {"全装配四面体网格", "mesh-all",             true},
-                {"精细 5mm 体网格",  "划分 5mm 四面体网格",  false},
+                {"装配体网格", "mesh-all",             true},
+                {"5 mm 体网格",  "划分 5mm 四面体网格",  false},
                 {"刚转柔耦合网格",   "rigid-to-flex",        true},
-                {"全栈网格体检",     "diagnose",             true}
+                {"模型检查",     "diagnose",             true}
             };
         }
         else if (m_activeDomainIndex == 3)
         {
             specs = {
-                {"CAD一键建机构",  "cad-to-motion", true},
+                {"CAD 建机构",  "cad-to-motion", true},
                 {"刚转柔模态提取", "rigid-to-flex", true},
-                {"自由度雅可比诊断","diagnose",     true},
+                {"自由度检查","diagnose",     true},
                 {"机电液回路图",   "mp-schematic",  true}
             };
         }
         else
         {
             specs = {
-                {"立即求解",       "solve",     true},
-                {"通道峰值排行榜", "interpret", true},
+                {"开始求解",       "solve",     true},
+                {"通道峰值", "interpret", true},
                 {"动应力变形云图", "contour",   true},
-                {"多组自动扫参",   "sweep",     true}
+                {"参数扫描",   "sweep",     true}
             };
         }
 
@@ -1085,14 +900,14 @@ namespace MxXiaoMai
         {
             auto* b = new QPushButton(QString::fromUtf8(specs[i].label), m_chipHost);
             b->setObjectName(QStringLiteral("mxXmChipBtn"));
-            b->setFixedHeight(24);
+            b->setFixedHeight(UiMetrics::controlHeight());
             b->setMinimumWidth(0);
             b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             b->setCursor(Qt::PointingHandCursor);
             const QString payload = QString::fromUtf8(specs[i].keyOrPrompt);
             const bool isQuick = specs[i].isQuickKey;
             b->setToolTip(isQuick
-                ? QStringLiteral("一键执行快捷动作：%1").arg(QString::fromUtf8(specs[i].label))
+                ? QStringLiteral("执行%1").arg(QString::fromUtf8(specs[i].label))
                 : QStringLiteral("发送预设工程指令：%1").arg(payload));
             connect(b, &QPushButton::clicked, this, [this, payload, isQuick] {
                 if (isQuick)
@@ -1111,147 +926,34 @@ namespace MxXiaoMai
 
     void MxXiaoMaiChatPanel::syncThemeFromPalette()
     {
-        const QString borderRule = m_dockedPresentation
-            ? QStringLiteral("border:none; border-left:1px solid %1; border-radius:0px;").arg(UiPalette::borderHex())
-            : QStringLiteral("border:1px solid %1; border-top:2px solid %2; border-radius:4px;")
-                  .arg(UiPalette::borderHex(), UiPalette::primaryHex());
-        const QString hdrRadius = m_dockedPresentation
-            ? QStringLiteral("border-radius:0px;")
-            : QStringLiteral("border-top-left-radius:4px; border-top-right-radius:4px;");
+        const int g = UiMetrics::rowGap();
+        const int h = UiMetrics::controlHeight();
+        m_btnClose->setFixedSize(UiMetrics::windowHeaderControl(), UiMetrics::windowHeaderControl());
+        m_sessionBarFrame->layout()->setContentsMargins(g, g, g, 0);
+        m_chipGrid->setSpacing(g);
+        m_sopBarFrame->layout()->setSpacing(g);
+        m_sessionDrawerFrame->layout()->setContentsMargins(g, g, g, 0);
+        m_sessionListWidget->setMinimumHeight(h * 2);
+        m_sessionListWidget->setMaximumHeight(h * 5);
+        m_scrollArea->parentWidget()->layout()->setContentsMargins(g, g, g, g);
+        XiaoMaiUi::applyChat(m_cardFrame, m_headerFrame, QStringLiteral(
+            "QPushButton[sopState='in_progress'] { background:%1; color:%2; border-color:%3; }"
+            "QPushButton[sopState='done'] { color:%4; border-color:%4; }"
+            "QPushButton[sopState='blocked'] { color:%5; border-color:%5; }"
+            "QFrame#mxXmHitlCard, QFrame#mxXmAuditCard, QFrame#mxXmDiagCard, QFrame#mxXmScriptDrawer {"
+            " background:%6; border:1px solid %7; border-radius:4px; }"
+            "QFrame#mxXmAuditCard[blocked='true'], QFrame#mxXmDiagCard { border-left:2px solid %5; }"
+            "QFrame#mxXmIssueRow { border-left:2px solid %8; }"
+            "QFrame#mxXmIssueRow[isError='true'] { border-left-color:%5; }"
+            "QLabel#mxXmCardTitle { font-weight:600; }"
+            "QLabel#mxXmScriptCode[evicted='true'] { color:%9; }")
+            .arg(UiPalette::selectedHex(), UiPalette::selectedTextHex(), UiPalette::primaryHex(),
+                 UiPalette::successHex(), UiPalette::errorHex(), UiPalette::panelHex(),
+                 UiPalette::borderHex(), UiPalette::warningHex(), UiPalette::mutedHex()));
 
-        const QString qss = QStringLiteral(
-            "QFrame#mxXmChatCard { background-color:%1; %2 }"
-            "QFrame#mxXmHeaderBand { background-color:%3; border-bottom:1px solid %4; %5 }"
-            "QLabel#mxXmAvatarBadge { background-color:%6; border:1px solid %4; border-radius:4px; }"
-            "QLabel#mxXmHeaderTitle { color:%7; font-size:13px; font-weight:600; background:transparent; }"
-            "QLabel#mxXmHeaderSub { color:%8; font-size:12px; background:transparent; }"
-            "QScrollArea, QWidget { background:transparent; color:%7; font-family:'%18'; font-size:12px; }"
-            "QToolTip { background-color:%1; color:%7; border:1px solid %4; border-radius:3px; padding:4px 8px; font-family:'%18'; font-size:12px; }"
-            "QPushButton#mxXmHdrBtn {"
-            "  background-color:%1; color:%9; border:1px solid %4; border-radius:4px; padding:0 3px; min-width:0px; font-size:12px; font-weight:400;"
-            "}"
-            "QPushButton#mxXmHdrBtn:hover { background-color:%10; border-color:%11; color:%12; }"
-            "QFrame#mxXmSessionBar { background-color:%14; border-bottom:1px solid %4; }"
-            "QPushButton#mxXmSessionDrawerBtn {"
-            "  text-align:left; background-color:%1; color:%7; border:1px solid %4; border-radius:4px; padding:0 5px; min-width:0px; font-size:12px; font-weight:600;"
-            "}"
-            "QPushButton#mxXmSessionDrawerBtn:hover { background-color:%10; border-color:%11; color:%12; }"
-            "QComboBox#mxXmProfileQuickCombo {"
-            "  background-color:%1; color:%7; border:1px solid %4; border-radius:4px; padding:0 15px 0 5px; font-size:12px;"
-            "}"
-            "QComboBox#mxXmProfileQuickCombo::drop-down {"
-            "  subcontrol-origin:padding; subcontrol-position:top right; width:14px; border:none;"
-            "}"
-            "QComboBox#mxXmProfileQuickCombo:hover { border-color:%11; }"
-            "QFrame#mxXmSessionDrawer { background-color:%14; border-bottom:1px solid %4; }"
-            "QLineEdit#mxXmSessionSearchEdit { background-color:%1; color:%7; border:1px solid %4; border-radius:4px; padding:1px 6px; font-size:12px; }"
-            "QListWidget#mxXmSessionList { background-color:%1; color:%7; border:1px solid %4; border-radius:4px; padding:2px; font-size:12px; }"
-            "QListWidget#mxXmSessionList::item { padding:4px 6px; border-bottom:1px solid %4; border-radius:3px; }"
-            "QListWidget#mxXmSessionList::item:selected { background-color:%6; color:%12; border:1px solid %11; }"
-            "QToolButton#mxXmCloseBtn { background:transparent; border:1px solid transparent; border-radius:4px; color:%8; font-size:14px; font-weight:600; }"
-            "QToolButton#mxXmCloseBtn:hover { background-color:%13; color:#FFFFFF; }"
-            "QFrame#mxXmDomainBar { background-color:%14; border:1px solid %4; border-radius:5px; }"
-            "QPushButton#mxXmDomainTab {"
-            "  background:transparent; color:%9; border:none; border-radius:4px; padding:0 4px; min-width:0px; font-size:12px; font-weight:400;"
-            "}"
-            "QPushButton#mxXmDomainTab:hover { color:%7; }"
-            "QPushButton#mxXmDomainTab:checked { background-color:%1; color:%12; font-weight:600; }"
-            "QPushButton#mxXmChipBtn {"
-            "  background-color:%1; color:%7; border:1px solid %4; border-radius:4px; padding:0 6px; min-width:0px; font-size:12px; font-weight:400;"
-            "}"
-            "QPushButton#mxXmChipBtn:hover { background-color:%10; border-color:%11; color:%12; }"
-            "QFrame#mxXmComposer { background-color:%1; border:1px solid %4; border-radius:6px; }"
-            "QLineEdit#mxXmInput { background:transparent; border:none; color:%7; font-size:12px; padding:2px 4px; }"
-            "QPushButton#mxXmSlashBtn {"
-            "  background-color:%14; color:%12; border:1px solid %4; border-radius:4px; padding:0px; min-width:0px; font-weight:600; font-size:12px;"
-            "}"
-            "QPushButton#mxXmSlashBtn:hover { background-color:%10; border-color:%11; }"
-            "QPushButton#mxXmVisionBtn {"
-            "  background-color:%14; color:%9; border:1px solid %4; border-radius:4px; padding:0 6px; min-width:0px; font-size:12px;"
-            "}"
-            "QPushButton#mxXmVisionBtn:checked { background-color:%6; color:%12; border-color:%11; font-weight:600; }"
-            "QPushButton#mxXmSendBtn {"
-            "  background-color:%11; color:#FFFFFF; border:1px solid %11; border-radius:4px; padding:0 6px; min-width:0px; font-weight:600; font-size:12px;"
-            "}"
-            "QPushButton#mxXmSendBtn:hover { background-color:%15; }"
-            "QPushButton#mxXmSendBtn[canceling='true'] { background-color:%13; border-color:%13; color:#FFFFFF; }"
-            "QLabel#mxXmUserBubble {"
-            "  background-color:%11; color:#FFFFFF; border-radius:6px; padding:7px 10px; font-size:12px;"
-            "}"
-            "QTextBrowser#mxXmAssistantBubble {"
-            "  background-color:%14; color:%7; border:1px solid %4; border-radius:6px; padding:5px 8px; font-size:12px;"
-            "}"
-            "QLabel#mxXmPendingStatus {"
-            "  background-color:%6; color:%12; border:1px solid %4; border-radius:5px; padding:6px 9px; font-size:12px;"
-            "}"
-            "QPushButton#mxXmTraceBtn {"
-            "  text-align:left; background-color:%14; color:%9; border:1px solid %4; border-radius:4px; padding:3px 8px; font-size:12px;"
-            "}"
-            "QLabel#mxXmTraceBody {"
-            "  background-color:%1; color:%9; border:1px solid %4; border-radius:4px; padding:6px 8px; font-size:12px; font-family:'%18';"
-            "}"
-            "QPushButton#mxXmUndoBtn {"
-            "  background-color:%1; color:%12; border:1px solid %11; border-radius:4px; padding:2px 8px; font-size:12px; font-weight:600;"
-            "}"
-            "QPushButton#mxXmUndoBtn:hover { background-color:%6; }"
-            "QPushButton#mxXmUndoBtn:disabled { background-color:%14; color:%8; border-color:%4; }"
-            "QFrame#mxXmSopBar { background-color:%14; border:1px solid %4; border-radius:5px; }"
-            "QPushButton#mxXmSopChip { background-color:%1; color:%8; border:1px solid %4; border-radius:3px; padding:0 2px; min-width:0px; font-size:12px; }"
-            "QPushButton#mxXmSopChip[sopState='in_progress'] { background-color:%6; color:%12; border-color:%11; font-weight:600; }"
-            "QPushButton#mxXmSopChip[sopState='done'] { background-color:%1; color:%16; border-color:%16; font-weight:600; }"
-            "QPushButton#mxXmSopChip[sopState='blocked'] { background-color:%1; color:%17; border-color:%17; font-weight:600; }"
-            "QFrame#mxXmScriptDrawer { background-color:%14; border:1px solid %4; border-radius:5px; }"
-            "QPushButton#mxXmScriptToggle { text-align:left; background:transparent; color:%9; border:none; min-width:0px; font-size:12px; font-weight:600; }"
-            "QFrame#mxXmScriptRow { background-color:%1; border:1px solid %4; border-radius:3px; }"
-            "QLabel#mxXmScriptCode { color:%7; font-family:'%18'; font-size:12px; border:none; background:transparent; }"
-            "QLabel#mxXmScriptCode[evicted='true'] { color:%8; }"
-            "QFrame#mxXmHitlCard { background-color:%1; border:1px solid %4; border-left:3px solid %11; border-radius:6px; }"
-            "QFrame#mxXmAuditCard { background-color:%1; border:1px solid %4; border-left:3px solid %16; border-radius:6px; }"
-            "QFrame#mxXmAuditCard[blocked='true'] { border-left:3px solid %17; }"
-            "QFrame#mxXmDiagCard { background-color:%1; border:1px solid %4; border-left:3px solid %17; border-radius:6px; }"
-            "QFrame#mxXmIssueRow { background-color:%14; border:1px solid %4; border-left:2px solid #D97706; border-radius:4px; }"
-            "QFrame#mxXmIssueRow[isError='true'] { border-left:2px solid %17; }"
-            "QLabel#mxXmCardTitle { color:%7; font-weight:600; font-size:12px; border:none; background:transparent; }"
-            "QLabel#mxXmCardBody { color:%7; font-size:12px; border:none; background:transparent; }"
-            "QLabel#mxXmCardMuted { color:%8; font-size:12px; border:none; background:transparent; }"
-            "QLabel#mxXmCardEvidence { background-color:%14; color:%9; border:1px solid %4; border-radius:4px; padding:5px 7px; font-family:'%18'; font-size:12px; }"
-            "QScrollBar:vertical { background:transparent; width:6px; margin:2px; }"
-            "QScrollBar::handle:vertical { background:%4; border-radius:3px; min-height:24px; }")
-            .arg(UiPalette::surfaceHex(),
-                 borderRule,
-                 UiPalette::headerHex(),
-                 UiPalette::borderHex(),
-                 hdrRadius,
-                 UiPalette::selectedHex(),
-                 UiPalette::textHex(),
-                 UiPalette::mutedHex(),
-                 UiPalette::labelHex(),
-                 UiPalette::hoverHex(),
-                 UiPalette::primaryHex(),
-                 UiPalette::selectedTextHex(),
-                 UiPalette::errorHex(),
-                 UiPalette::panelHex(),
-                 UiPalette::actionHex(),
-                 UiPalette::theme() == UiPalette::Theme::Dark ? QStringLiteral("#34D399") : QStringLiteral("#059669"),
-                 UiPalette::theme() == UiPalette::Theme::Dark ? QStringLiteral("#F87171") : QStringLiteral("#DC2626"),
-                 UiMetrics::uiFontFamily());
-        m_cardFrame->setStyleSheet(qss);
-
-        const QColor iconStroke = UiPalette::label();
-        m_btnReport->setIcon(makeLinearIcon(LinearIconKind::Report, iconStroke));
-        m_btnReport->setIconSize(QSize(12, 12));
-        m_btnDockMode->setIcon(makeLinearIcon(m_dockedPresentation ? LinearIconKind::UndockFloat : LinearIconKind::DockRight, iconStroke));
-        m_btnDockMode->setIconSize(QSize(12, 12));
-        m_btnConfig->setIcon(makeLinearIcon(LinearIconKind::Sliders, iconStroke));
-        m_btnConfig->setIconSize(QSize(12, 12));
-        m_btnClear->setIcon(makeLinearIcon(LinearIconKind::ClearTrash, iconStroke));
-        m_btnClear->setIconSize(QSize(12, 12));
-        m_btnVisionSnap->setIcon(makeLinearIcon(LinearIconKind::Camera, m_btnVisionSnap->isChecked() ? UiPalette::primary() : iconStroke));
-        m_btnVisionSnap->setIconSize(QSize(14, 14));
-
-        const QString dotHex = m_streaming ? UiPalette::primaryHex()
-                                           : (m_onlineConfigured ? QStringLiteral("#16A34A") : QStringLiteral("#0284C7"));
-        m_statusDot->setStyleSheet(QStringLiteral("background-color:%1; border-radius:3px;").arg(dotHex));
+        // 先给单次操作和导航按钮留足文字空间，分类下拉承接剩余宽度。
+        m_domainCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_domainCombo->setMinimumWidth(5 * UiMetrics::bodyFontSize());
 
         // 同步重渲染全部已有富文本回复，确保切换深色/浅色/护眼主题时历史消息与脚本抽屉配色同步更新
         for (const auto& pair : m_markdownHistory)
@@ -1260,6 +962,7 @@ namespace MxXiaoMai
                 pair.first->setHtmlContent(renderEngineeringMarkdownToHtml(pair.second));
         }
         refreshScriptDrawer(m_cachedScripts, m_cachedUndoDepth);
+        rebalanceBubbleWidths();
         update();
     }
 
@@ -1268,8 +971,6 @@ namespace MxXiaoMai
         m_dockedPresentation = docked;
         m_btnDockMode->setText(docked ? QStringLiteral("悬浮") : QStringLiteral("停靠"));
         m_btnWideMode->setVisible(!docked);
-        if (m_avatarBadge)
-            m_avatarBadge->setVisible(!docked);
         if (m_btnClose)
             m_btnClose->setVisible(!docked);
         syncThemeFromPalette();
@@ -1285,17 +986,9 @@ namespace MxXiaoMai
 
     void MxXiaoMaiChatPanel::setModelBadgeText(const QString& statusText, bool onlineConfigured)
     {
-        m_onlineConfigured = onlineConfigured;
-        m_idleBadgeText = statusText.isEmpty()
-            ? QStringLiteral("%1 项全栈工具就绪").arg(m_toolCount)
-            : statusText;
-        if (m_titleLbl)
-            m_titleLbl->setToolTip(m_idleBadgeText);
-        if (m_statusDot)
-            m_statusDot->setToolTip(m_idleBadgeText);
-        if (m_subLbl && !m_streaming)
-            m_subLbl->setText(m_idleBadgeText);
-        syncThemeFromPalette();
+        m_idleBadgeText = statusText.isEmpty() ? QStringLiteral("%1 项工具").arg(m_toolCount) : statusText;
+        m_titleLbl->setToolTip((onlineConfigured ? QStringLiteral("模型接口\n") : QStringLiteral("离线模式\n"))
+                               + m_idleBadgeText);
     }
 
     void MxXiaoMaiChatPanel::setToolCountBadge(int toolCount)
@@ -1319,23 +1012,12 @@ namespace MxXiaoMai
 
     int MxXiaoMaiChatPanel::bubbleMaxWidth() const
     {
-        if (m_scrollArea && m_scrollArea->viewport() && m_scrollArea->viewport()->width() > 160)
-            return std::max(220, m_scrollArea->viewport()->width() - 12);
-        return std::max(220, width() - 36);
+        return qMax(100, m_scrollArea->viewport()->width());
     }
 
     void MxXiaoMaiChatPanel::rebalanceBubbleWidths()
     {
         const int maxW = bubbleMaxWidth();
-        for (QLabel* lb : m_plainBubbles)
-        {
-            if (lb)
-            {
-                const bool isUser = (lb->objectName() == QLatin1String("mxXmUserBubble"));
-                syncWrappedBubbleLabelSize(lb, maxW, isUser ? 22 : 18, isUser ? 16 : 22, isUser);
-                lb->updateGeometry();
-            }
-        }
         for (AutoFitEngineeringBubble* rb : m_richBubbles)
         {
             if (rb)
@@ -1360,24 +1042,13 @@ namespace MxXiaoMai
             m_msgLayout->activate();
             m_msgHost->updateGeometry();
         }
-        scrollToBottomDeferred();
     }
 
-    void MxXiaoMaiChatPanel::resizeEvent(QResizeEvent* event)
+    bool MxXiaoMaiChatPanel::eventFilter(QObject* watched, QEvent* event)
     {
-        QWidget::resizeEvent(event);
-        if (m_btnSessionDrawer && (!m_cachedSessionEntries.isEmpty() || !m_activeSessionTitle.isEmpty()))
-        {
-            const QFontMetrics fm = m_btnSessionDrawer->fontMetrics();
-            const QString prefix = QStringLiteral("会话: ");
-            const QString suffix = QStringLiteral(" · %1")
-                .arg(std::max(1, m_cachedSessionEntries.size()));
-            const int btnW = m_btnSessionDrawer->width() > 40 ? m_btnSessionDrawer->width() : 168;
-            const int titleBudget = std::max(28, btnW - 14 - fm.horizontalAdvance(prefix + suffix));
-            const QString elidedTitle = fm.elidedText(m_activeSessionTitle, Qt::ElideRight, titleBudget);
-            m_btnSessionDrawer->setText(prefix + elidedTitle + suffix);
-        }
-        rebalanceBubbleWidths();
+        if (m_scrollArea && watched == m_scrollArea->viewport() && event->type() == QEvent::Resize)
+            rebalanceBubbleWidths();
+        return QWidget::eventFilter(watched, event);
     }
 
     void MxXiaoMaiChatPanel::handleAnchorUrl(const QString& href)
@@ -1410,11 +1081,10 @@ namespace MxXiaoMai
 
         if (!isUser && !stepTraces.isEmpty())
         {
-            auto* traceLbl = new QLabel(stepTraces.join(QLatin1Char('\n')), row);
+            auto* traceLbl = new AutoFitEngineeringBubble(bubbleMaxWidth(), row);
             traceLbl->setObjectName(QStringLiteral("mxXmTraceBody"));
-            traceLbl->setWordWrap(true);
-            syncWrappedBubbleLabelSize(traceLbl, bubbleMaxWidth(), 18, 22, false);
-            m_plainBubbles.push_back(traceLbl);
+            traceLbl->setPlainContent(stepTraces.join(QLatin1Char('\n')));
+            m_richBubbles.push_back(traceLbl);
             rv->addWidget(traceLbl, 0, Qt::AlignLeft);
         }
 
@@ -1424,20 +1094,17 @@ namespace MxXiaoMai
 
         if (isUser)
         {
-            auto* bubble = new QLabel(row);
+            auto* bubble = new AutoFitEngineeringBubble(bubbleMaxWidth(), row);
             bubble->setObjectName(QStringLiteral("mxXmUserBubble"));
-            bubble->setWordWrap(true);
-            bubble->setTextFormat(Qt::PlainText);
-            bubble->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            bubble->setText(markdownOrPlain);
-            syncWrappedBubbleLabelSize(bubble, bubbleMaxWidth(), 22, 16, true);
-            m_plainBubbles.push_back(bubble);
+            bubble->setPlainContent(markdownOrPlain, true);
+            m_richBubbles.push_back(bubble);
             rh->addStretch(1);
             rh->addWidget(bubble);
         }
         else
         {
             auto* bubble = new AutoFitEngineeringBubble(bubbleMaxWidth(), row);
+            bubble->setObjectName(QStringLiteral("mxXmAssistantBubble"));
             bubble->setHtmlContent(renderEngineeringMarkdownToHtml(markdownOrPlain));
             connect(bubble, &QTextBrowser::anchorClicked, this, [this](const QUrl& u) {
                 handleAnchorUrl(u.toString());
@@ -1456,8 +1123,7 @@ namespace MxXiaoMai
             actRow->setSpacing(8);
             auto* btnUndo = new QPushButton(QStringLiteral("撤销本轮修改"), row);
             btnUndo->setObjectName(QStringLiteral("mxXmUndoBtn"));
-            btnUndo->setIcon(makeLinearIcon(LinearIconKind::Undo, UiPalette::primary()));
-            btnUndo->setIconSize(QSize(13, 13));
+            btnUndo->setFixedHeight(UiMetrics::controlHeight());
             btnUndo->setCursor(Qt::PointingHandCursor);
             btnUndo->setToolTip(undoSummary.trimmed().isEmpty()
                 ? QStringLiteral("回滚本轮对话对工作区模型所做的修改")
@@ -1473,6 +1139,8 @@ namespace MxXiaoMai
         }
 
         m_msgLayout->addWidget(row);
+        if (isUser) m_quickToggle->setChecked(false);
+        updateActionVisibility();
         scrollToBottomDeferred();
     }
 
@@ -1497,12 +1165,15 @@ namespace MxXiaoMai
 
         m_pendingStatusLbl = new QLabel(statusText, m_pendingRow);
         m_pendingStatusLbl->setObjectName(QStringLiteral("mxXmPendingStatus"));
+        m_pendingStatusLbl->setTextFormat(Qt::PlainText);
+        m_pendingStatusLbl->setProperty("status", true);
         m_pendingStatusLbl->setWordWrap(true);
         m_pendingStatusLbl->setMaximumWidth(bubbleMaxWidth());
         rv->addWidget(m_pendingStatusLbl, 0, Qt::AlignLeft);
 
         m_pendingStepsLbl = new QLabel(m_pendingRow);
         m_pendingStepsLbl->setObjectName(QStringLiteral("mxXmTraceBody"));
+        m_pendingStepsLbl->setTextFormat(Qt::PlainText);
         m_pendingStepsLbl->setWordWrap(true);
         m_pendingStepsLbl->setMaximumWidth(bubbleMaxWidth());
         m_pendingStepsLbl->setVisible(false);
@@ -1518,14 +1189,17 @@ namespace MxXiaoMai
         m_msgLayout->addWidget(m_pendingRow);
 
         m_streaming = true;
+        m_quickToggle->setChecked(false);
+        updateActionVisibility();
         m_btnSend->setText(QStringLiteral("停止"));
         m_btnSend->setToolTip(QStringLiteral("中止当前正在生成的响应与工具调用"));
         m_btnSend->setProperty("canceling", true);
         m_btnSend->style()->unpolish(m_btnSend);
         m_btnSend->style()->polish(m_btnSend);
         m_inputEdit->setEnabled(false);
-        if (m_subLbl) m_subLbl->setText(QStringLiteral("流式演算中 · 点击停止可中断"));
-        syncThemeFromPalette();
+        m_chipHost->setEnabled(false);
+        m_sopBarFrame->setEnabled(false);
+        m_btnSlash->setEnabled(false);
         scrollToBottomDeferred();
     }
 
@@ -1596,14 +1270,15 @@ namespace MxXiaoMai
 
         m_streaming = false;
         m_btnSend->setText(QStringLiteral("发送"));
-        m_btnSend->setToolTip(QStringLiteral("发送当前工程指令，快捷键 Enter"));
+        m_btnSend->setToolTip(QStringLiteral("发送 (Enter)"));
         m_btnSend->setProperty("canceling", false);
         m_btnSend->style()->unpolish(m_btnSend);
         m_btnSend->style()->polish(m_btnSend);
         m_inputEdit->setEnabled(true);
         m_inputEdit->setFocus();
-        if (m_subLbl) m_subLbl->setText(m_idleBadgeText);
-        syncThemeFromPalette();
+        m_chipHost->setEnabled(true);
+        m_sopBarFrame->setEnabled(true);
+        m_btnSlash->setEnabled(true);
 
         addHistoryTraceFold(reasoningTrace, stepTraces);
 
@@ -1632,23 +1307,19 @@ namespace MxXiaoMai
         tv->setSpacing(3);
 
         const QString baseHdr = !stepTraces.isEmpty()
-            ? QStringLiteral("执行过程记录 · %1 项工具调用").arg(stepTraces.size())
-            : QStringLiteral("推理思考过程");
+            ? QStringLiteral("执行记录 (%1)").arg(stepTraces.size())
+            : QStringLiteral("执行记录");
         auto* btnToggle = new QPushButton(baseHdr + QStringLiteral(" · 展开"), thRow);
         btnToggle->setObjectName(QStringLiteral("mxXmTraceBtn"));
         btnToggle->setCursor(Qt::PointingHandCursor);
-        btnToggle->setMaximumWidth(bubbleMaxWidth());
+        btnToggle->setFixedHeight(UiMetrics::controlHeight());
         btnToggle->setToolTip(QStringLiteral("展开或收起本轮工具调用参数与返回结果详情"));
 
-        auto* detailLbl = new QLabel(combinedTrace, thRow);
+        auto* detailLbl = new AutoFitEngineeringBubble(bubbleMaxWidth(), thRow);
         detailLbl->setObjectName(QStringLiteral("mxXmTraceBody"));
-        detailLbl->setWordWrap(true);
-        detailLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        detailLbl->setMaximumWidth(bubbleMaxWidth());
-        detailLbl->setVisible(!stepTraces.isEmpty() && reasoningTrace.isEmpty());
-        if (detailLbl->isVisible())
-            btnToggle->setText(baseHdr + QStringLiteral(" · 收起"));
-        m_plainBubbles.push_back(detailLbl);
+        detailLbl->setPlainContent(combinedTrace);
+        detailLbl->hide();
+        m_richBubbles.push_back(detailLbl);
 
         connect(btnToggle, &QPushButton::clicked, detailLbl, [btnToggle, detailLbl, baseHdr] {
             const bool next = !detailLbl->isVisible();
@@ -1659,6 +1330,7 @@ namespace MxXiaoMai
         tv->addWidget(btnToggle);
         tv->addWidget(detailLbl);
         m_msgLayout->addWidget(thRow);
+        updateActionVisibility();
     }
 
     void MxXiaoMaiChatPanel::addRestoredSummaryCard(ChatItemKind kind,
@@ -1716,7 +1388,6 @@ namespace MxXiaoMai
         m_pendingStatusLbl = nullptr;
         m_pendingStepsLbl  = nullptr;
         m_pendingReplyBubble = nullptr;
-        m_plainBubbles.clear();
         m_richBubbles.clear();
         m_markdownHistory.clear();
         m_embeddedCards.clear();
@@ -1739,8 +1410,9 @@ namespace MxXiaoMai
 
     void MxXiaoMaiChatPanel::clearConversation()
     {
-        clearMessageWidgetsOnly();
-        addMessage(QStringLiteral("会话上下文已重置，键入斜杠 / 或点击上方领域标签可快速发起几何建模、体网格剖分或多体机电液仿真。"), false);
+        XiaoMaiChatSession empty;
+        empty.activeDomainIndex = m_activeDomainIndex;
+        renderRestoredSession(empty);
     }
 
     void MxXiaoMaiChatPanel::setProfileChoices(const QVector<LlmProviderProfile>& profiles,
@@ -1766,7 +1438,7 @@ namespace MxXiaoMai
             if (p.profileId == activeProfileId)
                 activeIdx = i;
         }
-        m_profileQuickCombo->addItem(QStringLiteral("管理配置档…"), QStringLiteral("__manage_profiles__"));
+        m_profileQuickCombo->addItem(QStringLiteral("管理配置…"), QStringLiteral("__manage_profiles__"));
         if (m_profileQuickCombo->count() > 1)
             m_profileQuickCombo->setCurrentIndex(activeIdx);
         m_profileQuickCombo->setToolTip(m_profileQuickCombo->currentData(Qt::ToolTipRole).toString());
@@ -1782,18 +1454,10 @@ namespace MxXiaoMai
 
         if (m_btnSessionDrawer)
         {
-            const QFontMetrics fm = m_btnSessionDrawer->fontMetrics();
-            const QString prefix = QStringLiteral("会话: ");
-            const QString suffix = QStringLiteral(" · %1")
-                .arg(std::max(1, entries.size()));
-            const int btnW = m_btnSessionDrawer->width() > 40 ? m_btnSessionDrawer->width() : 168;
-            const int titleBudget = std::max(28, btnW - 14 - fm.horizontalAdvance(prefix + suffix));
-            const QString elidedTitle = fm.elidedText(m_activeSessionTitle, Qt::ElideRight, titleBudget);
-            m_btnSessionDrawer->setText(prefix + elidedTitle + suffix);
-            m_btnSessionDrawer->setToolTip(
-                QStringLiteral("当前会话：%1\n共保存 %2 个历史会话，点击展开会话管理列表")
-                    .arg(m_activeSessionTitle)
-                    .arg(std::max(1, entries.size())));
+            m_btnSessionDrawer->setToolTip(QStringLiteral("当前对话：%1\n历史对话共 %2 条")
+                                            .arg(m_activeSessionTitle).arg(entries.size()));
+            m_titleLbl->setText(m_activeSessionTitle == QStringLiteral("新对话")
+                                    ? QStringLiteral("小迈助手") : QStringLiteral("小迈助手 · %1").arg(m_activeSessionTitle));
         }
         rebuildFilteredSessionList();
     }
@@ -1803,15 +1467,19 @@ namespace MxXiaoMai
         if (!m_sessionDrawerFrame)
             return;
         m_sessionDrawerFrame->setVisible(expanded);
+        m_btnSessionDrawer->setChecked(expanded);
+        updateActionVisibility();
         setSessionIndexEntries(m_cachedSessionEntries, m_activeSessionId, m_activeSessionTitle);
         if (expanded && m_sessionSearchEdit)
             m_sessionSearchEdit->setFocus();
+        else if (isVisible())
+            focusInput();
         rebalanceBubbleWidths();
     }
 
     bool MxXiaoMaiChatPanel::isSessionDrawerExpanded() const
     {
-        return m_sessionDrawerFrame && m_sessionDrawerFrame->isVisible();
+        return m_sessionDrawerFrame && !m_sessionDrawerFrame->isHidden();
     }
 
     void MxXiaoMaiChatPanel::rebuildFilteredSessionList()
@@ -1842,6 +1510,7 @@ namespace MxXiaoMai
                      timeStr,
                      e.previewSnippet.isEmpty() ? QStringLiteral("空白对话") : e.previewSnippet);
             auto* it = new QListWidgetItem(rowText, m_sessionListWidget);
+            it->setToolTip(rowText);
             it->setData(Qt::UserRole, e.sessionId);
             it->setData(Qt::UserRole + 1, e.pinned);
             if (isCur)
@@ -1852,6 +1521,10 @@ namespace MxXiaoMai
                 m_sessionListWidget->setCurrentItem(it);
             }
         }
+        const bool empty = m_sessionListWidget->count() == 0;
+        m_emptySessions->setText(kw.isEmpty() ? QStringLiteral("暂无历史对话") : QStringLiteral("没有匹配的对话"));
+        m_emptySessions->setVisible(empty);
+        m_sessionListWidget->setVisible(!empty);
     }
 
     void MxXiaoMaiChatPanel::renderRestoredSession(const XiaoMaiChatSession& session)
@@ -1860,26 +1533,23 @@ namespace MxXiaoMai
         if (m_btnSend)
         {
             m_btnSend->setText(QStringLiteral("发送"));
-            m_btnSend->setToolTip(QStringLiteral("发送当前工程指令，快捷键 Enter"));
+            m_btnSend->setToolTip(QStringLiteral("发送 (Enter)"));
             m_btnSend->setProperty("canceling", false);
             m_btnSend->style()->unpolish(m_btnSend);
             m_btnSend->style()->polish(m_btnSend);
         }
         if (m_inputEdit)
             m_inputEdit->setEnabled(true);
-        if (m_subLbl)
-            m_subLbl->setText(m_idleBadgeText);
+        m_chipHost->setEnabled(true);
+        m_sopBarFrame->setEnabled(true);
+        m_btnSlash->setEnabled(true);
 
         clearMessageWidgetsOnly();
+        m_quickToggle->setChecked(false);
         selectDomainTab(session.activeDomainIndex);
 
         if (session.items.isEmpty())
-        {
-            addMessage(QStringLiteral(
-                "你好，我是 **小迈** 工程智能体，支持三维几何造型、参数约束草图、四面体网格剖分与多体机电液耦合仿真。"),
-                false);
             return;
-        }
 
         for (const auto& item : session.items)
         {
@@ -1966,17 +1636,20 @@ namespace MxXiaoMai
 
     void MxXiaoMaiChatPanel::setSopStages(const QVector<SopStageInfo>& stages, bool visible)
     {
-        if (m_sopBarFrame)
-            m_sopBarFrame->setVisible(visible);
+        m_sopToggle->setVisible(visible);
+        updateActionVisibility();
         const int n = std::min(stages.size(), m_sopStageButtons.size());
         for (int i = 0; i < n; ++i)
         {
             auto* b = m_sopStageButtons[i];
-            b->setText(stages[i].label);
             QString st = QStringLiteral("pending");
             if (stages[i].status == StageStepStatus::InProgress) st = QStringLiteral("in_progress");
             else if (stages[i].status == StageStepStatus::Done)  st = QStringLiteral("done");
             else if (stages[i].status == StageStepStatus::Blocked) st = QStringLiteral("blocked");
+            const QString state = st == "blocked" ? QStringLiteral("需处理") :
+                                  st == "done" ? QStringLiteral("已完成") :
+                                  st == "in_progress" ? QStringLiteral("进行中") : QStringLiteral("未开始");
+            b->setToolTip(QStringLiteral("%1 · %2").arg(b->text(), state));
             b->setProperty("sopState", st);
             b->style()->unpolish(b);
             b->style()->polish(b);
@@ -1993,6 +1666,7 @@ namespace MxXiaoMai
         cardWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
         m_embeddedCards.push_back(cardWidget);
         m_msgLayout->addWidget(cardWidget);
+        updateActionVisibility();
         cardWidget->show();
         m_msgHost->setMinimumHeight(0);
         m_msgLayout->invalidate();
@@ -2005,16 +1679,17 @@ namespace MxXiaoMai
     {
         if (!m_scriptDrawerBody || !m_scriptDrawerToggle)
             return;
-        m_scriptDrawerBody->setVisible(expanded);
-        m_scriptDrawerToggle->setText(
-            QStringLiteral("脚本记录 · %1条 · 可回滚 %2")
-                .arg(m_cachedScripts.size())
-                .arg(m_cachedUndoDepth));
+        m_scriptDrawerToggle->setChecked(expanded);
+        if (expanded) {
+            m_quickToggle->setChecked(false);
+            m_sopToggle->setChecked(false);
+        }
+        updateActionVisibility();
     }
 
     bool MxXiaoMaiChatPanel::isScriptDrawerExpanded() const
     {
-        return m_scriptDrawerBody && m_scriptDrawerBody->isVisible();
+        return m_scriptDrawerFrame && !m_scriptDrawerFrame->isHidden();
     }
 
     void MxXiaoMaiChatPanel::refreshScriptDrawer(const QVector<ScriptAuditEntry>& entries, int undoDepth)
@@ -2024,8 +1699,8 @@ namespace MxXiaoMai
         if (!m_scriptListLayout || !m_scriptDrawerToggle)
             return;
 
-        m_scriptDrawerToggle->setText(
-            QStringLiteral("脚本记录 · %1条 · 可回滚 %2")
+        m_scriptDrawerToggle->setToolTip(
+            QStringLiteral("脚本记录 %1 条，可回滚 %2 步")
                 .arg(entries.size())
                 .arg(undoDepth));
 
@@ -2046,7 +1721,7 @@ namespace MxXiaoMai
         if (entries.isEmpty())
         {
             auto* emptyLbl = new QLabel(QStringLiteral("尚无已提交事务脚本"), m_scriptDrawerBody);
-            emptyLbl->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(UiPalette::mutedHex()));
+            emptyLbl->setStyleSheet(QStringLiteral("color:%1; ").arg(UiPalette::mutedHex()));
             m_scriptListLayout->addWidget(emptyLbl);
             return;
         }
@@ -2058,7 +1733,7 @@ namespace MxXiaoMai
             const auto& e = entries[i];
             auto* row = new QFrame(listParent);
             row->setObjectName(QStringLiteral("mxXmScriptRow"));
-            row->setFixedHeight(26);
+            row->setFixedHeight(UiMetrics::controlHeight() + 6);
             row->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             auto* hl = new QHBoxLayout(row);
             hl->setContentsMargins(6, 2, 6, 2);
@@ -2068,7 +1743,7 @@ namespace MxXiaoMai
             QString shortScript = e.script;
             if (shortScript.size() > 42)
                 shortScript = shortScript.left(41) + QStringLiteral("…");
-            auto* lbl = new QLabel(QStringLiteral("%1 %2").arg(tierTag, shortScript), row);
+            auto* lbl = new ElidedStatusLabel(QStringLiteral("%1 %2").arg(tierTag, shortScript), row);
             lbl->setObjectName(QStringLiteral("mxXmScriptCode"));
             lbl->setProperty("evicted", e.snapshotEvicted);
             lbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -2079,7 +1754,7 @@ namespace MxXiaoMai
             auto* btnRb = new QPushButton(e.snapshotEvicted ? QStringLiteral("已淘汰") : QStringLiteral("回滚"), row);
             btnRb->setObjectName(QStringLiteral("mxXmHdrBtn"));
             btnRb->setEnabled(e.canUndo && !e.snapshotEvicted);
-            btnRb->setFixedHeight(20);
+            btnRb->setFixedHeight(UiMetrics::controlHeight());
             btnRb->setMinimumWidth(38);
             btnRb->setCursor(Qt::PointingHandCursor);
             btnRb->setToolTip((e.canUndo && !e.snapshotEvicted)

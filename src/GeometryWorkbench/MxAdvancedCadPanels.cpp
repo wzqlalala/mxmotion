@@ -3,6 +3,9 @@
 
 #include "UiShell/MxMainWindow.h"
 #include "UiShell/MxParamWidgets.h"
+#include "GeometryWorkbench/MxAssemblyScope.h"
+#include "GeometryWorkbench/MxAdvancedMateInputs.h"
+#include <QDoubleSpinBox>
 
 #include "UiMetrics.h"
 #include "UiPalette.h"
@@ -13,7 +16,10 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QTimer>
+#include <QSignalBlocker>
 #include <QPushButton>
+#include <QPointer>
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +47,102 @@ namespace MxUi
             const float len = (b - a).length();
             out.push_back({a.x(), a.y(), a.z(), col, 0.0f, 0.0f});
             out.push_back({b.x(), b.y(), b.z(), col, len, 0.0f});
+        }
+
+        QString mateOccurrence(const MxGeo::MxAssemblyDocument& doc,uint32_t id)
+        {
+            const auto* n=doc.node(id);
+            return n?n->name:QString("未指定");
+        }
+
+        MxGeo::AnalyticFeatureMeta mateFeature(const MxGeo::MxAssemblyDocument& doc,const MxGeo::SmartPickHit& hit)
+        {
+            const auto* n=doc.node(hit.instanceNodeId);
+            const auto* p=n && n->protoId==hit.protoId?doc.prototype(hit.protoId):nullptr;
+            if(!p || !hit.subShapeIndex)return {};
+            if(hit.topoKind==MxGeo::TopoKind::Face && hit.subShapeIndex<p->faceMeta.size())
+                return p->faceMeta[hit.subShapeIndex];
+            if(hit.topoKind==MxGeo::TopoKind::Edge && hit.subShapeIndex<p->edgeMeta.size())
+                return p->edgeMeta[hit.subShapeIndex];
+            return {};
+        }
+
+        bool validMateSupport(const MxGeo::MxAssemblyDocument& doc,const MxGeo::SmartPickHit& hit,MxGeo::AssemblyMateKind kind)
+        {
+            using Kind=MxGeo::AssemblyMateKind;
+            using Tag=MxGeo::AnalyticFeatureMeta::FeatureKind;
+            const auto* n=doc.node(hit.instanceNodeId);
+            if(!n || n->protoId!=hit.protoId || n->isSubAssembly)return false;
+            if(kind==Kind::FixComponent)return true;
+            const auto f=mateFeature(doc,hit);
+            if(kind==Kind::PointCoincidence) {
+                if(hit.topoKind==MxGeo::TopoKind::Vertex) {
+                    const auto* p=doc.prototype(hit.protoId);
+                    return p && hit.subShapeIndex && hit.subShapeIndex<p->topoVertexPoints.size();
+                }
+                return f.kind==Tag::Sphere || f.kind==Tag::CircleEdge;
+            }
+            const bool axis=f.hasInferredAxis() || f.kind==Tag::LineEdge;
+            if(kind==Kind::Concentric)return axis;
+            if(kind==Kind::TouchAlign || kind==Kind::DistanceOffset)return f.kind==Tag::Plane;
+            return axis || f.kind==Tag::Plane;
+        }
+
+        // 位姿预览与手柄公用实际装配坐标，旋转视口后仍可直接点箭头翻向。
+        void mateHandle(MxMainWindow* window,const MxGeo::AssemblyMateConstraint& mate,QCheckBox* flip,QLineEdit* editor)
+        {
+            using Kind=MxGeo::AssemblyMateKind;
+            auto& fp=window->sceneSelection().featurePreview;
+            fp.clear();
+            auto* n=window->assemblyDocument().node(mate.movingNodeId);
+            if(!n || mate.kind==Kind::FixComponent || mate.kind==Kind::PointCoincidence ||
+                    mate.kind==Kind::Perpendicular)return;
+            fp.arrowOrigin=n->worldTransform.map(mate.movingLocalPoint);
+            fp.arrowDirection=n->worldTransform.mapVector(mate.movingLocalAxis).normalized();
+            fp.active=fp.showDirectionArrow=true;
+            fp.arrowLengthMm=0;
+            fp.handleLabel="翻向";
+            fp.onArrowClicked=[button=QPointer<QCheckBox>(flip)]{if(button)button->click();};
+            if(mate.kind==Kind::Angle || mate.kind==Kind::DistanceOffset || mate.axialOffsetEnabled) {
+                fp.handleLabel=QString::number(mate.offsetOrAngle,'g',9)+(mate.kind==Kind::Angle?"°":" mm");
+                fp.onDimensionEntered=[line=QPointer<QLineEdit>(editor)](const QString& value) {
+                    if(!line)return;
+                    line->setText(value);
+                    QMetaObject::invokeMethod(line,"editingFinished",Qt::DirectConnection);
+                };
+            }
+        }
+
+        QString mateMovement(const QVector3D& delta)
+        {
+            const auto number=[](float value) {
+                return QString::number(std::abs(value)<1.e-5?0.f:value,'g',6);
+            };
+            return QString("移动量  X %1   Y %2   Z %3 mm").arg(number(delta.x()),number(delta.y()),number(delta.z()));
+        }
+
+        void mateStatus(QLabel* label,const QString& text,bool issue=false)
+        {
+            label->setTextFormat(Qt::PlainText);
+            label->setWordWrap(true);
+            label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            label->setText(text);
+            label->setToolTip(text);
+            label->setStyleSheet("color:"+(issue?UiPalette::errorHex():UiPalette::textHex()));
+            const auto w=std::max(160,label->width());
+            label->setFixedHeight(std::max(44,label->fontMetrics().boundingRect(
+                {0,0,w-4,3000},Qt::TextWordWrap,text).height()+10));
+            for(auto* parent=label->parentWidget();parent;parent=parent->parentWidget())
+                if(auto* section=dynamic_cast<MechMainWindow::FoldSection*>(parent)) {section->refreshLayout();break;}
+        }
+
+        // Keep the unrounded text while editing. The degree and length parsers reject mixed dimensions.
+        void watchMateValue(QLineEdit* edit,QWidget* panel,const std::function<void()>& refresh)
+        {
+            auto* timer=new QTimer(panel);timer->setSingleShot(true);timer->setInterval(140);
+            QObject::connect(timer,&QTimer::timeout,panel,refresh);
+            QObject::connect(edit,&QLineEdit::textEdited,panel,[timer]{timer->start();});
+            QObject::connect(edit,&QLineEdit::editingFinished,panel,[timer,refresh]{timer->stop();refresh();});
         }
 
         struct AdvSeeThroughGuard
@@ -225,8 +327,13 @@ namespace MxUi
         }
     } // namespace
 
-    MxActionPanelFrame* openAdvancedCadModelingPanel(MxMainWindow* mainWin,
-                                                     ModelingCommandKind kind)
+    static MxActionPanelFrame* openCadPanel(MxMainWindow*,ModelingCommandKind,const MxGeo::AssemblyMateConstraint&);
+    MxActionPanelFrame* openAdvancedCadModelingPanel(MxMainWindow* mainWin,ModelingCommandKind kind)
+    {
+        return openCadPanel(mainWin,kind,{});
+    }
+    static MxActionPanelFrame* openCadPanel(MxMainWindow* mainWin,ModelingCommandKind kind,
+                                           const MxGeo::AssemblyMateConstraint& edit)
     {
         if (!mainWin)
             return nullptr;
@@ -292,8 +399,6 @@ namespace MxUi
             auto* offsetEdit = new mCalcLineEdit(QStringLiteral("25.0"), sec); offsetEdit->setUnit(QStringLiteral("mm"));
             auto* angleEdit  = new mCalcLineEdit(QStringLiteral("45.0"), sec); angleEdit->setUnit(QStringLiteral("°"));
             auto* sizeEdit   = new mCalcLineEdit(QStringLiteral("75.0"), sec); sizeEdit->setUnit(QStringLiteral("mm"));
-            auto* nameEdit   = new QLineEdit(QString(), sec);
-            nameEdit->setPlaceholderText(QStringLiteral("留空自动编号，如 基准平面_1"));
 
             sec->addRow(QStringLiteral("构造方式:"), methodCombo);
             sec->addRow(QStringLiteral("参考基准:"), stdRefCombo);
@@ -306,7 +411,6 @@ namespace MxUi
             sec->addRow(QStringLiteral("偏置距离:"), offsetEdit);
             sec->addRow(QStringLiteral("旋转角度:"), angleEdit);
             sec->addRow(QStringLiteral("显示半宽:"), sizeEdit);
-            sec->addRow(QStringLiteral("基准名称:"), nameEdit);
             panel->addSection(sec);
 
             auto buildDraftDatum = [=](MxGeo::DatumObject& outD, QString& outErr) -> bool {
@@ -388,7 +492,6 @@ namespace MxUi
 
                 outD.halfWidthMm = static_cast<float>(std::clamp(sizeEdit->value(), 20.0, 600.0));
                 outD.halfHeightMm = outD.halfWidthMm * 0.76f;
-                outD.name = nameEdit->text().trimmed();
                 return true;
             };
 
@@ -552,14 +655,12 @@ namespace MxUi
                 dirX = new MxDirectionPickerWidget(QStringLiteral("X 轴参考方向"), false, QString(), QString(), sec);
                 dirX->setDirection(QVector3D(1.0f, 0.0f, 0.0f), true);
             }
-            auto* nameEdit = new QLineEdit(QString(), sec);
 
             sec->addRow(ptOrigin);
             sec->addRow(ptSecond);
             sec->addRow(dirMain);
             if (dirX)
                 sec->addRow(dirX);
-            sec->addRow(QStringLiteral("基准名称:"), nameEdit);
             panel->addSection(sec);
 
             if (isAxis)
@@ -635,9 +736,8 @@ namespace MxUi
                 else
                 {
                     d = MxGeo::MxAssemblyDocument::makeDatumCsys(
-                        ptOrigin->coordinate(), dirX->direction(), dirMain->direction(), nameEdit->text().trimmed());
+                        ptOrigin->coordinate(), dirX->direction(), dirMain->direction(), QString());
                 }
-                d.name = nameEdit->text().trimmed();
                 const uint32_t did = mainWin->assemblyDocument().addDatumObject(d);
                 const auto* added = mainWin->assemblyDocument().datum(did);
                 finishRefresh(QStringLiteral("[基准构造] 已创建 %1").arg(added ? added->name : panel->windowTitle()));
@@ -696,7 +796,6 @@ namespace MxUi
             auto* boolCombo = makeAdvBoolCombo(MxGeo::FeatureBoolMode::CreateNew, secLaw);
             auto* targetPick = new MxTopoPickRowWidget(MxRender::PickFilterMode::PartOnly, false, false, false, secLaw);
             targetPick->bindSceneSelection(&sel);
-            auto* nameEdit = new QLineEdit(QStringLiteral("引导扫掠体"), secLaw);
 
             secLaw->addRow(QStringLiteral("总扭转角:"), twistEdit);
             secLaw->addRow(QStringLiteral("末端缩放比:"), scaleEdit);
@@ -704,7 +803,6 @@ namespace MxUi
             secLaw->addRow(frenetChk);
             secLaw->addRow(QStringLiteral("布尔模式:"), boolCombo);
             secLaw->addRow(QStringLiteral("目标部件:"), targetPick);
-            secLaw->addRow(QStringLiteral("特征名称:"), nameEdit);
             panel->addSection(secLaw);
 
             auto buildSweepSpec = [=](MxGeo::SweptSectionSpec& sp, int* outSkIdx = nullptr) -> bool {
@@ -748,7 +846,7 @@ namespace MxUi
                 sp.frenetMode = frenetChk->isChecked();
                 sp.boolModeRaw = static_cast<uint8_t>(boolCombo->currentData().toInt());
                 sp.targetNodeId = targetPick->primaryNodeId();
-                sp.featureName = nameEdit->text().trimmed().isEmpty() ? QStringLiteral("引导扫掠") : nameEdit->text().trimmed();
+                sp.featureName = QStringLiteral("引导扫掠体");
                 return !sp.sectionWorldShape.IsNull() && !sp.spineWorldWire.IsNull();
             };
 
@@ -866,12 +964,10 @@ namespace MxUi
                 auto* g1Chk  = new QCheckBox(QStringLiteral("保持 G1 支撑曲面相切连续"), sec);
                 g1Chk->setChecked(true);
                 auto* sewChk = new QCheckBox(QStringLiteral("自动缝合入源部件，封闭壳体自动转为实体"), sec);
-                auto* nameEd = new QLineEdit(QStringLiteral("有界补片曲面"), sec);
 
                 sec->addRow(QStringLiteral("闭合边界边:"), edgePick);
                 sec->addRow(g1Chk);
                 sec->addRow(sewChk);
-                sec->addRow(QStringLiteral("曲面名称:"), nameEd);
                 panel->addSection(sec);
 
                 auto buildSpec = [=](MxGeo::BoundedPatchSpec& sp) -> bool {
@@ -886,7 +982,7 @@ namespace MxUi
                     sp.tangentG1 = g1Chk->isChecked();
                     sp.sewIntoTarget = sewChk->isChecked();
                     sp.targetNodeId = edgePick->primaryNodeId();
-                    sp.featureName = nameEd->text().trimmed().isEmpty() ? QStringLiteral("有界补片曲面") : nameEd->text().trimmed();
+                    sp.featureName = QStringLiteral("有界补片曲面");
                     return !sp.boundaryWorldEdges.empty();
                 };
 
@@ -953,14 +1049,12 @@ namespace MxUi
                 g1Chk->setChecked(true);
                 auto* magEd  = new mCalcLineEdit(QStringLiteral("1.0"), sec);
                 auto* revChk = new QCheckBox(QStringLiteral("反转目标边端点配对方向"), sec);
-                auto* nameEd = new QLineEdit(QStringLiteral("桥接过渡曲面"), sec);
 
                 sec->addRow(QStringLiteral("起始边界 A:"), edgeA);
                 sec->addRow(QStringLiteral("目标边界 B:"), edgeB);
                 sec->addRow(g1Chk);
                 sec->addRow(QStringLiteral("相切张力比:"), magEd);
                 sec->addRow(revChk);
-                sec->addRow(QStringLiteral("曲面名称:"), nameEd);
                 panel->addSection(sec);
 
                 auto buildSpec = [=](MxGeo::BridgeSurfaceSpec& sp) -> bool {
@@ -973,7 +1067,7 @@ namespace MxUi
                     sp.tangentG1 = g1Chk->isChecked();
                     sp.tangentMagnitude = magEd->value();
                     sp.reverseEdgeB = revChk->isChecked();
-                    sp.featureName = nameEd->text().trimmed().isEmpty() ? QStringLiteral("桥接过渡曲面") : nameEd->text().trimmed();
+                    sp.featureName = QStringLiteral("桥接过渡曲面");
                     return !sp.edgeWorldA.IsNull() && !sp.edgeWorldB.IsNull();
                 };
 
@@ -1490,14 +1584,12 @@ namespace MxUi
 
             auto* thickEdit = new mCalcLineEdit(QStringLiteral("4.0"), sec); thickEdit->setUnit(QStringLiteral("mm"));
             auto* flipDirChk = new QCheckBox(QStringLiteral("反转延伸填充侧"), sec);
-            auto* nameEdit  = new QLineEdit(QStringLiteral("加强筋"), sec);
 
             sec->addRow(QStringLiteral("筋轮廓草图:"), skCombo);
             sec->addRow(QStringLiteral("目标实体:"),   targetPick);
             sec->addRow(QStringLiteral("腹板方位:"),   orientCombo);
             sec->addRow(QStringLiteral("对称筋厚 T:"), thickEdit);
             sec->addRow(flipDirChk);
-            sec->addRow(QStringLiteral("特征名称:"),   nameEdit);
             panel->addSection(sec);
 
             auto buildRibSpec = [=](MxGeo::RibFeatureSpec& sp, int* outSkIdx = nullptr) -> bool {
@@ -1517,7 +1609,7 @@ namespace MxUi
                 sp.sketchNormalWorld = sk->sketchPlane().normal;
                 sp.parallelToSketchPlane = (orientCombo->currentData().toInt() == 1);
                 sp.thicknessMm = std::max(0.2, thickEdit->value());
-                sp.featureName = nameEdit->text().trimmed().isEmpty() ? QStringLiteral("加强筋") : nameEdit->text().trimmed();
+                sp.featureName = QStringLiteral("加强筋");
 
                 const auto* tn = mainWin->assemblyDocument().node(sp.targetNodeId);
                 const auto* tp = tn ? mainWin->assemblyDocument().prototype(tn->protoId) : nullptr;
@@ -1751,181 +1843,500 @@ namespace MxUi
         }
 
         // =====================================================================
-        // 9. 三维装配配合定位约束 (AssemblyMate: 同轴/贴合/距离/平行/垂直/角度/固定 + 实时位姿预览)
+        // 装配配合共用拾取序列、临时位置和单次撤销。
         // =====================================================================
         if (kind == ModelingCommandKind::AssemblyMate)
         {
-            auto* panel = new MxActionPanelFrame(QStringLiteral("装配配合定位"), true);
-            auto savedPose = std::make_shared<std::pair<uint32_t, QMatrix4x4>>(0u, QMatrix4x4());
-
-            auto restorePreviewPose = [mainWin, savedPose] {
-                if (savedPose->first != 0)
-                {
-                    mainWin->assemblyDocument().setNodeWorldTransform(savedPose->first, savedPose->second);
-                    savedPose->first = 0;
-                    MxRender::MxBgfxContext::instance().requestFrame();
-                }
-            };
-
-            panel->setTeardownCallback([mainWin, restorePreviewPose] {
-                restorePreviewPose();
-                mainWin->sceneSelection().featurePreview.clear();
-                MxPickTargetHub::instance().clearActiveReceiver();
+            using Kind=MxGeo::AssemblyMateKind;
+            using Feature=MxGeo::AnalyticFeatureMeta;
+            using Tag=Feature::FeatureKind;
+            const auto selected=filterInitialHits(mainWin,MxRender::PickFilterMode::SmartAll);
+            const bool editing=edit.mateId!=0;
+            auto* panel=new MxActionPanelFrame(editing?"编辑装配配合":"装配配合",true);
+            panel->setObjectName(editing?"mate_edit":"mate_create");
+            if(editing)panel->applyButton()->hide();
+            sel.pickingAssemblyMate=true;
+            auto originalPositions=std::make_shared<MxGeo::AssemblyPositionSnapshot>(doc.capturePositions());
+            auto previewing=std::make_shared<bool>(false);
+            auto restorePreviewPose=[=] {
+                if(!*previewing) return;
+                *previewing=false;
+                mainWin->assemblyDocument().restorePositions(*originalPositions);
                 MxRender::MxBgfxContext::instance().requestFrame();
+            };
+            panel->setTeardownCallback([=] {
+                mainWin->sceneSelection().pickingAssemblyMate=false;
+                restorePreviewPose();clearPreviewAndPick();
             });
-
-            auto* sec = new MechMainWindow::FoldSection(QStringLiteral("配合类型与几何图元"), panel);
-            auto* kindCombo = new QComboBox(sec);
-            kindCombo->addItem(QStringLiteral("同轴配合"),             int(MxGeo::AssemblyMateKind::Concentric));
-            kindCombo->addItem(QStringLiteral("接触贴合"),             int(MxGeo::AssemblyMateKind::TouchAlign));
-            kindCombo->addItem(QStringLiteral("距离偏置配合"),         int(MxGeo::AssemblyMateKind::DistanceOffset));
-            kindCombo->addItem(QStringLiteral("平行配合"),             int(MxGeo::AssemblyMateKind::Parallel));
-            kindCombo->addItem(QStringLiteral("垂直配合"),             int(MxGeo::AssemblyMateKind::Perpendicular));
-            kindCombo->addItem(QStringLiteral("指定夹角配合"),             int(MxGeo::AssemblyMateKind::Angle));
-            kindCombo->addItem(QStringLiteral("固定组件当前空间位姿"),     int(MxGeo::AssemblyMateKind::FixComponent));
-
-            auto* movPick = new MxTopoPickRowWidget(MxRender::PickFilterMode::SmartAll, false, false, false, sec);
-            movPick->bindSceneSelection(&sel);
-            movPick->setPromptText(QStringLiteral("拾取待移动零件上的面/孔/边"));
-
-            auto* refPick = new MxTopoPickRowWidget(MxRender::PickFilterMode::SmartAll, false, false, false, sec);
-            refPick->bindSceneSelection(&sel);
-            refPick->setPromptText(QStringLiteral("拾取基准目标零件上的面/孔/边"));
-
-            auto* refDatumCombo = new QComboBox(sec);
-            refDatumCombo->addItem(QStringLiteral("使用上方拾取的目标零件图元"), 0);
-            for (const auto& d : doc.datums())
-                refDatumCombo->addItem(QStringLiteral("对齐至独立基准：%1").arg(d.name), int(d.datumId));
-
-            auto* valEdit = new mCalcLineEdit(QStringLiteral("10.0"), sec); valEdit->setUnit(QStringLiteral("mm"));
-            auto* flipChk = new QCheckBox(QStringLiteral("翻转对齐方向"), sec);
-            auto* resLbl  = new QLabel(QStringLiteral("未拾取配合几何"), sec);
-
-            sec->addRow(QStringLiteral("配合类型:"), kindCombo);
-            sec->addRow(QStringLiteral("运动组件:"), movPick);
-            sec->addRow(QStringLiteral("目标几何:"), refPick);
-            sec->addRow(QStringLiteral("或选基准:"), refDatumCombo);
-            sec->addRow(QStringLiteral("距离/夹角:"), valEdit);
-            sec->addRow(flipChk);
-            sec->addRow(QStringLiteral("定位状态:"), resLbl);
+            auto* sec=new MechMainWindow::FoldSection("定位方式",panel);
+            auto* mode=new QComboBox(sec);mode->setObjectName("mate_mode");
+            mode->addItems({"建立约束","临时吸附"});
+            mode->setToolTip("临时吸附只改变这一次的位置，不在树中新增配合。");
+            sec->addRow("操作",mode);
+            auto* enabled=new QCheckBox("启用配合",sec);
+            enabled->setChecked(!edit.suppressed);enabled->setObjectName("mate_enabled");
+            sec->addRow(enabled);sec->setRowVisible(enabled,editing);sec->setRowVisible(mode,!editing);
+            const auto scope=sel.activeAssemblyId;
+            if(scope && doc.node(scope)) {
+                auto* level=new QLabel(mateOccurrence(doc,scope),sec);
+                level->setTextFormat(Qt::PlainText);level->setWordWrap(true);
+                sec->addRow("当前层级",level);
+            }
+            auto* kindCombo=new QComboBox(sec);kindCombo->setObjectName("mate_kind");
+            kindCombo->addItem("自动识别",-1);
+            kindCombo->addItem("同轴",int(Kind::Concentric));
+            kindCombo->addItem("贴合",int(Kind::TouchAlign));
+            kindCombo->addItem("距离",int(Kind::DistanceOffset));
+            kindCombo->addItem("平行",int(Kind::Parallel));
+            kindCombo->addItem("垂直",int(Kind::Perpendicular));
+            kindCombo->addItem("夹角",int(Kind::Angle));
+            kindCombo->addItem("固定",int(Kind::FixComponent));
+            kindCombo->addItem("点重合",int(Kind::PointCoincidence));
+            for(int i=int(Kind::Width);i<=int(Kind::EqualSpacing);++i)
+                kindCombo->addItem(MxGeo::advancedMateLabel(Kind(i)),i);
+            kindCombo->setMaxVisibleItems(20);
+            auto picker=[&](const QString& id,const QString& prompt) {
+                auto* pick=new MxTopoPickRowWidget(MxRender::PickFilterMode::SmartAll,false,false,false,sec);
+                pick->setObjectName(id);pick->bindSceneSelection(&sel);pick->setPromptText(prompt);
+                return pick;
+            };
+            auto* movPick=picker("mate_moving","选择几何");
+            auto* refPick=picker("mate_reference","选择几何");
+            auto* second=picker("mate_moving_second","选择另一外侧面");
+            auto* end=picker("mate_reference_second","选择另一内侧面");
+            auto* pivot=picker("mate_third","选择平面");
+            auto* leftLabel=new PanelLabel("移动件");
+            auto* rightLabel=new PanelLabel("参考件");
+            auto* endLabel=new PanelLabel("另一内侧");
+            auto* pivotLabel=new PanelLabel("对称面");
+            auto* swap=new QPushButton("交换移动件与参考件",sec);
+            swap->setObjectName("mate_swap");
+            auto* refDatumCombo=new QComboBox(sec);
+            refDatumCombo->setObjectName("mate_datum");
+            refDatumCombo->addItem("零件几何",0);
+            for(const auto& d:doc.datums()) refDatumCombo->addItem(d.name,int(d.datumId));
+            sec->addRow("方式",kindCombo);
+            sec->addRow(leftLabel,movPick);
+            sec->addRow("另一外面",second);
+            sec->addRow("基准",refDatumCombo);
+            sec->addRow(rightLabel,refPick);
+            sec->addRow(endLabel,end);
+            sec->addRow(pivotLabel,pivot);
+            sec->addRow(swap);
+            auto* continuous=new QCheckBox("连续装配",sec);continuous->setObjectName("mate_continue");
+            auto* pattern=new QComboBox(sec);pattern->setObjectName("mate_pattern");
+            pattern->addItems({"沿用参考件","链式接续"});
+            pattern->setToolTip("单击应用后，沿用原参考几何，或以上一次的移动件作为下一个参考。");
+            sec->addRow(continuous);sec->addRow("应用后",pattern);
             panel->addSection(sec);
-
-            auto buildDraftMate = [=](MxGeo::AssemblyMateConstraint& outM) -> bool {
-                if (movPick->hits().empty())
+            auto* dims=new MechMainWindow::FoldSection("方向与偏置",panel);
+            auto* valEdit=new mCalcLineEdit("0",dims);
+            valEdit->setObjectName("mate_offset");valEdit->setUnit("mm");
+            auto* flipChk=new QCheckBox("翻转对齐方向",dims);flipChk->setObjectName("mate_flip");
+            auto* axial=new QCheckBox("指定轴向偏置",dims);axial->setObjectName("mate_axial");
+            axial->setToolTip("以参考轴正向为正。圆边取圆心，柱面取轴段中点。取消勾选可保留当前轴向位置。");
+            auto* live=new QCheckBox("预览装配位置",dims);live->setChecked(true);live->setObjectName("mate_preview");
+            auto* resLbl=new QLabel(dims);resLbl->setObjectName("mate_diagnosis");
+            auto* widthMode=new QComboBox(dims);widthMode->setObjectName("mate_width_mode");
+            widthMode->addItem("居中","center");widthMode->addItem("偏置","offset");
+            widthMode->addItem("比例","ratio");widthMode->addItem("自由","free");
+            auto* ratio=new QDoubleSpinBox(dims);ratio->setObjectName("mate_ratio");
+            ratio->setRange(0,100);ratio->setDecimals(4);ratio->setValue(50);ratio->setSuffix(" %");
+            ratio->setToolTip("第一侧间隙占总间隙的百分比。");
+            auto* low=new mCalcLineEdit("0",dims);auto* high=new mCalcLineEdit("10",dims);
+            low->setObjectName("mate_min");high->setObjectName("mate_max");
+            auto* lock=new QCheckBox("锁定旋转",dims);lock->setObjectName("mate_lock_rotation");
+            auto* inside=new QCheckBox("内切",dims);inside->setObjectName("mate_internal");
+            auto* numberLabel=new PanelLabel("偏置");
+            dims->addRow("宽度定位",widthMode);dims->addRow("间隙比例",ratio);
+            dims->addRow("下限",low);dims->addRow("上限",high);
+            dims->addRow(lock);dims->addRow(axial);dims->addRow(numberLabel,valEdit);
+            dims->addRow(inside);dims->addRow(flipChk);dims->addRow(live);
+            dims->addRow(resLbl);panel->addSection(dims);
+            auto targetKind=[=] {
+                if(kindCombo->currentData().toInt()!=-1) return Kind(kindCombo->currentData().toInt());
+                const auto& hits=movPick->hits().empty() && !refDatumCombo->currentData().toInt()?refPick->hits():movPick->hits();
+                const auto f=hits.empty()?Feature{}:mateFeature(mainWin->assemblyDocument(),hits.front());
+                if(f.kind==Tag::Sphere || (!hits.empty() && hits.front().topoKind==MxGeo::TopoKind::Vertex))
+                    return Kind::PointCoincidence;
+                return f.hasInferredAxis() || f.kind==Tag::LineEdge ?Kind::Concentric:Kind::TouchAlign;
+            };
+            auto validGeometry=[=](const MxTopoPickRowWidget* pick,Kind k) {
+                return !pick->hits().empty() && validMateSupport(mainWin->assemblyDocument(),pick->hits().front(),k);
+            };
+            auto fixedReference=std::make_shared<MxGeo::SmartPickHit>();
+            auto picked=[](const MxTopoPickRowWidget* field){return field->hits().empty()?MxGeo::SmartPickHit{}:field->hits().front();};
+            auto nearest=std::make_shared<bool>(!editing);
+            auto needsOuter=[=]{
+                return targetKind()==Kind::Width && mateFeature(mainWin->assemblyDocument(),picked(movPick)).kind==Tag::Plane;
+            };
+            auto buildDraftMate=[=](MxGeo::AssemblyMateConstraint& draft)->bool {
+                const auto mk=targetKind();
+                const bool fix=mk==Kind::FixComponent;
+                const uint32_t did=fix?0:uint32_t(refDatumCombo->currentData().toInt());
+                auto reject=[=](QString reason){
+                    dims->setRowVisible(resLbl,!reason.isEmpty());
+                    mateStatus(resLbl,reason,true);
                     return false;
-                const auto mk = static_cast<MxGeo::AssemblyMateKind>(kindCombo->currentData().toInt());
-                const uint32_t did = static_cast<uint32_t>(refDatumCombo->currentData().toInt());
-                MxGeo::SmartPickHit rHit;
-                if (mk != MxGeo::AssemblyMateKind::FixComponent && did == 0)
-                {
-                    if (refPick->hits().empty())
-                        return false;
-                    rHit = refPick->hits().front();
-                    if (rHit.instanceNodeId == movPick->hits().front().instanceNodeId)
-                        return false;
+                };
+                if(movPick->hits().empty())return reject({});
+                const auto& model=mainWin->assemblyDocument();
+                const auto moving=movPick->hits().front();
+                const auto label=mateOccurrence(model,moving.instanceNodeId);
+                const bool plane=mk==Kind::TouchAlign || mk==Kind::DistanceOffset;
+                const QString hint=mk==Kind::PointCoincidence?"请选择顶点、球面或圆边。":mk==Kind::Concentric?"请选圆柱面、圆边或直线边。":plane?"请选平面。":"请选平面、轴面或直线边。";
+                if(!AssemblyScope::contains(model,scope,moving.instanceNodeId))
+                    return reject("该零件不在当前装配内。请双击上层装配后再选择。");
+                if(mk>=Kind::Width) {
+                    using namespace AdvancedMate;
+                    if(AssemblyScope::fixation(model,moving.instanceNodeId) && !editing)return reject("移动件已固定，请选择其他零件。");
+                    const bool datum=did && usesReferenceDatum(mk);
+                    const auto b=datum?Hit{}:picked(refPick);
+                    const auto c=needsOuter()?picked(second):third(mk) && !did?picked(pivot):Hit{};
+                    const auto e=secondPart(mk)?picked(end):Hit{};
+                    if(!supported(model,mk,moving,true))return reject("请按移动件提示选择合适的几何。");
+                    if((!datum && !b.isValid()) || ((needsOuter() || (third(mk) && !did)) && !c.isValid()) ||
+                       (secondPart(mk) && !e.isValid()))return reject({});
+                    for(const auto& h:{b,c,e})if(h.isValid() && !AssemblyScope::contains(model,scope,h.instanceNodeId))
+                        return reject("选中的几何超出当前装配，请激活共同的上层装配。");
+                    Options options;options.datum=did;options.flip=flipChk->isChecked();options.internal=inside->isChecked();
+                    if(mk==Kind::Width) {
+                        options.mode=widthMode->currentData().toString();
+                        if(options.mode=="offset" && !valEdit->isValid())return reject("请输入有效的偏置长度。");
+                        if(options.mode=="offset")options.value=valEdit->value();
+                        if(options.mode=="ratio")options.value=ratio->value()/100.;
+                    }
+                    if(mk==Kind::DistanceRange || mk==Kind::AngleRange) {
+                        if(!low->isValid() || !high->isValid())return reject("请检查上下限数值和单位。");
+                        options.lo=low->value();options.hi=high->value();
+                        if(options.lo>options.hi)return reject("下限不能大于上限。");
+                    }
+                    QString error;
+                    if(!AdvancedMate::build(model,mk,moving,b,c,e,options,draft,error))return reject(error);
+                    if(editing) {
+                        draft.mateId=edit.mateId;draft.name=edit.name;draft.suppressed=!enabled->isChecked();
+                        if(mk==Kind::RigidGroup && draft.movingNodeId==edit.movingNodeId && draft.referenceNodeId==edit.referenceNodeId)
+                            draft.parameters=edit.parameters;
+                    }
+                    if(*nearest && (mk==Kind::Width || mk==Kind::SlotMate || mk==Kind::Tangent)) {
+                        const auto& tr=model.node(draft.movingNodeId)->worldTransform;
+                        const auto* ref=model.node(draft.referenceNodeId);
+                        const auto r=ref?ref->worldTransform:QMatrix4x4{};
+                        const auto u=tr.mapVector(draft.movingLocalAxis),v=r.mapVector(draft.referenceLocalAxis);
+                        bool opposite=QVector3D::dotProduct(u,v)<0;
+                        if(mk==Kind::Tangent && draft.parameters["tangentKind"]!="cylinderCylinder") {
+                            const auto delta=tr.map(draft.movingLocalPoint)-r.map(draft.referenceLocalPoint);
+                            opposite=draft.parameters["reverseRoles"].toBool()?QVector3D::dotProduct(-delta,u)<0:QVector3D::dotProduct(delta,v)<0;
+                        }
+                        const QSignalBlocker blocker(flipChk);
+                        flipChk->setChecked(opposite);draft.flipAlignment=opposite;*nearest=false;
+                    }
+                    return true;
                 }
-                outM = mainWin->assemblyDocument().makeMateFromPicks(
-                    mk, movPick->hits().front(), rHit, did, valEdit->value(), flipChk->isChecked());
+                if(!validGeometry(movPick,mk)) return reject(label+"\n"+hint);
+                if(AssemblyScope::fixation(model,moving.instanceNodeId))
+                    return reject(label+" 已固定，请先解除固定。");
+                MxGeo::SmartPickHit ref;
+                if(!fix && !did) {
+                    if(refPick->hits().empty())return reject({});
+                    ref=refPick->hits().front();
+                    if(!AssemblyScope::contains(model,scope,ref.instanceNodeId))
+                        return reject("参考件不在当前装配内，请激活共同的上层装配。");
+                    if(ref.instanceNodeId==moving.instanceNodeId) return reject("两个图元属于同一零件，请重新选择参考件。");
+                    if(!validGeometry(refPick,mk))return reject("参考件不适用。"+hint);
+                }
+                const bool axialOffset=mk==Kind::Concentric && axial->isChecked();
+                const bool needsValue=axialOffset || mk==Kind::DistanceOffset || mk==Kind::Angle;
+                if(needsValue && !valEdit->isValid())return reject("检查数值和单位。长度可输入 1.2 cm，角度可输入 30°。");
+                if(mk==Kind::Angle && (valEdit->value()<0 || valEdit->value()>180))return reject("夹角范围为 0° 至 180°。");
+                draft=model.makeMateFromPicks(mk,moving,ref,did,needsValue?valEdit->value():0.,
+                    !fix && mk!=Kind::PointCoincidence && mk!=Kind::Perpendicular && flipChk->isChecked());
+                draft.axialOffsetEnabled=axialOffset;
+                if(mk==Kind::Concentric && lock->isChecked() && !AdvancedMate::lock(model,draft))
+                    return reject("锁转参考已失效，请重新选择。");
                 return true;
             };
-
-            auto refreshLiveMatePreview = [=] {
+            auto refreshLiveMatePreview=[=] {
                 restorePreviewPose();
+                mainWin->sceneSelection().featurePreview.clear();
+                mainWin->sceneSelection().hoveredHit={};
+                MxRender::MxBgfxContext::instance().requestFrame();
+                panel->okButton()->setEnabled(false);
+                panel->applyButton()->setEnabled(false);
                 MxGeo::AssemblyMateConstraint draft;
-                if (!buildDraftMate(draft))
-                    return;
-                const auto* movN = mainWin->assemblyDocument().node(draft.movingNodeId);
-                if (!movN)
-                    return;
-                *savedPose = {draft.movingNodeId, movN->worldTransform};
-                QMatrix4x4 previewTr;
-                double err = 0.0;
-                if (mainWin->assemblyDocument().previewAssemblyMateTransform(draft, previewTr, &err))
-                {
-                    mainWin->assemblyDocument().setNodeWorldTransform(draft.movingNodeId, previewTr);
-                    resLbl->setText(QStringLiteral("实时预览已就位 · 定位残差 %1").arg(err, 0, 'e', 2));
+                if(!buildDraftMate(draft))return;
+                dims->setRowVisible(resLbl,true);
+                auto& model=mainWin->assemblyDocument();
+                // Solve the complete constraint set in isolation so the preview and OK have identical conflict handling.
+                auto simulated=model;
+                QString why;
+                if(!(editing?simulated.updateAssemblyMate(edit.mateId,draft,why):bool(simulated.addAssemblyMate(draft,why)))) { mateStatus(resLbl,why,true);return; }
+                const auto point=draft.movingLocalPoint;
+                const auto delta=simulated.node(draft.movingNodeId)->worldTransform.map(point)-
+                                 model.node(draft.movingNodeId)->worldTransform.map(point);
+                const bool temporary=mode->currentIndex()==1;
+                const auto freedom=temporary?model.assemblyFreedom(draft.movingNodeId):simulated.assemblyFreedom(draft.movingNodeId);
+                auto pose=simulated.capturePositions();
+                QStringList moved;
+                for(const auto& n:simulated.nodes()) {
+                    if(!n.isSubAssembly && n.nodeId!=draft.movingNodeId &&
+                       n.worldTransform!=model.node(n.nodeId)->worldTransform)
+                        moved<<mateOccurrence(model,n.nodeId);
                 }
+                pose.mates=originalPositions->mates;
+                if(live->isChecked()) {
+                    model.restorePositions(pose); *previewing=true;
+                    if(draft.kind<Kind::Width || !flipChk->isHidden())mateHandle(mainWin,draft,flipChk,valEdit);
+                }
+                QString result;
+                if(draft.kind!=Kind::FixComponent) {
+                    result+=(kindCombo->currentData().toInt()==-1?
+                        QString(draft.kind==Kind::Concentric?"同轴":draft.kind==Kind::PointCoincidence?"点重合":"贴合"):kindCombo->currentText());
+                    if(draft.axialOffsetEnabled) result+=QString("   轴向 %1 mm").arg(draft.offsetOrAngle);
+                    result+=AdvancedMate::gaps(simulated,draft);
+                    if(!draft.suppressed)result+="\n"+mateMovement(delta);else result+="\n已抑制";
+                } else result="固定";
+                if(!moved.isEmpty())result+="\n随动  "+moved.mid(0,3).join("、")+
+                    (moved.size()>3?QString(" 等 %1 件").arg(moved.size()):QString());
+                if(temporary)result+="\n临时吸附";
+                result+="\n"+freedom;
+                mateStatus(resLbl,result);
+                panel->okButton()->setEnabled(true);
+                panel->applyButton()->setEnabled(true);
                 MxRender::MxBgfxContext::instance().requestFrame();
             };
-
-            auto syncMateRows = [=] {
-                const auto mk = static_cast<MxGeo::AssemblyMateKind>(kindCombo->currentData().toInt());
-                const bool isFix = (mk == MxGeo::AssemblyMateKind::FixComponent);
-                const bool hasVal = (mk == MxGeo::AssemblyMateKind::DistanceOffset || mk == MxGeo::AssemblyMateKind::Angle);
-                sec->setRowVisible(refPick, !isFix);
-                sec->setRowVisible(refDatumCombo, !isFix);
-                sec->setRowVisible(valEdit, hasVal);
-                sec->setRowVisible(flipChk, !isFix);
-                if (mk == MxGeo::AssemblyMateKind::Angle)
-                {
-                    valEdit->setUnit(QStringLiteral("°"));
-                    if (std::abs(valEdit->value() - 10.0) < 1e-6) valEdit->setValue(45.0);
+            auto savedNumber=std::make_shared<std::pair<double,double>>(0.,45.);
+            auto wasAngle=std::make_shared<bool>(false);
+            auto syncMateRows=[=] {
+                // 固定件只能作参考。交换控件的实际内容，使预览、翻向和提交使用同一选择。
+                auto& assembly=mainWin->assemblyDocument();
+                if(targetKind()<Kind::Width && targetKind()!=Kind::FixComponent && !refDatumCombo->currentData().toInt() &&
+                   !movPick->hits().empty() && AssemblyScope::fixation(assembly,movPick->hits().front().instanceNodeId) &&
+                   (refPick->hits().empty() || !AssemblyScope::fixation(assembly,refPick->hits().front().instanceNodeId))) {
+                    const auto first=movPick->hits();
+                    movPick->setHits(refPick->hits(),&assembly,false);
+                    refPick->setHits(first,&assembly,false);
+                    if(movPick->hits().empty())movPick->activatePick();
                 }
-                else
-                {
-                    valEdit->setUnit(QStringLiteral("mm"));
+                const auto k=targetKind();
+                const bool fix=k==Kind::FixComponent,axis=k==Kind::Concentric,angle=k==Kind::Angle;
+                if(fix)mode->setCurrentIndex(0);
+                mode->setEnabled(!fix);
+                const bool advanced=k>=Kind::Width,width=k==Kind::Width,slot=k==Kind::SlotMate;
+                const bool range=k==Kind::DistanceRange || k==Kind::AngleRange;
+                const bool third=AdvancedMate::third(k);
+                const bool datumAllowed=!fix && (!advanced || third || AdvancedMate::usesReferenceDatum(k));
+                if(!datumAllowed){const QSignalBlocker block(refDatumCombo);refDatumCombo->setCurrentIndex(0);}
+                const bool datum=refDatumCombo->currentData().toInt()!=0;
+                const bool needsRef=!fix && (!datum || third);
+                leftLabel->setText(width?"插入件":slot?"销轴":k==Kind::EqualSpacing?"中间点":k==Kind::Symmetry?"移动点":
+                                   k==Kind::PointOnLine || k==Kind::PointOnPlane || k==Kind::DistanceRange?"移动点":
+                                   k==Kind::LineOnPlane?"移动线":"移动件");
+                rightLabel->setText(width?"槽内面一":slot?"槽端一":k==Kind::EqualSpacing?"起点":k==Kind::Symmetry?"参考点":
+                                    k==Kind::PointOnPlane || k==Kind::LineOnPlane || k==Kind::DistanceRange?"参考面":
+                                    k==Kind::PointOnLine?"参考线":"参考件");
+                endLabel->setText(slot?"槽端二":"槽内面二");pivotLabel->setText(k==Kind::Symmetry?"对称面":"终点");
+                movPick->setPromptText(width?"选外侧面、轴或点":slot?"选圆柱或圆边":k==Kind::Tangent?"选圆柱、平面或球面":
+                    k==Kind::PointOnLine || k==Kind::PointOnPlane || k==Kind::DistanceRange || third?"选顶点或圆心":
+                    k==Kind::LineOnPlane?"选直边或轴线":k==Kind::FrameAlign?"选面、轴或零件":"选择几何");
+                refPick->setPromptText(width?"选第一内侧面":slot?"选第一端圆弧":third?"选参考点":"选择几何");
+                end->setPromptText(slot?"选另一端圆弧":"选另一内侧面");
+                pivot->setPromptText(k==Kind::Symmetry?"选对称面":"选另一端点");
+                sec->setRowVisible(second,needsOuter());sec->setRowVisible(end,width || slot);
+                sec->setRowVisible(pivot,third && !datum);
+                if(!needsOuter())second->deactivatePick();
+                if(!width && !slot)end->deactivatePick();
+                if(!third || datum)pivot->deactivatePick();
+                sec->setRowVisible(continuous,!fix && !editing);
+                sec->setRowVisible(pattern,continuous->isChecked() && !fix && !datum && !advanced);
+                *fixedReference=needsRef && movPick->hits().empty() && !refPick->hits().empty() &&
+                    AssemblyScope::fixation(assembly,refPick->primaryNodeId()) ?
+                    refPick->hits().front() : MxGeo::SmartPickHit{};
+                sec->setRowVisible(refDatumCombo,datumAllowed && refDatumCombo->count()>1);
+                sec->setRowVisible(refPick,needsRef);
+                sec->setRowVisible(swap,needsRef && (!advanced || k==Kind::Tangent || k==Kind::RigidGroup || k==Kind::FrameAlign || k==Kind::Symmetry || k==Kind::AngleRange));
+                swap->setEnabled(!movPick->hits().empty() && !refPick->hits().empty() &&
+                    !AssemblyScope::fixation(assembly,refPick->hits().front().instanceNodeId));
+                dims->setRowVisible(axial,axis);dims->setRowVisible(lock,axis);
+                dims->setRowVisible(widthMode,width);dims->setRowVisible(ratio,width && widthMode->currentData().toString()=="ratio");
+                dims->setRowVisible(low,range);dims->setRowVisible(high,range);
+                if(range){low->setUnit(k==Kind::AngleRange?"°":"mm");high->setUnit(k==Kind::AngleRange?"°":"mm");}
+                dims->setRowVisible(inside,k==Kind::Tangent && mateFeature(assembly,picked(movPick)).kind==Tag::Cylinder &&
+                                    mateFeature(assembly,picked(refPick)).kind==Tag::Cylinder && !datum);
+                numberLabel->setText(angle?"夹角":"偏置");
+                dims->setRowVisible(valEdit,angle || k==Kind::DistanceOffset || (axis && axial->isChecked()) ||
+                                    (width && widthMode->currentData().toString()=="offset"));
+                const bool orient=advanced?(slot || needsOuter() || k==Kind::Tangent || k==Kind::FrameAlign || k==Kind::AngleRange):
+                    (!fix && k!=Kind::PointCoincidence && k!=Kind::Perpendicular);
+                dims->setRowVisible(flipChk,orient);dims->setRowVisible(live,!fix);
+                if(angle!=*wasAngle) {
+                    if(valEdit->isValid()) (*wasAngle?savedNumber->second:savedNumber->first)=valEdit->value();
+                    valEdit->setUnit(angle?"°":"mm");
+                    valEdit->setValue(angle?savedNumber->second:savedNumber->first);
+                    *wasAngle=angle;
                 }
+                if(!needsRef)refPick->deactivatePick();
                 refreshLiveMatePreview();
             };
-
-            QObject::connect(kindCombo, qOverload<int>(&QComboBox::currentIndexChanged), panel, [=] { syncMateRows(); });
-            QObject::connect(movPick, &MxTopoPickRowWidget::hitsChanged, panel, [=] {
-                restorePreviewPose();
-                if (!movPick->hits().empty() && refPick->hits().empty() &&
-                    static_cast<MxGeo::AssemblyMateKind>(kindCombo->currentData().toInt()) != MxGeo::AssemblyMateKind::FixComponent)
-                {
-                    refPick->activatePick();
+            QObject::connect(axial,&QCheckBox::toggled,panel,syncMateRows);
+            QObject::connect(mode,qOverload<int>(&QComboBox::currentIndexChanged),panel,syncMateRows);
+            QObject::connect(continuous,&QCheckBox::toggled,panel,syncMateRows);
+            auto advance=[=] {
+                if(targetKind()<Kind::Width)return;
+                for(auto* row:{movPick,second,refPick,end,pivot})if(!row->isHidden() && row->hits().empty()){
+                    row->activatePick();return;
                 }
-                refreshLiveMatePreview();
+            };
+            auto advancedPick=[=](MxTopoPickRowWidget* field) {
+                using namespace AdvancedMate;
+                const auto k=targetKind();
+                const auto hit=picked(field);
+                const auto& model=mainWin->assemblyDocument();
+                auto reject=[&](const QString& reason){
+                    field->clearHits(false);
+                    syncMateRows();field->activatePick();
+                    dims->setRowVisible(resLbl,true);mateStatus(resLbl,reason,true);
+                };
+                const bool moving=field==movPick;
+                if(k==Kind::Width || k==Kind::SlotMate) {
+                    auto* extraRow=moving?second:end;
+                    if((moving || field==refPick) && (picked(extraRow).instanceNodeId!=hit.instanceNodeId ||
+                       (moving && !needsOuter())))extraRow->clearHits(false);
+                }
+                if(hit.isValid()) {
+                    if(moving && AssemblyScope::fixation(model,hit.instanceNodeId) && !editing)
+                        return reject("该零件已固定，请选择可移动的零件。");
+                    if(!AssemblyScope::contains(model,scope,hit.instanceNodeId))
+                        return reject("该零件不在当前装配内，请激活共同的上层装配。");
+                    if((moving || field==refPick) && picked(movPick).instanceNodeId==picked(refPick).instanceNodeId)
+                        return reject("两处几何属于同一零件，请更换其中一件。");
+                    if((moving || field==refPick) && !supported(model,k,hit,moving))
+                        return reject(k==Kind::SlotMate?"请选择圆边或圆柱面。":k==Kind::Width && !moving?
+                                      "请选槽的内侧平面。":"请按当前配合需要重新选择几何。");
+                    if(k==Kind::Width && (field==second || field==end)){
+                        const auto first=picked(field==second?movPick:refPick);
+                        const auto a=feature(model,first),b=feature(model,hit);
+                        if(hit.instanceNodeId!=first.instanceNodeId || b.kind!=Tag::Plane || a.kind!=Tag::Plane ||
+                           V::crossProduct(a.axis,b.axis).length()>1.e-5f ||
+                           std::abs(V::dotProduct(b.origin-a.origin,a.axis))<1.e-6f)
+                            return reject("请选择同一零件上平行且不重合的另一侧面。");
+                    }
+                    if(field==end && k==Kind::SlotMate && (!circular(feature(model,hit)) ||
+                       hit.instanceNodeId!=picked(refPick).instanceNodeId || hit==picked(refPick)))
+                        return reject("请选同一槽件另一端的圆弧或圆柱面。");
+                    if(field==pivot && k==Kind::Symmetry && feature(model,hit).kind!=Tag::Plane)
+                        return reject("请选择对称平面，或在基准中选择一个平面。");
+                }
+                *nearest=true;syncMateRows();advance();
+            };
+            QObject::connect(kindCombo,qOverload<int>(&QComboBox::currentIndexChanged),panel,[=]{
+                *nearest=true;
+                second->clearHits(false);pivot->clearHits(false);end->clearHits(false);
+                {const QSignalBlocker block(refDatumCombo);refDatumCombo->setCurrentIndex(0);}
+                syncMateRows();advance();
             });
-            QObject::connect(refPick, &MxTopoPickRowWidget::hitsChanged, panel, refreshLiveMatePreview);
-            QObject::connect(refDatumCombo, qOverload<int>(&QComboBox::currentIndexChanged), panel, refreshLiveMatePreview);
-            QObject::connect(valEdit, &QLineEdit::editingFinished, panel, refreshLiveMatePreview);
-            QObject::connect(flipChk, &QCheckBox::toggled, panel, [=] { refreshLiveMatePreview(); });
-
+            QObject::connect(widthMode,qOverload<int>(&QComboBox::currentIndexChanged),panel,syncMateRows);
+            QObject::connect(ratio,qOverload<double>(&QDoubleSpinBox::valueChanged),panel,refreshLiveMatePreview);
+            for(auto* check:{enabled,lock,inside})QObject::connect(check,&QCheckBox::toggled,panel,refreshLiveMatePreview);
+            for(auto* editValue:{low,high})watchMateValue(editValue,panel,refreshLiveMatePreview);
+            for(auto* row:{second,pivot,end})QObject::connect(row,&MxTopoPickRowWidget::hitsChanged,panel,[=]{
+                advancedPick(row);
+            });
+            QObject::connect(refDatumCombo,qOverload<int>(&QComboBox::currentIndexChanged),panel,[=]{
+                *nearest=true;syncMateRows();advance();
+            });
+            QObject::connect(live,&QCheckBox::toggled,panel,refreshLiveMatePreview);
+            QObject::connect(flipChk,&QCheckBox::toggled,panel,refreshLiveMatePreview);
+            QObject::connect(movPick,&MxTopoPickRowWidget::hitsChanged,panel,[=] {
+                if(targetKind()>=Kind::Width){advancedPick(movPick);return;}
+                syncMateRows();
+                if(targetKind()!=Kind::FixComponent && !refDatumCombo->currentData().toInt() &&
+                   validGeometry(movPick,targetKind()) && refPick->hits().empty()) refPick->activatePick();
+            });
+            QObject::connect(refPick,&MxTopoPickRowWidget::hitsChanged,panel,[=] {
+                if(targetKind()>=Kind::Width){advancedPick(refPick);return;}
+                auto& assembly=mainWin->assemblyDocument();
+                // 首选固定件后，即使用户手动点了第二行，下一次拾取活动零件仍应补齐移动件。
+                // 选另一固定面可直接替换参考，清空该行则释放原参考。
+                if(fixedReference->isValid() && movPick->hits().empty() && !refPick->hits().empty() &&
+                   !AssemblyScope::fixation(assembly,refPick->primaryNodeId())) {
+                    movPick->setHits(refPick->hits(),&assembly,false);
+                    refPick->setHits({*fixedReference},&assembly,false);
+                    movPick->activatePick();
+                }
+                syncMateRows();
+                if(fixedReference->isValid())movPick->activatePick();
+            });
+            QObject::connect(swap,&QPushButton::clicked,panel,[=] {
+                restorePreviewPose();
+                const auto first=movPick->hits();
+                movPick->setHits(refPick->hits(),&mainWin->assemblyDocument(),false);
+                refPick->setHits(first,&mainWin->assemblyDocument(),false);
+                syncMateRows();
+            });
+            watchMateValue(valEdit,panel,refreshLiveMatePreview);
+            if(editing) {
+                const QSignalBlocker b0(kindCombo),b1(widthMode),b2(ratio),b3(flipChk),b4(inside),b5(refDatumCombo);
+                kindCombo->setCurrentIndex(kindCombo->findData(int(edit.kind)));kindCombo->setEnabled(false);
+                widthMode->setCurrentIndex(std::max(0,widthMode->findData(edit.parameters.value("widthMode").toString())));
+                valEdit->setValue(edit.offsetOrAngle);ratio->setValue(edit.offsetOrAngle*100.);
+                low->setValue(edit.parameters.value("min").toDouble());high->setValue(edit.parameters.value("max").toDouble());
+                inside->setChecked(edit.parameters.value("internal").toBool());flipChk->setChecked(edit.flipAlignment);
+                refDatumCombo->setCurrentIndex(std::max(0,refDatumCombo->findData(edit.parameters.value("thirdDatum").toInt(int(edit.referenceDatumId)))));
+                auto restore=[&](MxTopoPickRowWidget* w,QString prefix){
+                    const auto hit=AdvancedMate::restore(doc,edit,prefix);
+                    if(hit.isValid())w->setHits({hit},&doc,false);
+                };
+                restore(movPick,"moving");restore(refPick,"reference");restore(second,"movingSecond");
+                restore(end,"referenceSecond");restore(pivot,"third");
+            } else {
+                if(!selected.empty()) movPick->setHits({selected.front()},&doc,false);
+                if(selected.size()==2) refPick->setHits({selected.back()},&doc,false);
+            }
             syncMateRows();
-            movPick->activatePick();
+            if(!editing){
+                if(!validGeometry(movPick,targetKind()))movPick->activatePick();
+                else if(refPick->hits().empty() && targetKind()!=Kind::FixComponent)refPick->activatePick();
+            }
 
             panel->setCommitCallbacks([=](bool isOk) -> bool {
                 restorePreviewPose();
                 MxGeo::AssemblyMateConstraint draft;
                 if (!buildDraftMate(draft))
                 {
-                    MechMainWindow::mFramelessMessageBox::warning(mainWin, QStringLiteral("装配配合定位"), QStringLiteral("请先拾取运动组件以及另一个参考目标组件/基准。"));
+                    MechMainWindow::mFramelessMessageBox::warning(mainWin, QStringLiteral("装配配合定位"), QStringLiteral("请检查运动组件、参考目标和偏置或夹角的单位。"));
                     return false;
                 }
-                const uint32_t movId = draft.movingNodeId;
-                const QMatrix4x4 beforeW = mainWin->assemblyDocument().node(movId)->worldTransform;
+                const auto before = mainWin->assemblyDocument().capturePositions();
                 QString err;
-                const uint32_t mateId = mainWin->assemblyDocument().addAssemblyMate(draft, err);
+                const uint32_t mateId=editing?(mainWin->assemblyDocument().updateAssemblyMate(edit.mateId,draft,err)?edit.mateId:0):
+                    mainWin->assemblyDocument().addAssemblyMate(draft,err);
                 if (mateId == 0)
                 {
                     MechMainWindow::mFramelessMessageBox::warning(mainWin, QStringLiteral("装配配合定位"), err);
                     return false;
                 }
-                const QMatrix4x4 afterW = mainWin->assemblyDocument().node(movId)->worldTransform;
-                const auto* added = mainWin->assemblyDocument().assemblyMate(mateId);
-                const QString mName = added ? added->name : QStringLiteral("装配配合");
+                auto after = mainWin->assemblyDocument().capturePositions();
+                const bool temporary=mode->currentIndex()==1;
+                const QString mName = temporary?"临时吸附":mainWin->assemblyDocument().assemblyMate(mateId)->name;
+                if(temporary)after.mates=before.mates;
+                auto restore = [mainWin](const MxGeo::AssemblyPositionSnapshot& state) {
+                    mainWin->assemblyDocument().restorePositions(state);
+                    mainWin->refreshAssemblyTree();
+                    MxRender::MxBgfxContext::instance().requestFrame();
+                };
+                mainWin->undoStack().push(temporary?mName:(editing?QStringLiteral("修改%1"):QStringLiteral("添加%1")).arg(mName),
+                    [restore, after] { restore(after); }, [restore, before] { restore(before); });
 
-                mainWin->undoStack().push(
-                    QStringLiteral("添加%1").arg(mName),
-                    [mainWin, mateId, movId, afterW] {
-                        QString e;
-                        mainWin->assemblyDocument().setAssemblyMateSuppressed(mateId, false, e);
-                        mainWin->assemblyDocument().setNodeWorldTransform(movId, afterW);
-                        mainWin->refreshAssemblyTree();
-                        MxRender::MxBgfxContext::instance().requestFrame();
-                    },
-                    [mainWin, mateId, movId, beforeW] {
-                        QString e;
-                        mainWin->assemblyDocument().setAssemblyMateSuppressed(mateId, true, e);
-                        mainWin->assemblyDocument().setNodeWorldTransform(movId, beforeW);
-                        mainWin->refreshAssemblyTree();
-                        MxRender::MxBgfxContext::instance().requestFrame();
-                    });
-
+                *originalPositions=after;
+                const bool retain=!isOk && continuous->isChecked() && draft.kind!=Kind::FixComponent;
+                if(editing){finishRefresh("已修改 "+mName);return true;}
+                if(retain && draft.kind<Kind::Width && pattern->currentIndex()==1 && !draft.referenceDatumId)
+                    refPick->setHits(movPick->hits(),&mainWin->assemblyDocument(),false);
                 movPick->clearHits(false);
-                refPick->clearHits(false);
+                second->clearHits(false);*nearest=true;
+                if(!retain){refPick->clearHits(false);end->clearHits(false);pivot->clearHits(false);}
+                syncMateRows();
                 finishRefresh(QStringLiteral("[装配配合] 已应用 %1").arg(mName));
                 if (!isOk)
                     movPick->activatePick();
@@ -1964,18 +2375,15 @@ namespace MxUi
         });
 
         auto* sec = new MechMainWindow::FoldSection(QStringLiteral("基准位姿与显示尺寸"), panel);
-        auto* nameEdit = new QLineEdit(orig.name, sec);
         auto* shiftEdit = new mCalcLineEdit(QStringLiteral("0.0"), sec); shiftEdit->setUnit(QStringLiteral("mm"));
         auto* sizeEdit  = new mCalcLineEdit(QString::number(orig.halfWidthMm), sec); sizeEdit->setUnit(QStringLiteral("mm"));
 
-        sec->addRow(QStringLiteral("基准名称:"), nameEdit);
         sec->addRow(QStringLiteral("沿法向/轴微调:"), shiftEdit);
         sec->addRow(QStringLiteral("显示半宽:"), sizeEdit);
         panel->addSection(sec);
 
         auto applyLive = [=] {
             MxGeo::DatumObject cur = orig;
-            cur.name = nameEdit->text().trimmed().isEmpty() ? orig.name : nameEdit->text().trimmed();
             cur.originWorld = orig.originWorld + orig.normalOrAxis.normalized() * static_cast<float>(shiftEdit->value());
             cur.offsetMm = orig.offsetMm + shiftEdit->value();
             cur.halfWidthMm = static_cast<float>(std::clamp(sizeEdit->value(), 20.0, 600.0));
@@ -2032,8 +2440,6 @@ namespace MxUi
         auto* panel = new MxActionPanelFrame(QStringLiteral("编辑特征：%1").arg(origRec.name), false);
         auto* sec = new MechMainWindow::FoldSection(QStringLiteral("特征参数"), panel);
 
-        auto* nameEdit = new QLineEdit(origRec.name, sec);
-        sec->addRow(QStringLiteral("特征名称:"), nameEdit);
 
         mCalcLineEdit* e1 = nullptr;
         mCalcLineEdit* e2 = nullptr;
@@ -2137,7 +2543,6 @@ namespace MxUi
 
         panel->setCommitCallbacks([=](bool) -> bool {
             MxGeo::PartFeatureRecord upd = origRec;
-            upd.name = nameEdit->text().trimmed().isEmpty() ? origRec.name : nameEdit->text().trimmed();
             if (e1) upd.p1 = e1->value();
             if (e2) upd.p2 = e2->value();
             if (e3) upd.p3 = e3->value();
@@ -2216,74 +2621,227 @@ namespace MxUi
         if (!origPtr)
             return nullptr;
         const MxGeo::AssemblyMateConstraint orig = *origPtr;
-        const auto* movN = mainWin->assemblyDocument().node(orig.movingNodeId);
-        const QMatrix4x4 origWorldTr = movN ? movN->worldTransform : QMatrix4x4();
-
+        if(orig.kind>=MxGeo::AssemblyMateKind::Width)return openCadPanel(mainWin,ModelingCommandKind::AssemblyMate,orig);
         mainWin->unEditInfoWindow();
         auto* panel = new MxActionPanelFrame(QStringLiteral("编辑装配配合：%1").arg(orig.name), false);
+        panel->setObjectName("mate_edit");
+        mainWin->sceneSelection().pickingAssemblyMate=true;
+        const auto before = mainWin->assemblyDocument().capturePositions();
         auto committed = std::make_shared<bool>(false);
-        panel->setTeardownCallback([mainWin, mateId, orig, origWorldTr, committed] {
+        panel->setTeardownCallback([mainWin, before, committed] {
+            mainWin->sceneSelection().pickingAssemblyMate=false;
+            mainWin->sceneSelection().featurePreview.clear();
+            MxPickTargetHub::instance().clearActiveReceiver();
+            MxRender::MxBgfxContext::instance().requestFrame();
             if (!*committed)
             {
-                QString dummy;
-                mainWin->assemblyDocument().updateAssemblyMate(mateId, orig, dummy);
-                mainWin->assemblyDocument().setNodeWorldTransform(orig.movingNodeId, origWorldTr);
+                mainWin->assemblyDocument().restorePositions(before);
                 MxRender::MxBgfxContext::instance().requestFrame();
             }
         });
 
-        auto* sec = new MechMainWindow::FoldSection(QStringLiteral("配合参数与对齐方向"), panel);
-        auto* nameEdit = new QLineEdit(orig.name, sec);
-        auto* valEdit  = new mCalcLineEdit(QString::number(orig.offsetOrAngle, 'g', 6), sec);
-        valEdit->setUnit((orig.kind == MxGeo::AssemblyMateKind::Angle) ? QStringLiteral("°") : QStringLiteral("mm"));
-        auto* flipChk  = new QCheckBox(QStringLiteral("翻转对齐方向"), sec);
-        flipChk->setChecked(orig.flipAlignment);
-
-        sec->addRow(QStringLiteral("配合名称:"), nameEdit);
-        if (orig.kind == MxGeo::AssemblyMateKind::DistanceOffset || orig.kind == MxGeo::AssemblyMateKind::Angle)
-            sec->addRow(QStringLiteral("偏置/夹角:"), valEdit);
-        else
-            valEdit->hide();
-        if (orig.kind != MxGeo::AssemblyMateKind::FixComponent)
-            sec->addRow(flipChk);
-        else
-            flipChk->hide();
-        panel->addSection(sec);
-
-        auto applyLive = [=] {
-            MxGeo::AssemblyMateConstraint upd = orig;
-            upd.name = nameEdit->text().trimmed().isEmpty() ? orig.name : nameEdit->text().trimmed();
-            upd.offsetOrAngle = valEdit->value();
-            upd.flipAlignment = flipChk->isChecked();
-            QString dummy;
-            mainWin->assemblyDocument().updateAssemblyMate(mateId, upd, dummy);
-            MxRender::MxBgfxContext::instance().requestFrame();
+        auto* sec=new MechMainWindow::FoldSection("配合与定位",panel);
+        auto* enabled=new QCheckBox("启用配合",sec);
+        enabled->setObjectName("mate_enabled");
+        enabled->setChecked(!orig.suppressed);
+        sec->addRow(enabled);
+        const bool concentric=orig.kind==MxGeo::AssemblyMateKind::Concentric;
+        const bool angle=orig.kind==MxGeo::AssemblyMateKind::Angle;
+        const bool numeric=angle || orig.kind==MxGeo::AssemblyMateKind::DistanceOffset;
+        const bool fixed=orig.kind==MxGeo::AssemblyMateKind::FixComponent;
+        const auto& model=mainWin->assemblyDocument();
+        const auto* moving=model.node(orig.movingNodeId);
+        if(!moving){ delete panel;return nullptr; }
+        auto* component=new QLabel(mateOccurrence(model,orig.movingNodeId),sec);
+        component->setTextFormat(Qt::PlainText);component->setWordWrap(true);
+        component->setToolTip(component->text());
+        sec->addRow("移动件",component);
+        if(!fixed) {
+            QString ref=mateOccurrence(model,orig.referenceNodeId);
+            if(orig.referenceDatumId) for(const auto& d:model.datums())
+                if(d.datumId==orig.referenceDatumId) ref=d.name;
+            auto* reference=new QLabel(ref,sec);reference->setWordWrap(true);
+            reference->setTextFormat(Qt::PlainText);reference->setToolTip(ref);
+            sec->addRow("参考件",reference);
+        }
+        auto* repair=new QCheckBox("重新选择几何",sec);
+        repair->setObjectName("mate_repair");
+        auto support=[&](const QString& id,const QString& text) {
+            auto* picker=new MxTopoPickRowWidget(MxRender::PickFilterMode::SmartAll,false,false,false,sec);
+            picker->setObjectName(id);picker->setPromptText(text);
+            picker->bindSceneSelection(&mainWin->sceneSelection());
+            return picker;
         };
-        QObject::connect(valEdit, &QLineEdit::editingFinished, panel, applyLive);
-        QObject::connect(flipChk, &QCheckBox::toggled, panel, [=] { applyLive(); });
+        auto* left=support("mate_repick_moving","重选移动几何");
+        auto* right=support("mate_repick_reference","重选参考几何");
+        if(!fixed) {
+            sec->addRow(repair);sec->addRow("移动",left);sec->addRow("参考",right);
+            sec->setRowVisible(left,false);sec->setRowVisible(right,false);
+        } else {repair->hide();left->hide();right->hide();}
+        auto* axial=new QCheckBox("指定轴向偏置",sec);
+        axial->setChecked(orig.axialOffsetEnabled);axial->setObjectName("mate_axial");
+        if(concentric) sec->addRow(axial);else axial->hide();
+        auto* lock=new QCheckBox("锁定旋转",sec);lock->setObjectName("mate_lock_rotation");
+        lock->setChecked(orig.parameters.value("lockRotation").toBool());
+        if(concentric)sec->addRow(lock);else lock->hide();
+        auto* valEdit=new mCalcLineEdit(QString::number(orig.offsetOrAngle,'g',16),sec);
+        valEdit->setUnit(angle?"°":"mm");valEdit->setObjectName("mate_offset");
+        if(concentric || numeric) {
+            sec->addRow(angle?"夹角":"偏置",valEdit);
+            sec->setRowVisible(valEdit,numeric || axial->isChecked());
+        } else valEdit->hide();
+        auto* flipChk=new QCheckBox("翻转对齐方向",sec);
+        flipChk->setChecked(orig.flipAlignment);flipChk->setObjectName("mate_flip");
+        auto* live=new QCheckBox("预览装配位置",sec);live->setChecked(true);live->setObjectName("mate_preview");
+        auto* reset=new QPushButton("恢复修改前的设置",sec);reset->setObjectName("mate_reset");
+        if(!fixed) {
+            if(orig.kind!=MxGeo::AssemblyMateKind::PointCoincidence && orig.kind!=MxGeo::AssemblyMateKind::Perpendicular)
+                sec->addRow(flipChk);
+            else flipChk->hide();
+            sec->addRow(live);sec->addRow(reset);
+        }
+        else {flipChk->hide();live->hide();reset->hide();}
+        auto* diag=new QLabel(sec);diag->setObjectName("mate_diagnosis");
+        sec->addRow(diag);
+        panel->addSection(sec);
+        auto applyLive=[=](bool commit=false)->bool {
+            if(*committed) return false;
+            auto& assembly=mainWin->assemblyDocument();
+            assembly.restorePositions(before);
+            panel->okButton()->setEnabled(false);
+            mainWin->sceneSelection().featurePreview.clear();
+            MxRender::MxBgfxContext::instance().requestFrame();
+            MxGeo::AssemblyMateConstraint upd=orig;
+            upd.suppressed=!enabled->isChecked();
+            upd.axialOffsetEnabled=concentric && axial->isChecked();
+            if(numeric || upd.axialOffsetEnabled) {
+                if(!valEdit->isValid() || (angle && (valEdit->value()<0. || valEdit->value()>180.))) {
+                    mateStatus(diag,angle?"请输入 0° 至 180° 的夹角。":"请输入长度，例如 1.2 cm。",true);
+                    return false;
+                }
+                upd.offsetOrAngle=valEdit->value();
+            }
+            upd.flipAlignment=flipChk->isChecked();
+            if(repair->isChecked()) {
+                if(left->hits().empty() && right->hits().empty()) {
+                    mateStatus(diag,"待重新选择");return false;
+                }
+                MxGeo::SmartPickHit first,second;
+                if(!left->hits().empty())first=left->hits().front();
+                if(!right->hits().empty())second=right->hits().front();
+                if(first.isValid() && second.isValid() && AssemblyScope::fixation(assembly,first.instanceNodeId))
+                    std::swap(first,second);
+                if((first.isValid() && !validMateSupport(assembly,first,orig.kind)) ||
+                   (second.isValid() && !validMateSupport(assembly,second,orig.kind))) {
+                    mateStatus(diag,"几何类型与这条配合不符，请重新选择。",true);return false;
+                }
+                const auto replacement=assembly.makeMateFromPicks(orig.kind,first,second,0,upd.offsetOrAngle,upd.flipAlignment);
+                if(first.isValid()) {
+                    upd.movingNodeId=replacement.movingNodeId;
+                    upd.movingSubIndex=replacement.movingSubIndex;
+                    upd.movingTopoKindRaw=replacement.movingTopoKindRaw;
+                    upd.movingLocalPoint=replacement.movingLocalPoint;
+                    upd.movingLocalAxis=replacement.movingLocalAxis;
+                }
+                if(second.isValid()) {
+                    upd.referenceDatumId=0;
+                    upd.referenceNodeId=replacement.referenceNodeId;
+                    upd.referenceSubIndex=replacement.referenceSubIndex;
+                    upd.referenceTopoKindRaw=replacement.referenceTopoKindRaw;
+                    upd.referenceLocalPoint=replacement.referenceLocalPoint;
+                    upd.referenceLocalAxis=replacement.referenceLocalAxis;
+                }
+                if(upd.referenceNodeId==upd.movingNodeId || AssemblyScope::fixation(assembly,upd.movingNodeId)) {
+                    mateStatus(diag,"移动件不得固定，且与参考件必须是两个实例。",true);return false;
+                }
+            }
+            QString error;
+            if(!assembly.node(upd.movingNodeId)) {
+                mateStatus(diag,"移动件不存在，请重新选择几何。",true);return false;
+            }
+            if(concentric){
+                if(!lock->isChecked())upd.parameters={};
+                else if(!AdvancedMate::lock(assembly,upd,&orig)){mateStatus(diag,"锁转参考已失效。",true);return false;}
+            }
+            const auto start=assembly.node(upd.movingNodeId)->worldTransform.map(upd.movingLocalPoint);
+            if(!assembly.updateAssemblyMate(mateId,upd,error)) {
+                mateStatus(diag,error,true);return false;
+            }
+            const auto anchor=assembly.node(upd.movingNodeId)->worldTransform.map(upd.movingLocalPoint);
+            QString text;
+            if(upd.suppressed)text+="已抑制，不限制装配位置。\n";
+            if(numeric || upd.axialOffsetEnabled)
+                text+=QString("%1 %3  →  %2 %3\n").arg(orig.offsetOrAngle,0,'g',10).arg(upd.offsetOrAngle,0,'g',10).arg(angle?"°":"mm");
+            if(repair->isChecked())text+=mateOccurrence(assembly,upd.movingNodeId)+" → "+
+                (upd.referenceDatumId && assembly.datum(upd.referenceDatumId)?assembly.datum(upd.referenceDatumId)->name:mateOccurrence(assembly,upd.referenceNodeId))+"\n";
+            if(!angle)text+=mateMovement(anchor-start)+"\n";
+            QStringList followers;
+            for(const auto& n:assembly.nodes()) {
+                auto p=before.localPoses.find(n.nodeId);
+                if(p!=before.localPoses.end() && n.nodeId!=upd.movingNodeId && !n.isSubAssembly &&
+                    n.localTransform!=p->second)followers<<n.name;
+            }
+            if(!followers.empty())
+                text+=QString("另有 %1 件随动  %2\n").arg(followers.size()).arg(followers.join("、"));
+            if(!commit && live->isChecked() && !upd.suppressed)
+                text.prepend(QStringLiteral("预览  "));
+            mateStatus(diag,text+assembly.assemblyFreedom(upd.movingNodeId));
+            if(!commit) {
+                auto result=live->isChecked()?assembly.capturePositions():before;
+                result.mates=before.mates;
+                assembly.restorePositions(result);
+                if(live->isChecked() && !upd.suppressed)mateHandle(mainWin,upd,flipChk,valEdit);
+            }
+            panel->okButton()->setEnabled(true);
+            return true;
+        };
+        auto refresh=[=]{applyLive(false);};
+        QObject::connect(enabled,&QCheckBox::toggled,panel,refresh);
+        QObject::connect(lock,&QCheckBox::toggled,panel,refresh);
+        QObject::connect(repair,&QCheckBox::toggled,panel,[=](bool on) {
+            sec->setRowVisible(left,on);sec->setRowVisible(right,on);
+            if(on)left->activatePick();
+            else {
+                left->deactivatePick();right->deactivatePick();
+                left->clearHits(false);right->clearHits(false);
+            }
+            refresh();
+        });
+        QObject::connect(left,&MxTopoPickRowWidget::hitsChanged,panel,[=] {
+            refresh();
+            if(right->hits().empty())right->activatePick();
+        });
+        QObject::connect(right,&MxTopoPickRowWidget::hitsChanged,panel,refresh);
+        watchMateValue(valEdit,panel,refresh);
+        QObject::connect(flipChk,&QCheckBox::toggled,panel,refresh);
+        QObject::connect(live,&QCheckBox::toggled,panel,refresh);
+        QObject::connect(axial,&QCheckBox::toggled,panel,[=](bool on) {
+            sec->setRowVisible(valEdit,on);refresh();
+        });
+        QObject::connect(reset,&QPushButton::clicked,panel,[=] {
+            const QSignalBlocker b1(axial),b2(flipChk),b3(live);
+            valEdit->setValue(orig.offsetOrAngle);
+            lock->setChecked(orig.parameters.value("lockRotation").toBool());
+            repair->setChecked(false);
+            enabled->setChecked(!orig.suppressed);
+            axial->setChecked(orig.axialOffsetEnabled);flipChk->setChecked(orig.flipAlignment);
+            if(concentric)sec->setRowVisible(valEdit,orig.axialOffsetEnabled);
+            live->setChecked(true);refresh();
+        });
+        refresh();
 
         panel->setCommitCallbacks([=](bool) -> bool {
-            applyLive();
+            if (!applyLive(true)) return false;
             *committed = true;
-            const MxGeo::AssemblyMateConstraint after = *mainWin->assemblyDocument().assemblyMate(mateId);
-            const QMatrix4x4 afterWorldTr = mainWin->assemblyDocument().node(orig.movingNodeId)->worldTransform;
-            mainWin->undoStack().push(
-                QStringLiteral("编辑配合: %1").arg(after.name),
-                [mainWin, mateId, after, afterWorldTr] {
-                    QString e;
-                    mainWin->assemblyDocument().updateAssemblyMate(mateId, after, e);
-                    mainWin->assemblyDocument().setNodeWorldTransform(after.movingNodeId, afterWorldTr);
-                    mainWin->refreshAssemblyTree();
-                    MxRender::MxBgfxContext::instance().requestFrame();
-                },
-                [mainWin, mateId, orig, origWorldTr] {
-                    QString e;
-                    mainWin->assemblyDocument().updateAssemblyMate(mateId, orig, e);
-                    mainWin->assemblyDocument().setNodeWorldTransform(orig.movingNodeId, origWorldTr);
-                    mainWin->refreshAssemblyTree();
-                    MxRender::MxBgfxContext::instance().requestFrame();
-                });
-            mainWin->refreshAssemblyTree();
+            const auto after = *mainWin->assemblyDocument().assemblyMate(mateId);
+            const auto state = mainWin->assemblyDocument().capturePositions();
+            auto restore = [mainWin](const MxGeo::AssemblyPositionSnapshot& item) {
+                mainWin->assemblyDocument().restorePositions(item);
+                mainWin->refreshAssemblyTree();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            };
+            mainWin->undoStack().push(QStringLiteral("编辑配合: %1").arg(after.name),
+                [restore, state] { restore(state); }, [restore, before] { restore(before); });
             mainWin->appendLog(QStringLiteral("[装配配合] 已更新 %1").arg(after.name));
             return true;
         });

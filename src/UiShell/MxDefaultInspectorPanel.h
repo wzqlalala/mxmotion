@@ -64,7 +64,6 @@ namespace MxUi
         MechMainWindow::FoldSection* m_sketchSection      = nullptr;
         MechMainWindow::FoldSection* m_massSection        = nullptr;
 
-        QLineEdit*      m_nodeNameEdit        = nullptr;
         QComboBox*      m_materialCombo       = nullptr;
         QToolButton*    m_manageMaterialBtn   = nullptr;
         QCheckBox*      m_visibleCheck        = nullptr;

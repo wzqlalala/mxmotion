@@ -1,10 +1,18 @@
+#include "GeometryWorkbench/MxComponentPlacement.h"
+#include "GeometryWorkbench/MxAssemblyScope.h"
+#include "GeometryWorkbench/MxMateRecognitionDialog.h"
+#include "MotionWorkbench/MxMotionWorkbench.h"
 #include "GeometryWorkbench/MxGeometryWorkbench.h"
 
 #include "UiShell/MxAsyncTaskRunner.h"
 #include "UiShell/MxMainWindow.h"
 #include "mRibbonWidget.h"
 
+#include "UiShell/MxFeatureModelingPanel.h"
+#include "UiShell/MxParamWidgets.h"
 #include <QToolButton>
+#include <QMenu>
+#include <QComboBox>
 
 #include <algorithm>
 
@@ -32,18 +40,59 @@ namespace MxUi
                                          int col,
                                          bool large,
                                          std::function<void()> onClick,
-                                         const QString& tip = QString()) {
+                                         const QString& tip = QString()) -> QToolButton* {
             if (!grp)
-                return;
+                return nullptr;
             QToolButton* btn = grp->addToolBtn(
                 text, QString(), row, col, large ? 2 : 1, 1, large ? QSize(28, 28) : QSize(18, 18));
             const QString imgPath = QStringLiteral(":/mMainWidgets/Icon/") + QString::fromUtf8(iconRel);
             ribbonHost->setQToolButton(btn, text, imgPath, tip.isEmpty() ? text : tip,
                                        large ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonTextBesideIcon);
             QObject::connect(btn, &QToolButton::clicked, this, std::move(onClick));
+            return btn;
         };
 
         ribbonHost->createRibbonPage(QStringLiteral("几何"));
+
+        if (auto* gXform = ribbonHost->addGroup(QStringLiteral("几何"), QStringLiteral("装配定位")))
+        {
+            auto* mate = addBtn(gXform, QStringLiteral("装配配合"), "Connector/duiqi.png", 0, 0, true,
+                [this] { openModelingCommandPanel(ModelingCommandKind::AssemblyMate); },
+                QStringLiteral("先选移动件，再选参考面或边。展开可编辑已有配合。"));
+            if (mate)
+            {
+                auto* menu = new QMenu(mate);
+                mate->setObjectName("mxAssemblyMateCommand");
+                mate->setPopupMode(QToolButton::MenuButtonPopup);
+                mate->setMenu(menu);
+                connect(menu, &QMenu::aboutToShow, this, [this, menu] {
+                    menu->clear();
+                    menu->addAction("新建配合…", this, [this] { openModelingCommandPanel(ModelingCommandKind::AssemblyMate); });
+                    menu->addAction("智能识别配合…",this,[this]{MateRecognition::open(m_hostWindow);});
+                    if (!m_hostWindow || m_hostWindow->assemblyDocument().assemblyMates().empty()) return;
+                    if(auto* workbench=m_hostWindow->motionWorkbench()) {
+                        auto* convert=menu->addAction("配合转运动副",workbench,[workbench] {workbench->openMateJointRecommendations();});
+                        convert->setToolTip("按已保存的装配配合推荐运动副，勾选后创建");
+                    }
+                    menu->addSeparator();
+                    for (const auto& constraint : m_hostWindow->assemblyDocument().assemblyMates())
+                    {
+                        const auto id = constraint.mateId;
+                        QString name = constraint.name;
+                        name.replace("&","&&");
+                        if (constraint.suppressed) name += QStringLiteral("（已抑制）");
+                        else if (!constraint.satisfied) name += QStringLiteral("（未满足）");
+                        const auto label = QStringLiteral("编辑 %1").arg(name);
+                        menu->addAction(label, this, [this, id] { openEditAssemblyMatePanel(m_hostWindow, id); });
+                    }
+                });
+            }
+            addBtn(gXform, QStringLiteral("精确移动"), "geometry/移动_大@3x.png", 0, 1, true,
+                   [this] { openComponentPlacement(m_hostWindow); },
+                   QStringLiteral("按世界或局部坐标移动多个零件，可指定旋转中心"));
+            addBtn(gXform, QStringLiteral("移动与旋转"), "geometry/移动_大@3x.png",         0, 2, true,  [this] { setTransformGizmoEnabled(!m_session.transformGizmo.isEnabled()); },          QStringLiteral("开启或关闭三维平移与旋转变换操纵器"));
+            gXform->updateLayout();
+        }
 
         if (auto* gDatum = ribbonHost->addGroup(QStringLiteral("几何"), QStringLiteral("基准构造")))
         {
@@ -117,16 +166,101 @@ namespace MxUi
             gSync->updateLayout();
         }
 
-        if (auto* gXform = ribbonHost->addGroup(QStringLiteral("几何"), QStringLiteral("装配与检查")))
+        if (auto* gXform = ribbonHost->addGroup(QStringLiteral("几何"), QStringLiteral("部件与检查")))
         {
-            addBtn(gXform, QStringLiteral("装配配合"),     "Connector/duiqi.png",             0, 0, true,  [this] { openModelingCommandPanel(ModelingCommandKind::AssemblyMate); },              QStringLiteral("在两部件间施加重合、同轴、平行或距离装配配合定位"));
-            addBtn(gXform, QStringLiteral("移动与旋转"), "geometry/移动_大@3x.png",         0, 1, true,  [this] { setTransformGizmoEnabled(!m_session.transformGizmo.isEnabled()); },          QStringLiteral("开启或关闭三维平移与旋转变换操纵器，快捷键 W"));
-            addBtn(gXform, QStringLiteral("材料管理"),     "BrowserTree/cailiao3x.png",        0, 2, true,  [this] { if (m_hostWindow) m_hostWindow->openMaterialManagerPanel(0); },              QStringLiteral("打开工程材料管理与标准材料库面板，创建、修改或批量指派部件材料"));
-            addBtn(gXform, QStringLiteral("空间测量"),     "geometry/jianju.png",             0, 3, false, [this] { openSpatialMeasurementPanel(); },                                            QStringLiteral("打开空间最小距离、夹角与拓扑几何属性测量面板"));
-            addBtn(gXform, QStringLiteral("干涉检查"),     "geometry/几何干涉检查_小@3x.png", 1, 3, false, [this] { openInterferenceCheckPanel(); },                                             QStringLiteral("扫描全装配体零件间的静态体积干涉并双色高亮定位"));
-            addBtn(gXform, QStringLiteral("删除部件"),     "BrowserTree/shanchu.png",         0, 4, false, [this] { if (m_hostWindow) m_hostWindow->deleteSelectedModels(); },                   QStringLiteral("删除当前选中的装配零件或子装配节点"));
-            addBtn(gXform, QStringLiteral("清空部件"),     "BrowserTree/shanchusuoyou.png",   1, 4, false, [this] { if (m_hostWindow) m_hostWindow->clearAllGeometryModelsWithUndo(); },         QStringLiteral("清空当前装配中的全部几何零件"));
+            addBtn(gXform, QStringLiteral("材料管理"),     "BrowserTree/cailiao3x.png",        0, 0, true,  [this] { if (m_hostWindow) m_hostWindow->openMaterialManagerPanel(0); },              QStringLiteral("打开工程材料管理与标准材料库面板，创建、修改或批量指派部件材料"));
+            addBtn(gXform, QStringLiteral("空间测量"),     "geometry/jianju.png",             0, 1, false, [this] { openSpatialMeasurementPanel(); },                                            QStringLiteral("打开空间最小距离、夹角与拓扑几何属性测量面板"));
+            addBtn(gXform, QStringLiteral("干涉检查"),     "geometry/几何干涉检查_小@3x.png", 1, 1, false, [this] { openInterferenceCheckPanel(); },                                             QStringLiteral("扫描全装配体零件间的静态体积干涉并双色高亮定位"));
+            addBtn(gXform, QStringLiteral("删除部件"),     "BrowserTree/shanchu.png",         0, 2, false, [this] { if (m_hostWindow) m_hostWindow->deleteSelectedModels(); },                   QStringLiteral("删除当前选中的装配零件或子装配节点"));
+            addBtn(gXform, QStringLiteral("清空部件"),     "BrowserTree/shanchusuoyou.png",   1, 2, false, [this] { if (m_hostWindow) m_hostWindow->clearAllGeometryModelsWithUndo(); },         QStringLiteral("清空当前装配中的全部几何零件"));
             gXform->updateLayout();
+        }
+
+        ribbonHost->createRibbonPage("装配");
+        if(auto* group=ribbonHost->addGroup("装配","装配配合")) {
+            auto openMate=[this](bool temporary) {
+                if(!m_hostWindow)return;
+                auto* panel=openAdvancedCadModelingPanel(m_hostWindow,ModelingCommandKind::AssemblyMate);
+                if(panel && temporary)
+                    if(auto* mode=panel->findChild<QComboBox*>("mate_mode"))mode->setCurrentIndex(1);
+            };
+            auto* mate=addBtn(group,"装配配合","Connector/duiqi.png",0,0,true,[=]{openMate(false);},
+                "自动识别轴线、平面和球心。任意一端可先选。");
+            if(mate)mate->setObjectName("mxAssemblyCreateMate");
+            auto* advanced=addBtn(group,"高级配合","geometry/定位_大@3x.png",0,1,true,[this]{
+                auto* panel=openAdvancedCadModelingPanel(m_hostWindow,ModelingCommandKind::AssemblyMate);
+                if(panel)if(auto* k=panel->findChild<QComboBox*>("mate_kind"))
+                    k->setCurrentIndex(k->findData(int(MxGeo::AssemblyMateKind::Width)));
+            },"居中、对称、相切、限位及多件配合。");
+            if(advanced)advanced->setObjectName("mxAssemblyAdvancedMates");
+            auto* recognize=addBtn(group,"智能识别配合","geometry/几何干涉检查_小@3x.png",0,2,true,
+                [this]{MateRecognition::open(m_hostWindow);},"查找已在位的同轴、贴合、距离、居中、对称和相切配合。");
+            if(recognize)recognize->setObjectName("mxAssemblyRecognizeMates");
+            addBtn(group,"临时吸附","geometry/定位_大@3x.png",0,3,true,[=]{openMate(true);},
+                "一次对齐，保留已有配合，不新增约束。");
+            auto fix=[this](bool on) {
+                if(!m_hostWindow)return;
+                const auto& hits=m_session.selectionState.selectedHits;
+                const auto id=hits.empty()?m_session.selectedTreeNodeId():hits.back().instanceNodeId;
+                const auto* n=m_session.document.node(id);
+                if((!n || n->isSubAssembly) && on) {
+                    auto* p=openAdvancedCadModelingPanel(m_hostWindow,ModelingCommandKind::AssemblyMate);
+                    if(p)if(auto* k=p->findChild<QComboBox*>("mate_kind"))
+                        k->setCurrentIndex(k->findData(int(MxGeo::AssemblyMateKind::FixComponent)));
+                    return;
+                }
+                if(!n || n->isSubAssembly){m_session.log("请先选择需要解除固定的零件。");return;}
+                if(bool(AssemblyScope::fixation(m_session.document,id))==on) {
+                    m_session.log(on?"所选零件已固定。":"所选零件未固定。");return;
+                }
+                m_hostWindow->modelBrowser()->toggleAssemblyFixation(id);
+            };
+            addBtn(group,"固定零件","caotu/guding.png",0,4,false,[=]{fix(true);},
+                "固定零件在装配中的位置和方向");
+            addBtn(group,"解除固定","choice/fanxiang3x.png",1,4,false,[=]{fix(false);},
+                "解除所选零件的固定，保留其他配合");
+            group->updateLayout();
+        }
+        if(auto* group=ribbonHost->addGroup("装配","装配定位")) {
+            addBtn(group,"移动与旋转","geometry/移动_大@3x.png",0,0,true,
+                [this]{setTransformGizmoEnabled(!m_session.transformGizmo.isEnabled());},
+                "沿约束拖动，拖动中心至几何可改变操纵轴。快捷键 W。");
+            addBtn(group,"精确移动","geometry/移动面_大@3x.png",0,1,true,[this]{openComponentPlacement(m_hostWindow);},
+                "按世界或局部坐标移动多个零件，可指定旋转中心");
+            addBtn(group,"空间测量","geometry/jianju.png",0,2,false,[this]{openSpatialMeasurementPanel();},
+                "测量最小距离、夹角和几何属性");
+            addBtn(group,"干涉检查","geometry/几何干涉检查_小@3x.png",1,2,false,[this]{openInterferenceCheckPanel();},
+                "检查零件间的体积干涉并高亮显示干涉区域");
+            group->updateLayout();
+        }
+        if(auto* group=ribbonHost->addGroup("装配","基准与引用")) {
+            addBtn(group,"基准平面","homepage/jihepingmian3x.png",0,0,true,[this]{openModelingCommandPanel(ModelingCommandKind::DatumPlane);},
+                "按偏移、三点或面法向创建基准平面");
+            addBtn(group,"基准轴","geometry/zhongxian.png",0,1,false,[this]{openModelingCommandPanel(ModelingCommandKind::DatumAxis);},
+                "按两点、圆柱面轴线或两面交线创建基准轴");
+            addBtn(group,"基准坐标","homepage/zuobiaoxi3x.png",1,1,false,[this]{openModelingCommandPanel(ModelingCommandKind::DatumCsys);},
+                "创建局部直角坐标系");
+            group->updateLayout();
+        }
+        if(auto* group=ribbonHost->addGroup("装配","运动副")) {
+            addBtn(group,"配合转运动副","Motion/joint_revolute.svg",0,0,true,[this] {
+                if(m_hostWindow && m_hostWindow->motionWorkbench())m_hostWindow->motionWorkbench()->openMateJointRecommendations();
+            },"按已保存的装配配合推荐运动副，勾选后创建");
+            addBtn(group,"快速建模向导","Motion/aircraftReport.png",0,1,true,[this] {
+                if(m_hostWindow && m_hostWindow->motionWorkbench())m_hostWindow->motionWorkbench()->openQuickModelingWizardPanel();
+            },"依次创建运动体和运动副，检查接触并试算");
+            group->updateLayout();
+        }
+        if(auto* group=ribbonHost->addGroup("装配","编辑")) {
+            auto step=[this](bool redo) {
+                if(m_hostWindow)m_hostWindow->unEditInfoWindow();
+                if(redo)m_session.undoStack.redo();else m_session.undoStack.undo();
+            };
+            addBtn(group,"撤销编辑","homepage/gengxin.png",0,0,false,[=]{step(false);},
+                "撤销上一次编辑操作");
+            addBtn(group,"重做编辑","shuaxin3x.png",1,0,false,[=]{step(true);},
+                "重新执行上一次撤销的编辑操作");
+            group->updateLayout();
         }
     }
 
@@ -174,10 +308,12 @@ namespace MxUi
         }
 
         uint32_t parentId = m_session.document.rootNodeId();
+        if(const auto* active=m_session.document.node(m_session.selectionState.activeAssemblyId);
+            active && active->isSubAssembly)parentId=active->nodeId;
         const uint32_t selTreeId = m_session.selectedTreeNodeId();
         if (const MxGeo::AssemblyNode* sn = m_session.document.node(selTreeId))
         {
-            if (sn->isSubAssembly)
+            if (sn->isSubAssembly && AssemblyScope::contains(m_session.document,parentId,sn->nodeId))
                 parentId = sn->nodeId;
         }
 
@@ -253,8 +389,7 @@ namespace MxUi
                 m_session.notifyAllViewsChanged();
             });
 
-        m_session.log(QStringLiteral("[参数化原位重参] 原型 #%1 · %2 处享元实例同步刷新 -> %3, %4, %5 mm")
-                      .arg(protoId)
+        m_session.log(QStringLiteral("[几何] %1 个零件同步更新，尺寸 %2, %3, %4 mm")
                       .arg(m_session.document.prototypeInstanceCount(protoId))
                       .arg(p1, 0, 'f', 2).arg(p2, 0, 'f', 2).arg(p3, 0, 'f', 2));
         return true;
@@ -593,6 +728,11 @@ namespace MxUi
 
     void MxGeometryWorkbench::setTransformGizmoEnabled(bool enabled)
     {
+        if(enabled && m_hostWindow) {
+            auto* active=m_hostWindow->mainWidget();
+            if(active && (active->objectName()=="mxComponentPlacement" || active->objectName()=="mate_create" ||
+                          active->objectName()=="mate_edit"))m_hostWindow->unEditInfoWindow();
+        }
         m_session.transformGizmo.setEnabled(enabled);
         if (enabled)
             syncTransformGizmoToSelection();
@@ -626,7 +766,7 @@ namespace MxUi
         if (mp.volumeMm3 <= 1e-3)
             pivot = m_session.document.effectiveWorldMatrix(targetId, expFactor).map(QVector3D(0.0f, 0.0f, 0.0f));
 
-        m_session.transformGizmo.bindTargetNode(targetId, pivot);
+        m_session.transformGizmo.bindTargetNode(targetId, pivot,n->worldTransform);
         MxRender::MxBgfxContext::instance().requestFrame();
     }
 
@@ -687,8 +827,7 @@ namespace MxUi
             m_session.log(QStringLiteral("[静态干涉检查] 检测到 %1 组存在实体体积干涉的零件对：").arg(pairs.size()));
             for (std::size_t i = 0; i < pairs.size(); ++i)
             {
-                m_session.log(QStringLiteral("   #%1 [%2] <-> [%3] | 干涉重叠体积 = %4 mm³")
-                              .arg(i + 1)
+                m_session.log(QStringLiteral("   [%1] <-> [%2] | 干涉重叠体积 = %3 mm³")
                               .arg(pairs[i].partNameA, pairs[i].partNameB)
                               .arg(pairs[i].overlapVolumeMm3, 0, 'f', 2));
             }
@@ -728,8 +867,7 @@ namespace MxUi
         for (std::size_t i = 0; i < candidates.size(); ++i)
         {
             const auto& c = candidates[i];
-            m_session.log(QStringLiteral("   #%1 %2 : %3 <-> %4 | Ø%5 mm | 轴心 %6, %7, %8")
-                          .arg(i + 1)
+            m_session.log(QStringLiteral("   %1  %2 <-> %3 | Ø%4 mm | 轴心 %5, %6, %7")
                           .arg(c.suggestedType, c.partNameA, c.partNameB)
                           .arg(c.diameterMm, 0, 'f', 2)
                           .arg(c.worldOrigin.x(), 0, 'f', 1)

@@ -1,0 +1,4 @@
+# 保留 Spec Kit 安装清单对应的换行，避免 Windows 检出后产生校验差异。
+/.specify/** text eol=lf
+/.agents/skills/speckit-*/SKILL.md text eol=lf
+/specs/**/*.md text eol=lf

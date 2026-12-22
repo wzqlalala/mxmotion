@@ -70,19 +70,19 @@ namespace MxGeo
                 && static_cast<int>(hit.subShapeIndex) <= p->vertexMap.Extent())
             {
                 localTarget = p->vertexMap(static_cast<int>(hit.subShapeIndex));
-                outLabel += QStringLiteral(" [顶点 #%1]").arg(hit.subShapeIndex);
+                outLabel += QStringLiteral(" · 顶点");
             }
             else if (hit.topoKind == TopoKind::Edge && hit.subShapeIndex >= 1
                      && static_cast<int>(hit.subShapeIndex) <= p->edgeMap.Extent())
             {
                 localTarget = p->edgeMap(static_cast<int>(hit.subShapeIndex));
-                outLabel += QStringLiteral(" [边 #%1]").arg(hit.subShapeIndex);
+                outLabel += QStringLiteral(" · 边");
             }
             else if (hit.topoKind == TopoKind::Face && hit.subShapeIndex >= 1
                      && static_cast<int>(hit.subShapeIndex) <= p->faceMap.Extent())
             {
                 localTarget = p->faceMap(static_cast<int>(hit.subShapeIndex));
-                outLabel += QStringLiteral(" [曲面 #%1]").arg(hit.subShapeIndex);
+                outLabel += QStringLiteral(" · 曲面");
             }
 
             const QMatrix4x4 worldMtx = doc.effectiveWorldMatrix(n->nodeId, explosionFactor);
@@ -192,7 +192,7 @@ namespace MxGeo
         }
         if (!targetProto)
         {
-            outError = QStringLiteral("未找到几何原型 #%1").arg(protoId);
+            outError = QStringLiteral("原始几何已失效，请重新选择。");
             return false;
         }
 

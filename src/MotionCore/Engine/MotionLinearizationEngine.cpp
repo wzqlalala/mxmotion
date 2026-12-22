@@ -409,7 +409,7 @@ std::pair<double, double> evalEffortPidInstantaneous(const NativePidRuntime& rt,
             else
                 fb = std::hypot(sample[0], std::hypot(sample[1], sample[2]));
         }
-        if (rt.sensor.value("sensorType").toString() == QLatin1String("Angle")) {
+        if (rt.sensor.value("sensorType").toString() == QLatin1String("Angle") && rt.sensor.value("variable")!="SwingAngle") {
             const int bodyA = rt.sensor.value("bodyAId").toInt(-1);
             const int bodyB = rt.sensor.value("bodyBId").toInt(-1);
             const auto axisDir = jsonVec3(rt.sensor.value("axisDirection"), motion::VECT_Z).GetNormalized();
@@ -2025,9 +2025,11 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
                         auto& b = *system.nativeBodies.at(bid);
                         const int off = static_cast<int>(b.GetOffset_w());
                         auto dir = jsonVec3(h.loadDef.value("direction"), motion::VECT_Z);
-                        const bool followBody = h.loadDef.value("directionFollowBody").toBool(false)
-                                             || (h.loadDef.value("frameMode").toInt(0) == 1)
-                                             || (h.loadDef.value("frameMode").toString() == QLatin1String("Body"));
+                        const bool followBody = h.loadDef.contains("directionMode")
+                            ? h.loadDef.value("directionMode").toString() == QLatin1String("BodyFixed")
+                            : h.loadDef.value("directionFollowBody").toBool(false)
+                                || (h.loadDef.value("frameMode").toInt(0) == 1)
+                                || (h.loadDef.value("frameMode").toString() == QLatin1String("Body"));
                         if (followBody)
                             dir = bodyDirToWorld(bid, dir);
                         if (dir.Length() > 1e-12)
@@ -2036,7 +2038,8 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
                         if (lt == QLatin1String("Force")) {
                             const auto fWorld = dir * (dj * 1000.0);
                             const auto ptRef = jsonVec3(h.loadDef.value("actionPoint"), b.GetPos());
-                            const auto ptWorld = bodyPointToWorld(bid, ptRef);
+                            const auto ptWorld = h.loadDef.value("actionPointMode").toString()==QLatin1String("BodyFixed")
+                                ? bodyPointToWorld(bid, ptRef) : ptRef;
                             const auto mLoc = b.TransformDirectionParentToLocal(motion::Vcross(ptWorld - b.GetCoord().pos, fWorld));
                             extraGenForce.segment<3>(off) += fWorld.eigen();
                             extraGenForce.segment<3>(off + 3) += mLoc.eigen();
