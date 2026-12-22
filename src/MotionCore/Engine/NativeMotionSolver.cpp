@@ -3444,11 +3444,13 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         }
         const auto chosen=system.config.solver.type;
         const bool linearSolver=chosen==motion::MotionSolver::Type::SPARSE_LU||chosen==motion::MotionSolver::Type::SPARSE_QR||chosen==motion::MotionSolver::Type::GMRES||chosen==motion::MotionSolver::Type::MINRES||chosen==motion::MotionSolver::Type::BICGSTAB;
-        // 线性直接/Krylov 求解器下为所有拉压弹簧启用隐式切线刚度与阻尼块（K/R），
+        // 线性直接/Krylov 求解器下为拉压弹簧和扭簧启用隐式切线刚度与阻尼块（K/R），
         // 防止高刚度/高阻尼弹簧在柔体解析切线路径（禁用全系统中心差分）下发生不动点迭代反号发散。
         for (const auto& link : system.Get_linklist()) {
             if (auto tsda = std::dynamic_pointer_cast<motion::MotionLinkTSDA>(link)) {
                 tsda->IsStiff(linearSolver);
+            } else if (auto rsda = std::dynamic_pointer_cast<motion::MotionLinkRSDA>(link)) {
+                rsda->IsStiff(linearSolver);
             }
         }
         auto flex=buildNativeFlex(system,input,callbacks);
