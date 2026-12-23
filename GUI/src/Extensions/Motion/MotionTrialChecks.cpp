@@ -1,4 +1,5 @@
 #include "MotionTrial.h"
+#include "Advanced/TrialFlexContactChecks.h"
 #include "Advanced/TrialMates.h"
 #include "Advanced/TrialAssemblyMap.h"
 #include "mMechMainWindow.h"
@@ -49,6 +50,8 @@
 #include <QVBoxLayout>
 #include <QTableWidget>
 #include "mDockLayoutManager.h"
+#include "DockWidget.h"
+#include <QDockWidget>
 #include "mxr/view/CCSMRendWidget.h"
 #include "MotionSolverController.h"
 #include <QTableView>
@@ -1052,10 +1055,36 @@ int runTrialChecks(QWidget* main,const QString& output) {
             });
             showTrialExercises(main);
             test(found,id+" 搜索并打开");
-        } else hub->importMotionJsonInteractive(path);
+        } else {
+            const auto problem = hub->importMotionJsonSync(path);
+            if (!problem.isEmpty()) {
+                test(false, id + " 导入 " + name, problem);
+                continue;
+            }
+        }
         pump();
         auto& rec=mxMotionRecord(md);
         syncRecordToDocument(md,rec);
+        if (qEnvironmentVariableIntValue("MX_FLEX_CONTACT_CHECK") == 1) {
+            const auto prefix = out.filePath(id);
+            fitExerciseGeometry(-.32, 1., -.38);
+            pump(240);
+            shot(main, id + "-model");
+            if (!rec.extDoc.collection("contacts").isEmpty()) {
+                QString detail;
+                const int key = rec.extDoc.collection("contacts").first().toObject()["id"].toInt(-1);
+                const bool ok = MxFlexTrial::exercise(main, prefix,
+                    [&] { hub->openEditContact(key); }, [&] { hub->uneditAll(true); },
+                    [&] { syncRecordToDocument(md, rec); return rec.extDoc.entity("contacts", key); },
+                    [&](const QString& file) { return Trial::trialWindowImage(main).save(file); }, detail);
+                test(ok, id + " 接触对象、采样和摩擦参数", detail);
+            }
+            QString restored;
+            const auto expected = rec.extDoc;
+            const bool kept = MxFlexTrial::roundTrip(prefix, expected, restored,
+                [&](const QString& file) { hub->exportMotionJsonInteractive(file); pump(); });
+            test(kept, id + " 接触、柔性体和线缆工程重开", restored);
+        }
         if ((routeTray || stationSlide || rig) && row["files"].toArray().contains(name.section('.',0,0)+".step")) {
             const auto v=row["viewDirection"].toArray();
             const bool fit=v.size()==3 && MxMotionExt::fitExerciseGeometry(v[0].toDouble(),v[1].toDouble(),v[2].toDouble());
@@ -1198,6 +1227,8 @@ int runTrialChecks(QWidget* main,const QString& output) {
         if (balancedHarness) ok=ok && TrialCableStart::initialHarness(
             r,in.document.entity("flexibleCables",0),out,false,detail);
         const bool twinSlide=name=="twin-slide-a.motion.json" || name=="twin-slide-b.motion.json";
+        const bool pressExercise=name=="press-rf.motion.json" || name=="press-ff.motion.json" || name=="press-ff-stiff.motion.json";
+        const bool leafExercise=name=="cable-leaf.motion.json" || name=="cable-leaf-distributed.motion.json";
         const bool harnessRig = name=="engine-branches.motion.json" || name=="cross-slide.motion.json" ||
             name=="car-vibration.motion.json" || name=="satellite-fold.motion.json" ||
             name=="satellite-fold-clear.motion.json" || name=="satellite-fold-distributed.motion.json";
@@ -1814,6 +1845,97 @@ int runTrialChecks(QWidget* main,const QString& output) {
         emit MotionWorkbenchSignals::instance()->animationFrameChangedSig(sid,int(r.frames.size())-1,secs);
         pump(35);
         test(exportTrialMonitor(out.filePath(id+".csv"),&err),id+" 通道导出",err);
+        if (qEnvironmentVariableIntValue("MX_FLEX_CONTACT_CHECK") == 1 &&
+            !rec.extDoc.collection("contacts").isEmpty()) {
+            QString note;
+            const bool valid = MxFlexTrial::monitor(out.filePath(id),
+                [&](const QString& file) { return Trial::trialWindowImage(main).save(file); },
+                [&](QAbstractButton* detail) {
+                    QTimer timer;
+                    timer.setSingleShot(true);
+                    bool seen = false;
+                    QObject::connect(&timer, &QTimer::timeout, &timer, [&] {
+                        QWidget* dialog = QApplication::activeModalWidget();
+                        if (!dialog) dialog = QApplication::activeWindow();
+                        if (!dialog || dialog == main) return;
+                        seen = dialog->windowTitle().contains("最深接触点坐标") &&
+                               dialog->grab().save(out.filePath(id + "-gap.png"));
+                        dialog->close();
+                    });
+                    timer.start(350);
+                    detail->click();
+                    return seen;
+                }, note);
+            test(valid, id + " 接触点分离区间与监测", note);
+        }
+        if (qEnvironmentVariableIntValue("MX_FLEX_CONTACT_CHECK") == 1 &&
+            !rec.extDoc.collection("flexibleCables").isEmpty() && !r.frames.empty()) {
+            auto* view = main->findChild<QWidget*>("mxMeasurementMonitor");
+            auto* table = view ? view->findChild<QTableView*>("mxReadoutTable") : nullptr;
+            auto* line = view ? view->findChild<QCheckBox*>("mxInlineCurve") : nullptr;
+            auto* shortList = view ? view->findChild<QCheckBox*>("mxCurrentOnly") : nullptr;
+            int at = -1;
+            if (table && table->model()) for (int i = 0; i < table->model()->rowCount(); ++i) {
+                const auto name = table->model()->index(i, 2).data().toString();
+                if (name.contains("接触法向力总和")) { at = i; break; }
+            }
+            bool valid = at >= 0 && line && shortList;
+            if (valid) {
+                const bool hadLine = line->isChecked(), current = shortList->isChecked();
+                shortList->setChecked(true);
+                line->setChecked(true);
+                const auto cell = table->model()->index(at, 2);
+                table->setCurrentIndex(cell);
+                table->selectRow(at);
+                table->scrollTo(cell, QAbstractItemView::PositionAtCenter);
+                const int frame = int(std::min_element(r.frames.begin(), r.frames.end(),
+                    [](const auto& a, const auto& b) { return std::abs(a.seconds - .17) < std::abs(b.seconds - .17); })
+                    - r.frames.begin());
+                seekTrialFrame(sid, frame);
+                pump(240);
+                auto* chart = view->findChild<QWidget*>("mxReadoutTrend");
+                bool number = false;
+                const double shown = table->model()->index(at, 3).data().toString().toDouble(&number);
+                const auto channel = std::find_if(r.channels.begin(), r.channels.end(), [](const auto& c) {
+                    return c.sourceType == "flexibleCables" && c.variable == "CableContactNormal";
+                });
+                valid = chart && chart->isVisible() && number && channel != r.channels.end() &&
+                        channel->values.size() == r.frames.size() &&
+                        std::abs(shown - channel->values[frame]) < 1e-5;
+                auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* surface=vm?vm->getPreRenderWidget():nullptr;
+                const int viewHeight=surface?surface->height():0;
+                test(viewHeight>=144, id + " 监测与三维视图可见", QString::number(viewHeight));
+                shot(main, id + "-wire-force");
+                if (auto* monitor = main->findChild<QDockWidget*>("mxMeasurementDock")) {
+                    auto* layout = MechMainWindow::mDockLayoutManager::getInstance();
+                    auto* curveDock = layout->GetDock("Curve");
+                    const bool userHadPlot = curveDock && !curveDock->isClosed();
+                    layout->activateDock("Curve");
+                    pump(180);
+                    const bool opened = curveDock && curveDock->isVisible();
+                    const int before = surface ? surface->height() : 0;
+                    showTrialMonitor(main, sid);
+                    pump(170);
+                    const int after = surface ? surface->height() : 0;
+                    shot(main, id + "-layout");
+                    monitor->close();
+                    pump(170);
+                    const bool restored = curveDock && curveDock->isVisible();
+                    test(opened && restored && after >= 144,
+                         id + " 手动曲线和停靠区恢复", QString("%1 / %2 / %3 / %4")
+                         .arg(opened).arg(before).arg(after).arg(restored));
+                    if (!userHadPlot) layout->setDockVisible("Curve",false);
+                    showTrialMonitor(main, sid);
+                    pump(120);
+                }
+                line->setChecked(hadLine);
+                shortList->setChecked(current);
+                seekTrialFrame(sid, int(r.frames.size()) - 1);
+                pump();
+            }
+            test(valid, id + " 线缆接触力同屏曲线与回放帧", QString::number(at));
+        }
         if(j==0) {
             QString note;
             const bool matched=checkTrialSubsteps(in,out,note);
@@ -2610,6 +2732,36 @@ int runTrialChecks(QWidget* main,const QString& output) {
             test(accepted && outputText.contains("250") && expression.contains("25"),"01 试算后接受",outputText+" "+expression);
             force["forceFunction"]=expression;
             replaceMeasurementRow(next,"scalarForces",force);
+        } else if(pressExercise) {
+            // 39 加装同一几何的上片模态定义，40 与 41 仅改变上片材料。
+            if(name=="press-rf.motion.json"){
+                NativeMotionDocument paired;
+                QString note;
+                const auto file=files.filePath("press-ff.motion.json");
+                const bool opened=readNativeMotionDocument(file,paired,note);
+                const auto upper=paired.entity("autoFlexBodies",2);
+                auto data=next.root["motionData"].toObject();
+                auto lower=data["autoFlexBodies"].toArray();
+                const bool matched=opened && lower.size()==1 && upper.value("targetBodyId").toInt(-1)==3 &&
+                    paired.entity("autoFlexBodies",1)==lower.first().toObject() &&
+                    upper.value("material").toObject().value("youngModulus").toDouble()==2060.;
+                test(matched,id+" 同一台架的上、下片定义",note);
+                if (matched) {
+                    lower.append(upper);
+                    data["autoFlexBodies"]=lower;
+                    next.root["motionData"]=data;
+                }
+            } else {
+                auto upper=next.entity("autoFlexBodies",2);
+                auto material=upper["material"].toObject();
+                material["youngModulus"]=name=="press-ff.motion.json"?4120.:2060.;
+                upper["material"]=material;
+                replaceMeasurementRow(next,"autoFlexBodies",upper);
+            }
+        } else if(leafExercise) {
+            auto wire=next.entity("flexibleCables",0);
+            wire["contactMethod"]=name=="cable-leaf.motion.json"?"Distributed":"Node";
+            replaceMeasurementRow(next,"flexibleCables",wire);
         } else if(harnessRig){
             // 仅改复测副本。按练习改变支承、摩擦、激振幅值、安装拱高或检查柱接触。
             if(name=="car-vibration.motion.json"){
@@ -3006,6 +3158,24 @@ int runTrialChecks(QWidget* main,const QString& output) {
             if(j==18) {
                 target=again && gear(changedResult,"edit-duration",.85,92.);
                 end=.85;
+            }
+            if(pressExercise || leafExercise){
+                // 取保持段 0.17 s 的法向力，方向和峰值由导出时程独立复核。
+                const QString group=pressExercise?"contacts":"flexibleCables";
+                const QString field=pressExercise?"NormalForce":"CableContactNormal";
+                const int key=pressExercise?1:0;
+                const double before=name=="press-rf.motion.json"?3.918230458:
+                    name=="press-ff.motion.json"?2.825224208:name=="press-ff-stiff.motion.json"?3.283177542:
+                    name=="cable-leaf.motion.json"?.922600607:1.014320208;
+                const double after=pressExercise?(name=="press-ff.motion.json"?3.283177542:2.825224208):
+                    (name=="cable-leaf.motion.json"?1.014320208:.922600607);
+                target=again && changedResult.complete() && count==2801 && r.frames.size()==count &&
+                    std::abs(r.frames[1700].seconds-.17)<1.e-10 &&
+                    std::abs(changedResult.frames[1700].seconds-.17)<1.e-10;
+                if(target){
+                    end=value(changedResult,group,key,field,1700);
+                    target=std::abs(value(r,group,key,field,1700)-before)<.0001 && std::abs(end-after)<.0001;
+                }
             }
             if(j==0)target=target && nearValue(value(changedResult,"sensors",12,"SensorValue"),90.);
             if(j==1){

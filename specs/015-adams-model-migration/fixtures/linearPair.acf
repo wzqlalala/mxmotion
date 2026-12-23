@@ -1,0 +1,4 @@
+linearPair.adm
+linearPair
+SIMULATE/DYNAMIC,END=0.3,DTOUT=0.001
+STOP

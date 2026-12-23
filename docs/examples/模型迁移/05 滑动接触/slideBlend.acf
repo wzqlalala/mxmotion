@@ -1,0 +1,4 @@
+slideBlend.adm
+slideBlend_run
+SIMULATE/DYNAMIC, END=0.01, DTOUT=0.000005
+STOP

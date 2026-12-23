@@ -182,7 +182,7 @@ class CableEditor final:public QObject {
             if (sub=="axis") return coordinates({0,0,1});
             if (sub=="wrapSide") return 1;
             if (sub=="radius") return 10.;
-            if (sub=="frictionCoeff") return 0.;
+            if (sub=="frictionCoeff" || sub=="slipTransitionMmS") return 0.;
             if (sub=="keepWrap") return false;
             return QJsonValue(QJsonValue::Undefined);
         }
@@ -190,6 +190,7 @@ class CableEditor final:public QObject {
         if (key=="orientation") return row.contains("sectionYDirection")?"User":"Auto";
         if (key=="stretchMode") return stretchMode;
         if (row.contains(key)) return row.value(key);
+        if (key=="axialLaw") return "Linear";
         if (key=="contactRadius") return MotionOcc::computeCableSectionProps(row).visualRadiusMm;
         if (key=="sectionYDirection") return explicitY.isEmpty()?coordinates({0,1,0}):explicitY;
         return defaults.value(key);
@@ -423,6 +424,8 @@ public:
         problem->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         add(base,"cableIssue",{},problem);
         if (!flex && !pulley) choice(base,"attachment","端点定义",{{"Points","坐标"},{"Markers","标记点"}});
+        if (pulley) choice(base,"axialLaw","轴向弹性",{{"Linear","线性刚度"},{"CurrentSpan","按当前直段长度"}},
+                           "按当前直段长度时，输入安装状态的轴向刚度。伸长越大，单位伸长产生的张力增量越小。");
         if (pulley) choice(base,"tensionMode","张力传递",{{"EqualTension","等张力"},{"CapstanFriction","绕绳摩擦"}},
                            "等张力忽略轮槽摩擦。绕绳摩擦按各轮包角、相对滑移和摩擦系数计算。");
         buildEndpoints();
@@ -691,22 +694,24 @@ void CableEditor::buildTension() {
     number(f,"stiffness","拉伸刚度","N/mm",Positive);
     number(f,"damping","拉伸阻尼","N·s/mm");
     number(f,"engagementWidth","过渡宽度","mm",Nonnegative,"由松弛到张紧的平滑过渡距离。");
-    if (pulley) {
-        auto* winch=section("winch","卷筒收放",false);
-        auto* curve=new MotionWinchTable(winch,row,[this,winch](bool on,const QJsonArray& table) {
+    if (pulley) for (const auto& prefix:{QStringLiteral("winch"),QStringLiteral("endWinch")}) {
+        const bool first=prefix=="winch";
+        auto* winch=section(prefix,first?"首端卷筒收放":"末端卷筒收放",false);
+        auto* curve=new MotionWinchTable(winch,row,[this,winch,prefix](bool on,const QJsonArray& table) {
             if (busy) return;
             const auto before=row;
-            row["winchPayoutEnabled"]=on;
-            row["winchPayout"]=table;
+            row[prefix+"PayoutEnabled"]=on;
+            row[prefix+"Payout"]=table;
             winch->refreshLayout();
             refresh();
             if (on) revealCableGroup(winch);
             if (before!=row) update(before,row);
-        },[this] {return row.value("winchInterpolation")=="CubicSpline";});
-        add(winch,"winch",{},curve);
-        choice(winch,"winchInterpolation","插值",{{"ShapePreserving","分段保形"},{"CubicSpline","三次样条"}},
-               "分段保形避免超出相邻数据范围。三次样条保持速度和加速度连续，可能越过输入极值。首尾速度均为零。");
-        reading(winch,"winchRange","收放范围","全程累计放绳量的最小值与最大值，包含采样点之间的极值。");
+        },[this,prefix] {return row.value(prefix+"Interpolation").toString("ShapePreserving");},prefix);
+        add(winch,prefix,{},curve);
+        choice(winch,prefix+"Interpolation","插值",{{"ShapePreserving","分段保形"},{"CubicSpline","三次样条"},
+                {"CubicRest","三次启停"},{"QuinticRest","五次启停"}},
+               "分段保形不超出相邻值。三次样条可能越过输入极值。启停曲线在各行时刻速度为零，五次启停还保证加速度为零。");
+        reading(winch,prefix+"Range","收放范围","本端累计放绳量的最小值与最大值，包含采样点之间的极值。");
     }
     auto* sizes=section("sizes","截面与显示",false);
     number(sizes,"stressArea","承载面积","mm²",Nonnegative,"名义拉应力为张力除以承载面积。零表示不计算应力。");
@@ -877,6 +882,7 @@ void CableEditor::buildStations(Fold* f) {
         choice(f,"station_keepWrap","绕行方式",{{"0","允许脱离"},{"1","保持包绕"}},
                "允许脱离时，绳路可按切线条件离轮。保持包绕时连续跟踪绕角，不考虑叠层。");
         number(f,"station_frictionCoeff","摩擦系数",{},Nonnegative,"当前轮槽的滑动摩擦系数。仅在绕绳摩擦模型中生效。");
+        number(f,"station_slipTransitionMmS","摩擦过渡速度","mm/s",Nonnegative,"达到滑动摩擦系数时的相对绳速。填零使用默认的平滑摩擦曲线。");
     } else {
         point(f,"station_point","路径点 (mm)");
         choice(f,"station_clampMode","约束",{{"Free","无约束"},{"Pinned","铰接"},{"Clamped","固接"}},
@@ -1222,6 +1228,7 @@ void CableEditor::refresh() {
             visible("station_bodyId",active);visible("station_center",active);visible("station_radius",active);
             visible("station_axis",wheel);visible("station_wrapSide",wheel);visible("station_keepWrap",wheel);
             visible("station_frictionCoeff",wheel && value("tensionMode")=="CapstanFriction");
+            visible("station_slipTransitionMmS",wheel && value("tensionMode")=="CapstanFriction");
         } else {
             visible("station_point",active);visible("station_clampMode",active);
             const bool clamped=active && value("station_clampMode")!="Free";
@@ -1265,10 +1272,10 @@ void CableEditor::refresh() {
             }
         }
     } else {
-        if (pulley) {
-            const bool on=row.value("winchPayoutEnabled").toBool(!row.value("winchPayout").toArray().isEmpty());
-            visible("winchInterpolation",on);visible("winchRange",on);
-            if (auto* label=qobject_cast<QLabel*>(fields.value("winchRange"))) {
+        if (pulley) for (const auto& prefix:{QStringLiteral("winch"),QStringLiteral("endWinch")}) {
+            const bool on=row.value(prefix+"PayoutEnabled").toBool(!row.value(prefix+"Payout").toArray().isEmpty());
+            visible(prefix+"Interpolation",on);visible(prefix+"Range",on);
+            if (auto* label=qobject_cast<QLabel*>(fields.value(prefix+"Range"))) {
                 label->setText("—");label->setToolTip({});
             }
         }
@@ -1352,16 +1359,19 @@ void CableEditor::refreshMeasurements() {
     if (why.isEmpty() && !flex) {
         const auto initial=MotionOcc::cableInstalledFreeLength(row,installedLength,pulley);
         if (!(initial>(pulley?1.e-3:1.e-6))) why="自由长度过短，请检查原长定义、刚度和初张力。";
-        if (pulley && row.value("winchPayoutEnabled").toBool(!row.value("winchPayout").toArray().isEmpty())) {
+        double lower=initial;
+        if (pulley) for (const auto& prefix:{QStringLiteral("winch"),QStringLiteral("endWinch")}) {
+            if (!row.value(prefix+"PayoutEnabled").toBool(!row.value(prefix+"Payout").toArray().isEmpty())) continue;
             MotionOcc::NativeWinchCurve curve;
-            const auto issue=curve.configure(row);
+            const auto issue=curve.configure(row,prefix=="endWinch");
+            lower+=curve.minimumPayout();
             if (why.isEmpty()) why=issue;
-            auto* label=qobject_cast<QLabel*>(fields.value("winchRange"));
+            auto* label=qobject_cast<QLabel*>(fields.value(prefix+"Range"));
             if (label && issue.isEmpty()) {
                 label->setText(dim(curve.minimumPayout())+" ～ "+dim(curve.maximumPayout())+" mm");
                 label->setToolTip(decimal(curve.minimumPayout())+" ～ "+decimal(curve.maximumPayout())+" mm");
             }
-            if (why.isEmpty() && initial+curve.minimumPayout()<=1.e-3)
+            if (why.isEmpty() && lower<=1.e-3)
                 why=QString("最大收绳量达到初始自由长度 %1 mm。请减少收绳量。").arg(dim(initial));
         }
     }

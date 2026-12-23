@@ -1,0 +1,4 @@
+surfaceEdited.adm
+sample
+SIMULATE/DYNAMIC, END=0.12, DTOUT=0.0005
+STOP

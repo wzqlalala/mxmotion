@@ -588,5 +588,100 @@
     ],
     "steps": "打开排线，核对沿线分布、间距 0.025 mm 与接触半径 0.6 mm。求解后在弯曲与载荷中依次查看接触法向力总和、零件接触合力和最大等效应力。保留 48 个单元，关闭接触后重新求解，对比应力。",
     "expected": "法向力总和峰值约 0.238 N，合力模峰值约 0.217 N。只考虑检查柱的侧面接触。半厚度和单位长度刚度为等效参数，几何检查用的外接圆净距与接触压入量不能直接换算。"
+  },
+  {
+    "title": "39  刚性压头与柔性下片",
+    "group": "柔性体",
+    "feature": "刚柔接触与支反力",
+    "page": "连接与力元",
+    "viewDirection": [
+      -0.32,
+      1.0,
+      -0.38
+    ],
+    "manual": "16.6.24",
+    "model": "press-rf.motion.json",
+    "files": [
+      "flexure-press.step",
+      "flex-contact-notes.txt"
+    ],
+    "steps": "编辑压头与下片，核对上悬臂为动作体，表面采样为仅动作体。执行动力学求解，在 0.17 s 对照法向力、最大压入深度与下片根部反力。",
+    "expected": "法向力约 3.918 N，最大压入约 0.1959 mm。下片最深点模态位移 Z 约 −0.1041 mm。加载前和退回后没有接触。"
+  },
+  {
+    "title": "40  两片柔性悬臂",
+    "group": "柔性体",
+    "feature": "柔柔接触与两侧变形",
+    "page": "连接与力元",
+    "viewDirection": [
+      -0.32,
+      1.0,
+      -0.38
+    ],
+    "manual": "16.6.24",
+    "model": "press-ff.motion.json",
+    "files": [
+      "flexure-press.step",
+      "flex-contact-notes.txt"
+    ],
+    "steps": "与练习 39 对照。上悬臂也设为柔性，保留 12 阶。查看同一接触对两侧最深点模态位移的 Z 分量和法向力。",
+    "expected": "0.17 s 上片约 +0.0837 mm，下片约 −0.0750 mm，法向力约 2.825 N。比较同一时刻的变形与压入。"
+  },
+  {
+    "title": "41  提高上片弹性模量",
+    "group": "柔性体",
+    "feature": "改变材料后复算",
+    "page": "连接与力元",
+    "viewDirection": [
+      -0.32,
+      1.0,
+      -0.38
+    ],
+    "manual": "16.6.24",
+    "model": "press-ff-stiff.motion.json",
+    "files": [
+      "flexure-press.step",
+      "flex-contact-notes.txt"
+    ],
+    "steps": "从练习 40 将上片弹性模量由 2060 MPa 改为 4120 MPa 并重新求解，再与本练习对照。保留下片材料、压头行程与接触刚度。",
+    "expected": "0.17 s 法向力约 3.283 N。上片挠度减小，法向力高于练习 40、低于练习 39。"
+  },
+  {
+    "title": "42  线缆压下柔性悬臂",
+    "group": "线缆与拉索",
+    "feature": "自由节点与柔性表面接触",
+    "page": "线缆",
+    "viewDirection": [
+      -0.32,
+      1.0,
+      -0.38
+    ],
+    "manual": "16.6.25",
+    "model": "cable-leaf.motion.json",
+    "files": [
+      "cable-flexure.step",
+      "flex-contact-notes.txt"
+    ],
+    "steps": "打开跨中受压线缆，核对接触对象为下悬臂，接触半径 2 mm，节点刚度 10 N/mm。求解后查看接触法向力总和、接触点数与下片根部反力。",
+    "expected": "0.17 s 有 1 个接触点，法向力约 0.923 N，最大压入约 0.0923 mm。关闭接触重算可检查跨中位置变化。"
+  },
+  {
+    "title": "43  线缆沿线接触柔性悬臂",
+    "group": "线缆与拉索",
+    "feature": "沿线采样与柔性支承",
+    "page": "线缆",
+    "viewDirection": [
+      -0.32,
+      1.0,
+      -0.38
+    ],
+    "manual": "16.6.25",
+    "model": "cable-leaf-distributed.motion.json",
+    "files": [
+      "cable-flexure.step",
+      "flex-contact-notes.txt"
+    ],
+    "steps": "与练习 42 对照。接触采用沿线分布，采样间距上限 0.5 mm，单位长度刚度 1 N/mm²。对照法向力总和与接触合力的 Z 分量。",
+    "expected": "0.17 s 有 22 个有效采样点，法向力总和约 1.014 N。减小采样间距后检查合力收敛。节点刚度和单位长度刚度的量纲不同。"
   }
 ]

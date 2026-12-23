@@ -1,0 +1,4 @@
+initial.adm
+sample
+SIMULATE/DYNAMIC,END=0.1,DTOUT=0.0005
+STOP

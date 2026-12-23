@@ -1,6 +1,7 @@
 #include "MotionTrial.h"
 #include "MotionCurveTicks.h"
 #include "MotionReadoutMenu.h"
+#include "MotionReadoutTools.h"
 #include "MotionResultIdentity.h"
 #include "UiPalette.h"
 #include "MotionMeasureGlyphs.h"
@@ -13,6 +14,9 @@
 #include "mViewportModel.h"
 #include "mViewportModelManager.h"
 #include "mxr/view/CCSMRendWidget.h"
+#include "mDockLayoutManager.h"
+#include "DockWidget.h"
+#include "DockAreaWidget.h"
 #include <QDockWidget>
 #include <QTimer>
 #include <QTextStream>
@@ -74,6 +78,39 @@ public:
     QPointer<QLabel> overlay;
     QPointer<MeasureGlyphs> glyphs;
     QPointer<QDockWidget> dock;
+    // 监测表用主窗底部停靠区，函数图用工作台内的停靠区。两者叠放时先保证视口可读。
+    QVector<QPointer<ads::CDockWidget>> folded;
+    QPointer<ads::CDockWidget> selectedBefore;
+    void fitViewport() {
+        if (!dock || !dock->isVisible() || dock->isFloating()) return;
+        auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+        auto* view=vm?vm->getPreRenderWidget():nullptr;
+        if (!view || view->height() >= 7 * MxFunctions::UiMetrics::controlHeight()) return;
+        auto* manager=MechMainWindow::mDockLayoutManager::getInstance();
+        if (!manager) return;
+        auto* curve=manager->GetDock("Curve");
+        auto* output=manager->GetDock("Output");
+        auto* lower=curve && curve->isVisible() ? curve : output;
+        if (!lower || !lower->isVisible() || lower->window()!=dock->window() || lower->isFloating()) return;
+        if (lower->mapToGlobal(QPoint()).y() < view->mapToGlobal(QPoint()).y()+view->height()-4) return;
+        auto* area=lower->dockAreaWidget();
+        if (!area || area->currentDockWidget()!=lower) return;
+        if (folded.isEmpty()) selectedBefore=lower;
+        for (auto* page:{curve,output}) {
+            if (!page || page->isClosed() || page->dockAreaWidget()!=area) continue;
+            if (!folded.contains(page)) folded.push_back(page);
+            page->toggleView(false);
+        }
+    }
+    void restoreViewport() {
+        const auto previous=folded;
+        folded.clear();
+        const auto selected=selectedBefore;
+        selectedBefore=nullptr;
+        for (const auto& page:previous)
+            if (page && page->isClosed()) page->toggleView(true);
+        if (selected && !selected->isClosed()) selected->raise();
+    }
     std::weak_ptr<RigidResult> source;
     std::shared_ptr<RigidResult> result;
     std::shared_ptr<NativeMotionInput> input;
@@ -796,6 +833,7 @@ public:
         inlineCurve->setObjectName("mxInlineCurve");
         inlineCurve->setToolTip("在数值表旁显示当前行的曲线，竖线跟随回放时刻。");
         auto* curve=new QPushButton("详细曲线");
+        curve->setObjectName("mxReadoutDetails");
         curve->setToolTip("放大查看选中通道，也可双击测量行。");
         auto* copy=new QPushButton("复制");
         copy->setToolTip("复制选中行的可见列（Ctrl+C）。");
@@ -863,7 +901,7 @@ public:
         connect(inlineCurve,&QCheckBox::toggled,this,sizeColumns);
         connect(inlineCurve,&QCheckBox::toggled,this,toggleCurve);
         auto* strip=new QHBoxLayout;
-        clock=new QLabel;
+        clock=new MxMotionUi::ReadoutStatus;
         clock->setObjectName("mxReadoutClock");
         clock->setTextInteractionFlags(Qt::TextSelectableByMouse);
         strip->addWidget(clock,1);
@@ -887,6 +925,10 @@ public:
         strip->addWidget(new QLabel("至"));strip->addWidget(range1);
         strip->addWidget(interval);strip->addWidget(reset);
         layout->addLayout(strip);
+        domain->setMinimumWidth(qMax(domain->minimumWidth(), domain->fontMetrics().horizontalAdvance("全部通道") + 38));
+        search->setMinimumWidth(search->fontMetrics().horizontalAdvance("查找对象或分量") + 24);
+        new MxMotionUi::ReadoutOverflow(this, tools, strip, compact, inlineCurve, labels, units,
+                                        curve, copy, rowFormat, nullptr);
         connect(table,&QTableView::doubleClicked,this,[this](const QModelIndex& i) {
             if(i.column()==Unit) setRowFormat(i.row());
             else if(i.column()>=Minimum) model->jump(i.row(),i.column()>=Maximum);
@@ -1047,7 +1089,8 @@ public:
         const auto label=rangeIssue.isEmpty()?
             (hasDraft()?QStringLiteral("区间待应用"):(r->complete()?QStringLiteral("求解完成"):terminationText(r->termination))):rangeIssue;
         clock->setText(QString("%1第 %2 / %3 帧   ·   %4 s   ·   %5 个通道").arg((wb->isHistoricalResult()?QStringLiteral("历史 · "):QString())+label+"   ")
-            .arg(i+1).arg(r->frames.size()).arg(format(r->frames[i].seconds)).arg(model->rowCount()));
+            .arg(i+1).arg(r->frames.size()).arg(format(r->frames[i].seconds)).arg(model->rowCount()),
+            (wb->isHistoricalResult() ? QStringLiteral("历史 · ") : QString()) + format(r->frames[i].seconds) + " s");
         clock->setToolTip("运行编号 "+r->runId+"\n"+r->diagnostics.join("\n"));
     }
 private:
@@ -1056,7 +1099,7 @@ private:
     ReadoutTable* table;
     ReadoutModel* model;
     ReadoutTrend* trend;
-    QLabel* clock;
+    MxMotionUi::ReadoutStatus* clock;
     QCheckBox* labels;
     QLineEdit *range0,*range1;
     QLineEdit* search=nullptr;
@@ -1251,13 +1294,11 @@ private:
         const auto* r=wb->lastSolvedResult();
         if(!r || !table->currentIndex().isValid()) {clock->setText("请先选择一个通道");return;}
         const auto& row=model->rows[model->visible[table->currentIndex().row()]];
-        QVector<double> times,values;
-        for(int i=model->first;i<=model->last;++i) {
-            const double value=row.value(r,i);
-            if(!std::isfinite(value)) {clock->setText("所选区间含无效帧，不能连续绘图");return;}
-            times.append(r->frames[i].seconds); values.append(value);
-        }
-        if(times.size()<2) {clock->setText("曲线至少需要两个有效帧");return;}
+        // 曲线组件按有效区段断开路径。分离帧没有接触坐标，不能据此丢弃整个时程。
+        int valid = 0;
+        for (int i = model->first; i <= model->last && valid < 2; ++i)
+            if (std::isfinite(row.value(r, i))) ++valid;
+        if(valid<2) {clock->setText("曲线至少需要两个有效帧");return;}
         MechMainWindow::mFramelessDialog d(this);
         d.setWindowTitle(row.object+" · "+row.quantity+" ("+row.unit+")");
         auto* l=new QVBoxLayout;
@@ -1302,7 +1343,9 @@ void showTrialMonitor(QWidget* parent,int sid) {
         QObject::connect(bus,&MotionWorkbenchSignals::extendedDocumentChangedSig,dock,[](int id) {
             if(session->modelId==id){session->reload(session->sid);panel->reload();}
         },Qt::QueuedConnection);
-        QObject::connect(dock,&QDockWidget::visibilityChanged,dock,[](bool){
+        QObject::connect(dock,&QDockWidget::visibilityChanged,dock,[](bool visible){
+            if (session && !visible && session->dock && session->dock->isHidden())
+                session->restoreViewport();
             // 视口标注可脱离数值表单独查看。隐藏停靠窗不改变关注和显隐选择。
             if(panel && session)panel->tick();
         });
@@ -1340,6 +1383,7 @@ void showTrialMonitor(QWidget* parent,int sid) {
         timer->start(250);
     }
     session->reload(sid);panel->reload();session->dock->show();session->dock->raise();panel->tick();
+    QTimer::singleShot(0,session,[]{if (session) session->fitViewport();});
 }
 void refreshMonitorView(int id) {
     if(panel && session && session->dock && session->modelId==id)

@@ -400,49 +400,57 @@ inline void MotionLoad<Tloader>::ComputeJacobian(MotionState* state_x,
     }
 }
 
-template <class Tloader>
-inline void MotionLoad<Tloader>::LoadIntLoadResidual_F(MotionVectorDynamic<>& R, double c) {
-    unsigned int rowQ = 0;
-    for (int i = 0; i < this->loader.GetLoadable()->GetSubBlocks(); ++i) {
-        if (this->loader.GetLoadable()->IsSubBlockActive(i)) {
-            unsigned int moffset = this->loader.GetLoadable()->GetSubBlockOffset(i);
-            for (unsigned int row = 0; row < this->loader.GetLoadable()->GetSubBlockSize(i); ++row) {
-                R(row + moffset) += this->loader.Q(rowQ) * c;
-                ++rowQ;
-            }
+namespace load_detail {
+
+// 元素局部矩阵包含固定块，系统速度向量只包含活动块。每个块都要占用局部偏移。
+template <class Range, class Visit>
+inline void VisitActive(const Range& objects, Visit visit) {
+    unsigned int local = 0;
+    for (const auto& object : objects) {
+        for (int i = 0; i < object->GetSubBlocks(); ++i) {
+            const auto size = object->GetSubBlockSize(i);
+            if (object->IsSubBlockActive(i))
+                visit(local, object->GetSubBlockOffset(i), size);
+            local += size;
         }
     }
 }
 
+template <class Range>
+inline void Assemble(const Range& objects, MotionVectorDynamic<>& R,
+                     const MotionVectorDynamic<>& localQ, double c) {
+    VisitActive(objects, [&](unsigned int local, unsigned int global, unsigned int count) {
+        R.segment(global, count) += c * localQ.segment(local, count);
+    });
+}
+
+template <class Range>
+inline void AddMassResidual(const Range& objects, MotionVectorDynamic<>& R,
+                            const MotionVectorDynamic<>& w, double c, const MotionLoadJacobians* jac) {
+    if (!jac || jac->M.size() == 0 || c == 0.)
+        return;
+    MotionVectorDynamic<> localW = MotionVectorDynamic<>::Zero(jac->M.cols());
+    VisitActive(objects, [&](unsigned int local, unsigned int global, unsigned int count) {
+        localW.segment(local, count) = w.segment(global, count);
+    });
+    const MotionVectorDynamic<> localQ = jac->M * localW;
+    Assemble(objects, R, localQ, c);
+}
+
+}  // namespace load_detail
+
+template <class Tloader>
+inline void MotionLoad<Tloader>::LoadIntLoadResidual_F(MotionVectorDynamic<>& R, double c) {
+    const auto object = this->loader.GetLoadable();
+    MotionLoadable* objects[] = {object.get()};
+    load_detail::Assemble(objects, R, this->loader.Q, c);
+}
+
 template <class Tloader>
 inline void MotionLoad<Tloader>::LoadIntLoadResidual_Mv(MotionVectorDynamic<>& R, const MotionVectorDynamic<>& w, double c) {
-    if (!this->jacobians)
-        return;
-    // fetch w as a contiguous vector
-    MotionVectorDynamic<> grouped_w(this->LoadGet_ndof_w());
-    MotionVectorDynamic<> grouped_cMv(this->LoadGet_ndof_w());
-    unsigned int rowQ = 0;
-    for (int i = 0; i < this->loader.GetLoadable()->GetSubBlocks(); ++i) {
-        if (this->loader.GetLoadable()->IsSubBlockActive(i)) {
-            unsigned int moffset = this->loader.GetLoadable()->GetSubBlockOffset(i);
-            for (unsigned int row = 0; row < this->loader.GetLoadable()->GetSubBlockSize(i); ++row) {
-                grouped_w(rowQ) = w(row + moffset);
-                ++rowQ;
-            }
-        }
-    }
-    // do computation R=c*M*v
-    grouped_cMv = c * this->jacobians->M * grouped_w;
-    rowQ = 0;
-    for (int i = 0; i < this->loader.GetLoadable()->GetSubBlocks(); ++i) {
-        if (this->loader.GetLoadable()->IsSubBlockActive(i)) {
-            unsigned int moffset = this->loader.GetLoadable()->GetSubBlockOffset(i);
-            for (unsigned int row = 0; row < this->loader.GetLoadable()->GetSubBlockSize(i); ++row) {
-                R(row + moffset) += grouped_cMv(rowQ) * c;
-                ++rowQ;
-            }
-        }
-    }
+    const auto object = this->loader.GetLoadable();
+    MotionLoadable* objects[] = {object.get()};
+    load_detail::AddMassResidual(objects, R, w, c, this->jacobians);
 }
 
 template <class Tloader>

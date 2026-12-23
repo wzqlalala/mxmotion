@@ -1,6 +1,9 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionExtendedPanels.h"
+#include "NativeMnfSelection.h"
+#include "MotionOutputSchedule.h"
+#include "MotionImportDialog.h"
 #include "MotionMeasurementPanels.h"
 #include "MotionCurveTable.h"
 #include <QToolTip>
@@ -13,6 +16,7 @@
 #include "BaseMotionPrepare.h"
 #include "NativeMnfPreview.h"
 #include "NativeMotionCables.h"
+#include "NativeFlexContact.h"
 #include "NativeMotionLoadExport.h"
 #include "MotionLoadPage.h"
 #include "MotionStructuralPages.h"
@@ -267,12 +271,14 @@ namespace MxMotionExt
                                                  const QString& label,
                                                  double fallback,
                                                  bool positive = false,
-                                                 const QString& unit = {})
+                                                 const QString& unit = {},
+                                                 const QString& group = {})
         {
             // 调用方 appendMotionEngineExtensions 入口已完成一次 syncRecordToDocument，
             // 此处初始化控件直接读取已同步文档，避免每增一个控件重复全量同步。
             MotionModelRecord* rec = currentRecordNoSync(nullptr);
-            const double value = rec ? rec->extDoc.entity(collection, id).value(key).toDouble(fallback) : fallback;
+            const auto row=rec?rec->extDoc.entity(collection,id):QJsonObject{};
+            const double value=(group.isEmpty()?row:row[group].toObject()).value(key).toDouble(fallback);
             auto* edit = new MxFunctions::mCalcLineEdit(
                 QString::number(value, 'g', 15),
                 positive ? MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndPositive
@@ -290,7 +296,20 @@ namespace MxMotionExt
                 ModelData::mModelData* liveMd = nullptr;
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
                 {
-                    setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{key, numVal}});
+                    QJsonObject patch{{key,numVal}};
+                    if (!group.isEmpty()) {
+                        auto settings=liveRec->extDoc.entity(collection,id)[group].toObject();
+                        if (settings.isEmpty()) return;
+                        if (key=="ratePerS" && numVal<0) {
+                            edit->setText(QString::number(settings[key].toDouble(),'g',15));
+                            edit->selectAll();
+                            QToolTip::showText(edit->mapToGlobal(QPoint(0,edit->height())),QStringLiteral("回归速率不能为负"),edit);
+                            return;
+                        }
+                        settings.insert(key,numVal);
+                        patch=QJsonObject{{group,settings}};
+                    }
+                    setRecordExtensionFields(liveMd, *liveRec, collection, id, patch);
                     emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd ? liveMd->getModelDataID() : 0);
                 }
             });
@@ -1336,8 +1355,32 @@ namespace MxMotionExt
             QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, updateMode);
             updateMode();
 
-            auto* projFold = addExtensionSection(container, QStringLiteral("位置投影与柔性体积分"));
+            auto* projFold = addExtensionSection(container, QStringLiteral("时间步长与位置投影"));
             const auto scEntity = initRec->extDoc.entity(collection, id);
+            auto* schedule=new QPushButton(outputScheduleLabel(scEntity),projFold);
+            schedule->setObjectName("mxEditOutputSchedule");
+            schedule->setToolTip("在指定的全局时刻更改采样间隔。动力学积分步长可以比采样间隔更短。");
+            projFold->addRow(QStringLiteral("分段输出:"),schedule);
+            QObject::connect(schedule,&QPushButton::clicked,projFold,[schedule,collection,id]{
+                ModelData::mModelData* md=nullptr;
+                auto* record=currentSyncedRecord(&md);
+                if (!record || !md) return;
+                const auto original=record->extDoc.entity(collection,id);
+                if (original.isEmpty()) return;
+                QJsonObject patch;
+                if (!editOutputSchedule(schedule,original,patch)) return;
+                ModelData::mModelData* after=nullptr;
+                auto* rec=currentSyncedRecord(&after);
+                if (!rec || after!=md || rec->extDoc.entity(collection,id)!=original) return;
+                const auto previous=rec->extDoc;
+                setRecordExtensionFields(md,*rec,collection,id,patch);
+                const auto edited=rec->extDoc.entity(collection,id);
+                if (edited==original) return;
+                rec->undoEdits.push_back({previous,rec->extDoc,QStringLiteral("调整分段输出")});
+                rec->redoEdits.clear();
+                schedule->setText(outputScheduleLabel(edited));
+                emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(md->getModelDataID());
+            });
             auto* projCheck = new QCheckBox(QStringLiteral("每步执行约束位置投影校正"), projFold);
             projCheck->setChecked(scEntity.value("positionAssemblyPerStep").toBool(true));
             projFold->addRow(projCheck);
@@ -1375,7 +1418,7 @@ namespace MxMotionExt
                                            {{"HHT 自适应积分", "HHT"}, {"Radau IIA 五阶", "RADAU_IIA5"}, {"线性化隐式欧拉", "EULER_IMPLICIT_LINEARIZED"}}, QStringLiteral("HHT"));
             mnfIntCmb->setToolTip(QStringLiteral("独立接口自动柔性体和导入 MNF 可选用 Radau IIA 五阶，计算光滑双边约束机构的柔性瞬态。"));
             auto* mnfStep = addExtNumber(projFold, collection, id, QStringLiteral("mnfMaxInternalStep"),
-                                         QStringLiteral("最大内部步长:"), 0.002, true, QStringLiteral("s"));
+                                         QStringLiteral("柔体内部步长上限:"), 0.002, true, QStringLiteral("s"));
             mnfStep->setToolTip(QStringLiteral("每个结果输出间隔内的积分步长上限。高频响应可用步长减半复核同一节点的幅值和相位。"));
             const auto updateMnfStep = [mnfIntCmb, mnfStep, collection, id](bool needSync) {
                 const auto method = mnfIntCmb->currentData().toString();
@@ -1440,6 +1483,33 @@ namespace MxMotionExt
         }
         else if (collection == QLatin1String("springs"))
         {
+            const auto function=initRec->extDoc.entity(collection,id)["tableFunction"].toObject();
+            if (!function.isEmpty()) {
+                const auto key=function["tableId"].toInt(-1);
+                const auto name=initRec->extDoc.entity("splineTables",key)["name"].toString();
+                auto* fold=addExtensionSection(container,QStringLiteral("两点曲线力"));
+                auto* edit=new QPushButton(QStringLiteral("编辑曲线…"),fold);
+                edit->setObjectName("mxAxialTableEdit");edit->setToolTip(name.toHtmlEscaped());
+                styleMotionSecondaryButton(edit);
+                fold->addRow(edit);
+                QObject::connect(edit,&QPushButton::clicked,fold,[=]{Migration::editImportedDesign(edit->window(),key);});
+                fold->refreshLayout();
+                return;
+            }
+            if (initRec->extDoc.entity(collection,id)["axialState"].isObject()) {
+                auto* state=addExtensionSection(container,QStringLiteral("轴向状态反馈"));
+                state->setObjectName("mxAxialFeedback");
+                const bool force=initRec->extDoc.entity(collection,id)["axialState"].toObject()["quantity"]=="Force";
+                const auto unit=force?"N":"mm";
+                auto* initial=addExtNumber(state,collection,id,force?"initialN":"initialMm",force?"初始反馈力":"初始状态",0,false,unit,"axialState");
+                auto* rate=addExtNumber(state,collection,id,"ratePerS","回归速率",0,false,"1/s","axialState");
+                auto* center=addExtNumber(state,collection,id,force?"equilibriumN":"equilibriumMm",force?"平衡反馈力":"平衡状态",0,false,unit,"axialState");
+                initial->setToolTip(force?"独立积分的力状态，按原方程的符号与弹簧力叠加。":"独立积分的初始长度。初始力由该值、自由长度、预载和两端速度共同决定。");
+                rate->setToolTip(force?"反馈力以此速率趋近平衡值。回归速率须大于零。":"状态变化率为两端分离速度减去回归速率与状态偏差的乘积。设为零时只积分分离速度。");
+                center->setToolTip(force?"反馈力长期趋近的数值。":"两端静止时状态逐渐趋近的长度，回归速率为零时无效。");
+                state->refreshLayout();
+                return;
+            }
             auto* fold = addExtensionSection(container, QStringLiteral("非线性刚度查表"));
             auto* btnRow = new QWidget(fold);
             auto* btnLayout = new QHBoxLayout(btnRow);
@@ -1495,6 +1565,8 @@ namespace MxMotionExt
             auto* fold = addExtensionSection(container, QStringLiteral("解析几何接触"));
             const auto cRow = initRec->extDoc.entity(collection, id);
             const bool hasAnalytic = cRow.contains("analyticContact");
+            fold->setObjectName(QStringLiteral("MotionContactAnalytic"));
+            fold->setVisible(hasAnalytic || !MotionOcc::isFlexContact(initRec->extDoc, cRow));
             const auto cfg = cRow.value("analyticContact").toObject();
             const auto actShape = cfg.value("actionShape").toObject();
             const auto basShape = cfg.value("baseShape").toObject();
@@ -1503,6 +1575,7 @@ namespace MxMotionExt
 
             auto* enableChk = new QCheckBox(QStringLiteral("启用解析球/盒接触"), fold);
             enableChk->setToolTip(QStringLiteral("使用解析球体/长方体几何执行高速精确 SMC 碰撞计算"));
+            enableChk->setObjectName(QStringLiteral("MotionContactAnalyticEnabled"));
             enableChk->setChecked(hasAnalytic);
             fold->addRow(enableChk);
 
@@ -1615,6 +1688,7 @@ namespace MxMotionExt
                 if (!enableChk->isChecked())
                 {
                     setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{"analyticContact", QJsonValue::Null}});
+                    fold->setVisible(!MotionOcc::isFlexContact(liveRec->extDoc, liveRec->extDoc.entity(collection, id)));
                     return;
                 }
                 const auto buildShape = [](QComboBox* kind, const std::array<QDoubleSpinBox*, 3>& ctr,
@@ -2289,7 +2363,7 @@ namespace MxMotionExt
         // 外部 MNF 柔性体专用属性卡（即时写回，无保存/取消按钮；勾选启用自动停用同刚体自动柔性体）
         if (m_collection == QLatin1String("importedMnfBodies"))
         {
-            const QString mnfFile = row.value("mnfFile").toString();
+            const QString mnfFile = row.contains("sourceModalDigest") ? row["sourceModalFile"].toString(row["name"].toString()) : row.value("mnfFile").toString();
             const int curTargetBodyId = row.value("targetBodyId").toInt(-1);
             const QString targetBodyName = doc.entity("bodies", curTargetBodyId).value("name").toString(QStringLiteral("未选择"));
             const int nJointBindings = row.value("jointBindings").toObject().size();
@@ -2423,7 +2497,7 @@ namespace MxMotionExt
                     MotionOcc::RigidFlexResult preview;
                     QString pErr;
                     const QString pPath = resolveMnfAssetOnDisk(*liveRec, next.value("mnfFile").toString());
-                    if (MotionOcc::readMnfModePreview(pPath, preview, pErr)) {
+                    if (MotionOcc::readMnfSelection(pPath, next, preview, pErr)) {
                         QJsonObject autoBind;
                         for (const auto& jv : liveRec->extDoc.collection("joints")) {
                             const auto j = jv.toObject();

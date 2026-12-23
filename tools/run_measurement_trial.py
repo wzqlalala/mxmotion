@@ -28,7 +28,8 @@ def run(folder,output,extra,limit,launcher=False):
     if "--tender" in extra:
         args=[str(exe),"--motion-swarm-smoke",str(output),"tender"]
     else:
-        args=[str(exe),"--motion-self-test",str(output),"--measurement-trial",*extra]
+        mode=[] if "--migration-trial" in extra else ["--measurement-trial"]
+        args=[str(exe),"--motion-self-test",str(output),*mode,*extra]
     cmd=c.create_unicode_buffer(subprocess.list2cmdline(args))
     root=Path(os.environ["SystemRoot"])
     os.environ["PATH"]=str(root/"System32")+";"+str(root)
@@ -48,6 +49,10 @@ def run(folder,output,extra,limit,launcher=False):
             code=w.DWORD()
             k.GetExitCodeProcess(proc,c.byref(code))
             print("进程返回",hex(code.value))
+            if "--migration-trial" in extra:
+                p=output/"migration.json"
+                if not p.is_file():return 2
+                return int(code.value!=0)
             if "--tender" in extra:
                 p=output/"swarm_smoke_report.txt"
                 if not p.is_file():return 2

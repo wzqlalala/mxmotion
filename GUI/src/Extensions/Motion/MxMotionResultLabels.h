@@ -7,6 +7,11 @@ namespace MxMotionUi {
     {
         static const QMap<QString,QPair<QString,QString>> names{
             {"actions",{"actions","时序动作"}},
+            {"plantOutputs",{"control","系统输出"}},
+            {"coordinateCouplings",{"joints","行程关联"}},
+            {"distanceConstraints",{"joints","定长约束"}},
+            {"markerLoads",{"forces","标记载荷"}},
+            {"matrixFields",{"forces","矩阵场力"}},
             {QStringLiteral("bodies"),              {QStringLiteral("bodies"),       QStringLiteral("运动体")}},
             {QStringLiteral("joints"),              {QStringLiteral("joints"),       QStringLiteral("运动副")}},
             {QStringLiteral("couplings"),           {QStringLiteral("joints"),       QStringLiteral("耦合副")}},
@@ -47,7 +52,7 @@ namespace MxMotionUi {
         static const QMap<QString,QString> names{
             {"Stroke","实际行程"},{"StrokeChange","相对初始伸出量"},{"AxisDisplacement","沿副轴位移"},
             {"AxisVelocity","沿副轴速度"},{"AxisForce","沿副轴推力"},{"MomentCM","对质心力矩"},
-            {"SensorValue","测量值"},{"SignedForce","有符号载荷"},{"ForceI","作用端力"},{"ForceJ","反作用端力"},
+            {"Value","输出值"},{"SensorValue","测量值"},{"SignedForce","有符号载荷"},{"ForceI","作用端力"},{"ForceJ","反作用端力"},
             {"TorqueI","作用端力矩"},{"TorqueJ","反作用端力矩"},{"PointI","作用点"},{"PointJ","反作用点"},
             {"Rate","速度"},{"CoordinateAcceleration","加速度"},{"ImposedAcc","给定加速度"},{"ImposedSpeed","给定速度"},
             {"FrictionForceZ","动作体摩擦力 · J+Z"},{"FrictionTorqueZ","动作体摩擦力矩 · J+Z"},
@@ -73,6 +78,18 @@ namespace MxMotionUi {
             {QStringLiteral("Deformation"),         QStringLiteral("变形量")},
             {QStringLiteral("Magnitude"),           QStringLiteral("力元幅值")},
             {QStringLiteral("Engaged"),             QStringLiteral("限位接触标志")},
+            {QStringLiteral("Penetration"), QStringLiteral("最大压入深度")},
+            {QStringLiteral("ContactForce"), QStringLiteral("动作体接触合力")},
+            {QStringLiteral("TangentForce"), QStringLiteral("动作体摩擦合力")},
+            {QStringLiteral("ActivePoints"), QStringLiteral("有效接触点数")},
+            {QStringLiteral("ContactPoint"), QStringLiteral("最深接触点坐标")},
+            {QStringLiteral("ContactNormal"), QStringLiteral("最深点法向")},
+            {QStringLiteral("ContactDisplacementA"), QStringLiteral("最深点模态位移 · 动作体")},
+            {QStringLiteral("ContactDisplacementB"), QStringLiteral("最深点模态位移 · 基本体")},
+            {QStringLiteral("SlipSpeed"), QStringLiteral("最深点滑移速度")},
+            {QStringLiteral("ContactLossPower"), QStringLiteral("接触耗散功率")},
+            {QStringLiteral("ContactPower"), QStringLiteral("两侧接触总功率")},
+            {QStringLiteral("ContactElasticEnergy"), QStringLiteral("接触弹性势能")},
             {QStringLiteral("NormalForce"),         QStringLiteral("接触法向力")},
             {QStringLiteral("FrictionForce"),       QStringLiteral("接触切向摩擦力")},
             {QStringLiteral("Pressure"),            QStringLiteral("腔室压力")},
@@ -82,6 +99,10 @@ namespace MxMotionUi {
             {QStringLiteral("Feedback"),            QStringLiteral("测量反馈")},
             {QStringLiteral("Error"),               QStringLiteral("控制跟踪误差")},
             {QStringLiteral("Output"),              QStringLiteral("控制输出")},
+            {QStringLiteral("ForceState"),           QStringLiteral("反馈力状态")},
+            {QStringLiteral("ForceStateRate"),       QStringLiteral("反馈力变化率")},
+            {QStringLiteral("StateLength"),          QStringLiteral("状态长度")},
+            {QStringLiteral("StateRate"),            QStringLiteral("状态变化率")},
             {QStringLiteral("KineticEnergy"),       QStringLiteral("总动能")},
             {QStringLiteral("PotentialEnergy"),     QStringLiteral("重力势能变化")},
             {QStringLiteral("CableContactForce"),    QStringLiteral("线缆接触合力")},
@@ -98,6 +119,12 @@ namespace MxMotionUi {
             {QStringLiteral("CablePayoutRate"),     QStringLiteral("放绳速度")},
             {QStringLiteral("CableExtensionRate"),  QStringLiteral("伸长速度")},
             {QStringLiteral("WinchPower"),          QStringLiteral("卷筒输入功率")},
+            {QStringLiteral("CablePayoutI"),        QStringLiteral("首端放绳量")},
+            {QStringLiteral("CablePayoutJ"),        QStringLiteral("末端放绳量")},
+            {QStringLiteral("CablePayoutRateI"),    QStringLiteral("首端放绳速度")},
+            {QStringLiteral("CablePayoutRateJ"),    QStringLiteral("末端放绳速度")},
+            {QStringLiteral("WinchPowerI"),         QStringLiteral("首端卷筒输入功率")},
+            {QStringLiteral("WinchPowerJ"),         QStringLiteral("末端卷筒输入功率")},
             {QStringLiteral("CableDampingLoss"),    QStringLiteral("拉索阻尼耗散功率")},
             {QStringLiteral("OuterDiameter"),      QStringLiteral("线缆外径")},
             {QStringLiteral("SectionDiagonal"),    QStringLiteral("截面对角线")},
@@ -227,6 +254,14 @@ namespace MxMotionUi {
 
     inline QString resultVariableLabel(const QString& source,const QString& variable)
     {
+        if (source=="coordinateCouplings") {
+            if (variable=="PowerSum") return QStringLiteral("各端功率之和");
+            const auto row=QStringLiteral("第 %1 副").arg(variable.right(1));
+            if (variable.startsWith("Travel")) return row+"行程或转角";
+            if (variable.startsWith("Rate")) return row+"速度或角速度";
+            if (variable.startsWith("Effort")) return row+"传递力或力矩";
+            if (variable.startsWith("Power")) return row+"传递功率";
+        }
         if (source=="drives") {
             // 运动副驱动的位姿来自基本端框架，速度差和加速度差来自两体质心。
             if (variable=="Position") return "基本端驱动点位置";

@@ -1,0 +1,3541 @@
+{
+    "description": "Start from a nonzero hinge and slide coordinate",
+    "formatVersion": 3,
+    "modelMigration": {
+        "assisted": false,
+        "baseline": {
+            "bodies": [
+                {
+                    "centerOfMass": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 0,
+                    "inertia": [
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": true,
+                    "mass": 0,
+                    "name": "地面"
+                },
+                {
+                    "centerOfMass": {
+                        "x": 8.660254037844387,
+                        "y": 4.999999999999999,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 1,
+                    "inertia": [
+                        250,
+                        350.00000000000006,
+                        500,
+                        -86.60254037844386,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "initialAngularVelocity": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 68.75493541569878
+                    },
+                    "initialVelocity": {
+                        "x": -5.999999999999999,
+                        "y": 10.392304845413264,
+                        "z": 0
+                    },
+                    "isCustomMassProps": true,
+                    "isFixed": false,
+                    "mass": 1,
+                    "name": "部件 1"
+                },
+                {
+                    "centerOfMass": {
+                        "x": 40,
+                        "y": 0,
+                        "z": 11
+                    },
+                    "enabled": true,
+                    "id": 2,
+                    "inertia": [
+                        200,
+                        250,
+                        250,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "initialAngularVelocity": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "initialVelocity": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 32
+                    },
+                    "isCustomMassProps": true,
+                    "isFixed": false,
+                    "mass": 2,
+                    "name": "部件 2"
+                }
+            ],
+            "joints": [
+                {
+                    "actionBodyId": 0,
+                    "axis": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 1
+                    },
+                    "baseBodyId": 1,
+                    "enabled": true,
+                    "id": 0,
+                    "jointType": "Revolute",
+                    "name": "旋转副 1",
+                    "origin": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    }
+                },
+                {
+                    "actionBodyId": 2,
+                    "axis": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 1
+                    },
+                    "baseBodyId": 0,
+                    "enabled": true,
+                    "id": 1,
+                    "jointType": "Translational",
+                    "name": "移动副 2",
+                    "origin": {
+                        "x": 40,
+                        "y": 0,
+                        "z": 11
+                    }
+                }
+            ],
+            "markers": [
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 0,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 1",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 1,
+                    "localPosition": {
+                        "x": 40,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 2",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 2,
+                    "localPosition": {
+                        "x": 8.660254037844387,
+                        "y": 4.999999999999999,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 3",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 3,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 4",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 4,
+                    "localPosition": {
+                        "x": 17.320508075688775,
+                        "y": 9.999999999999998,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 5",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 5,
+                    "localPosition": {
+                        "x": 40,
+                        "y": 0,
+                        "z": 11
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 6",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 6,
+                    "localPosition": {
+                        "x": -14,
+                        "y": -14.5,
+                        "z": -17.4
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 7",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 7,
+                    "localPosition": {
+                        "x": -11.6,
+                        "y": 12.1,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 8",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 8,
+                    "localPosition": {
+                        "x": -11.6,
+                        "y": -12.1,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 9",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 9,
+                    "localPosition": {
+                        "x": 50.6,
+                        "y": 12.1,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 10",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 10,
+                    "localPosition": {
+                        "x": 50.6,
+                        "y": -12.1,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 11",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 11,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 12",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 12,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": -10
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 13",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 13,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": -3
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 14",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 14,
+                    "localPosition": {
+                        "x": 1.2499999999999998,
+                        "y": -2.165063509461097,
+                        "z": -1.6
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 15",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 15,
+                    "localPosition": {
+                        "x": 17.320508075688775,
+                        "y": 9.999999999999998,
+                        "z": -2
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 16",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 16,
+                    "localPosition": {
+                        "x": 17.320508075688775,
+                        "y": 9.999999999999998,
+                        "z": 2
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 17",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 17,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 3
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 18",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 18,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 4.5
+                    },
+                    "localRotation": {
+                        "w": 0.9659258262890683,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.2588190451025207
+                    },
+                    "name": "标记点 19",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 19,
+                    "localPosition": {
+                        "x": 33,
+                        "y": 0,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 20",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 20,
+                    "localPosition": {
+                        "x": 33,
+                        "y": 0,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 21",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 21,
+                    "localPosition": {
+                        "x": 33,
+                        "y": 0,
+                        "z": 24
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 22",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 22,
+                    "localPosition": {
+                        "x": 33,
+                        "y": 0,
+                        "z": 8.96
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 23",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 23,
+                    "localPosition": {
+                        "x": 47,
+                        "y": 0,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 24",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 24,
+                    "localPosition": {
+                        "x": 47,
+                        "y": 0,
+                        "z": -15
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 25",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 25,
+                    "localPosition": {
+                        "x": 47,
+                        "y": 0,
+                        "z": 24
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 26",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 26,
+                    "localPosition": {
+                        "x": 47,
+                        "y": 0,
+                        "z": 8.96
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 27",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 27,
+                    "localPosition": {
+                        "x": 33,
+                        "y": -1.36,
+                        "z": 10.048
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 28",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 28,
+                    "localPosition": {
+                        "x": 40,
+                        "y": 0,
+                        "z": 8.96
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 29",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 29,
+                    "localPosition": {
+                        "x": 40,
+                        "y": 0,
+                        "z": 13.04
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 30",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 30,
+                    "localPosition": {
+                        "x": 40,
+                        "y": 0,
+                        "z": 14.06
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 31",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 31,
+                    "localPosition": {
+                        "x": 31.3,
+                        "y": -1.53,
+                        "z": 22.98
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 32",
+                    "size": 6,
+                    "visible": false
+                }
+            ],
+            "plantOutputs": [
+                {
+                    "axisMarkerId": -1,
+                    "enabled": true,
+                    "frameMarkerId": -1,
+                    "id": 0,
+                    "markerIId": 5,
+                    "markerJId": 1,
+                    "name": "测量 3 · 位移 X",
+                    "quantity": "DX",
+                    "source": "3",
+                    "unit": "mm"
+                },
+                {
+                    "axisMarkerId": -1,
+                    "enabled": true,
+                    "frameMarkerId": -1,
+                    "id": 1,
+                    "markerIId": 5,
+                    "markerJId": 1,
+                    "name": "测量 3 · 位移 Y",
+                    "quantity": "DY",
+                    "source": "3",
+                    "unit": "mm"
+                },
+                {
+                    "axisMarkerId": -1,
+                    "enabled": true,
+                    "frameMarkerId": -1,
+                    "id": 2,
+                    "markerIId": 5,
+                    "markerJId": 1,
+                    "name": "测量 3 · 位移 Z",
+                    "quantity": "DZ",
+                    "source": "3",
+                    "unit": "mm"
+                }
+            ],
+            "scenarios": [
+                {
+                    "analysisType": "Dynamic",
+                    "curveRequests": [
+                        {
+                            "component": 0,
+                            "id": 0,
+                            "name": "测量 1 · 位置 X",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 1,
+                            "name": "测量 1 · 位置 Y",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 2,
+                            "name": "测量 1 · 位置 Z",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 3,
+                            "name": "测量 2 · 速度 X",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 4,
+                            "name": "测量 2 · 速度 Y",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 5,
+                            "name": "测量 2 · 速度 Z",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 6,
+                            "name": "测量 2 · 角速度 X",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 7,
+                            "name": "测量 2 · 角速度 Y",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 8,
+                            "name": "测量 2 · 角速度 Z",
+                            "sourceId": 4,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 9,
+                            "name": "测量 3 · 位移 X",
+                            "sourceId": 0,
+                            "sourceType": "plantOutputs",
+                            "variable": "Value",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 10,
+                            "name": "测量 3 · 位移 Y",
+                            "sourceId": 1,
+                            "sourceType": "plantOutputs",
+                            "variable": "Value",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 11,
+                            "name": "测量 3 · 位移 Z",
+                            "sourceId": 2,
+                            "sourceType": "plantOutputs",
+                            "variable": "Value",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 12,
+                            "name": "测量 4 · 速度 X",
+                            "sourceId": 5,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 13,
+                            "name": "测量 4 · 速度 Y",
+                            "sourceId": 5,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 14,
+                            "name": "测量 4 · 速度 Z",
+                            "sourceId": 5,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 15,
+                            "name": "测量 4 · 角速度 X",
+                            "sourceId": 5,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 16,
+                            "name": "测量 4 · 角速度 Y",
+                            "sourceId": 5,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 17,
+                            "name": "测量 4 · 角速度 Z",
+                            "sourceId": 5,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        }
+                    ],
+                    "enabled": true,
+                    "endTime": 0.1,
+                    "gravity": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "id": 0,
+                    "maxInternalStep": 0.0001,
+                    "name": "导入工况",
+                    "stepSize": 0.0005
+                }
+            ]
+        },
+        "bindings": [
+            {
+                "file": 0,
+                "kind": "SIMULATE",
+                "line": 3,
+                "source": "",
+                "targets": [
+                    "scenarios/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "UNITS",
+                "line": 2,
+                "source": "",
+                "targets": [
+                    "units/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "PART",
+                "line": 4,
+                "source": "1",
+                "targets": [
+                    "bodies/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 5,
+                "source": "1",
+                "targets": [
+                    "markers/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 6,
+                "source": "10",
+                "targets": [
+                    "markers/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "PART",
+                "line": 7,
+                "source": "2",
+                "targets": [
+                    "bodies/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 8,
+                "source": "2",
+                "targets": [
+                    "markers/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 9,
+                "source": "20",
+                "targets": [
+                    "markers/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 10,
+                "source": "21",
+                "targets": [
+                    "markers/4"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "PART",
+                "line": 11,
+                "source": "3",
+                "targets": [
+                    "bodies/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 12,
+                "source": "3",
+                "targets": [
+                    "markers/5"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 13,
+                "source": "501",
+                "targets": [
+                    "markers/6"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 14,
+                "source": "501",
+                "targets": [
+                    "shapes/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 15,
+                "source": "502",
+                "targets": [
+                    "markers/7"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 16,
+                "source": "502",
+                "targets": [
+                    "shapes/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 17,
+                "source": "503",
+                "targets": [
+                    "markers/8"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 18,
+                "source": "503",
+                "targets": [
+                    "shapes/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 19,
+                "source": "504",
+                "targets": [
+                    "markers/9"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 20,
+                "source": "504",
+                "targets": [
+                    "shapes/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 21,
+                "source": "505",
+                "targets": [
+                    "markers/10"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 22,
+                "source": "505",
+                "targets": [
+                    "shapes/4"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 23,
+                "source": "506",
+                "targets": [
+                    "markers/11"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 24,
+                "source": "506",
+                "targets": [
+                    "shapes/5"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 25,
+                "source": "507",
+                "targets": [
+                    "markers/12"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 26,
+                "source": "507",
+                "targets": [
+                    "shapes/6"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 27,
+                "source": "508",
+                "targets": [
+                    "markers/13"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 28,
+                "source": "508",
+                "targets": [
+                    "shapes/7"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 29,
+                "source": "509",
+                "targets": [
+                    "markers/14"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 30,
+                "source": "509",
+                "targets": [
+                    "shapes/8"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 31,
+                "source": "510",
+                "targets": [
+                    "markers/15"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 32,
+                "source": "510",
+                "targets": [
+                    "shapes/9"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 33,
+                "source": "511",
+                "targets": [
+                    "markers/16"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 34,
+                "source": "511",
+                "targets": [
+                    "shapes/10"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 35,
+                "source": "512",
+                "targets": [
+                    "markers/17"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 36,
+                "source": "512",
+                "targets": [
+                    "shapes/11"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 37,
+                "source": "513",
+                "targets": [
+                    "markers/18"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 38,
+                "source": "513",
+                "targets": [
+                    "shapes/12"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 39,
+                "source": "514",
+                "targets": [
+                    "markers/19"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 40,
+                "source": "514",
+                "targets": [
+                    "shapes/13"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 41,
+                "source": "515",
+                "targets": [
+                    "markers/20"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 42,
+                "source": "515",
+                "targets": [
+                    "shapes/14"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 43,
+                "source": "516",
+                "targets": [
+                    "markers/21"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 44,
+                "source": "516",
+                "targets": [
+                    "shapes/15"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 45,
+                "source": "517",
+                "targets": [
+                    "markers/22"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 46,
+                "source": "517",
+                "targets": [
+                    "shapes/16"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 47,
+                "source": "518",
+                "targets": [
+                    "markers/23"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 48,
+                "source": "518",
+                "targets": [
+                    "shapes/17"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 49,
+                "source": "519",
+                "targets": [
+                    "markers/24"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 50,
+                "source": "519",
+                "targets": [
+                    "shapes/18"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 51,
+                "source": "520",
+                "targets": [
+                    "markers/25"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 52,
+                "source": "520",
+                "targets": [
+                    "shapes/19"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 53,
+                "source": "521",
+                "targets": [
+                    "markers/26"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 54,
+                "source": "521",
+                "targets": [
+                    "shapes/20"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 55,
+                "source": "522",
+                "targets": [
+                    "markers/27"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 56,
+                "source": "522",
+                "targets": [
+                    "shapes/21"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 57,
+                "source": "523",
+                "targets": [
+                    "markers/28"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 58,
+                "source": "523",
+                "targets": [
+                    "shapes/22"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 59,
+                "source": "524",
+                "targets": [
+                    "markers/29"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 60,
+                "source": "524",
+                "targets": [
+                    "shapes/23"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 61,
+                "source": "525",
+                "targets": [
+                    "markers/30"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 62,
+                "source": "525",
+                "targets": [
+                    "shapes/24"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 63,
+                "source": "526",
+                "targets": [
+                    "markers/31"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 64,
+                "source": "526",
+                "targets": [
+                    "shapes/25"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "JOINT",
+                "line": 65,
+                "source": "1",
+                "targets": [
+                    "joints/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "JOINT",
+                "line": 66,
+                "source": "2",
+                "targets": [
+                    "joints/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "REQUEST",
+                "line": 67,
+                "source": "1",
+                "targets": [
+                    "curveRequests/0",
+                    "curveRequests/1",
+                    "curveRequests/2",
+                    "sourceRequests/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "REQUEST",
+                "line": 68,
+                "source": "2",
+                "targets": [
+                    "curveRequests/3",
+                    "curveRequests/4",
+                    "curveRequests/5",
+                    "curveRequests/6",
+                    "curveRequests/7",
+                    "curveRequests/8",
+                    "sourceRequests/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "REQUEST",
+                "line": 69,
+                "source": "3",
+                "targets": [
+                    "plantOutputs/0",
+                    "plantOutputs/1",
+                    "plantOutputs/2",
+                    "sourceRequests/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "REQUEST",
+                "line": 70,
+                "source": "4",
+                "targets": [
+                    "curveRequests/12",
+                    "curveRequests/13",
+                    "curveRequests/14",
+                    "curveRequests/15",
+                    "curveRequests/16",
+                    "curveRequests/17",
+                    "sourceRequests/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "INTEGRATOR",
+                "line": 71,
+                "source": "",
+                "targets": [
+                    "scenarios/0"
+                ],
+                "useSourceName": false
+            }
+        ],
+        "cableRoutes": [],
+        "designValues": [],
+        "differences": 4,
+        "files": [
+            {
+                "digest": "ff79e357e973c0cf3ab9065de84846799e6cf3d48a44243920128078d8a780f0",
+                "name": "initial.acf",
+                "version": ""
+            },
+            {
+                "digest": "cf501342691fa4dd565d701bc2647580ba1d84d092491ab6a227be910f2675b3",
+                "name": "initial.adm",
+                "version": ""
+            }
+        ],
+        "format": "ACF",
+        "hasSourceScenario": true,
+        "hingeFrames": [
+            {
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "i": 0,
+                "j": 1,
+                "joint": 0,
+                "key": "1",
+                "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "x": {
+                    "x": 0.8660254037844387,
+                    "y": 0.49999999999999994,
+                    "z": 0
+                },
+                "y": {
+                    "x": -0.49999999999999994,
+                    "y": 0.8660254037844387,
+                    "z": 0
+                }
+            }
+        ],
+        "model": "Start from a nonzero hinge and slide coordinate",
+        "origin": "initial.acf",
+        "shapes": [
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 19.5,
+                    "y": 0,
+                    "z": -16.2
+                },
+                "dimensions": [
+                    67,
+                    29,
+                    2.4
+                ],
+                "id": 0,
+                "kind": "BOX",
+                "name": "外形 1",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": -11.6,
+                    "y": 12.1,
+                    "z": -14.664
+                },
+                "dimensions": [
+                    1.32,
+                    1.32,
+                    0.672
+                ],
+                "id": 1,
+                "kind": "CYLINDER",
+                "name": "外形 2",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": -11.6,
+                    "y": -12.1,
+                    "z": -14.664
+                },
+                "dimensions": [
+                    1.32,
+                    1.32,
+                    0.672
+                ],
+                "id": 2,
+                "kind": "CYLINDER",
+                "name": "外形 3",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 50.6,
+                    "y": 12.1,
+                    "z": -14.664
+                },
+                "dimensions": [
+                    1.32,
+                    1.32,
+                    0.672
+                ],
+                "id": 3,
+                "kind": "CYLINDER",
+                "name": "外形 4",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 50.6,
+                    "y": -12.1,
+                    "z": -14.664
+                },
+                "dimensions": [
+                    1.32,
+                    1.32,
+                    0.672
+                ],
+                "id": 4,
+                "kind": "CYLINDER",
+                "name": "外形 5",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -12.5
+                },
+                "dimensions": [
+                    8,
+                    8,
+                    5
+                ],
+                "id": 5,
+                "kind": "CYLINDER",
+                "name": "外形 6",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -6.5
+                },
+                "dimensions": [
+                    4,
+                    4,
+                    7
+                ],
+                "id": 6,
+                "kind": "CYLINDER",
+                "name": "外形 7",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "dimensions": [
+                    8,
+                    8,
+                    6
+                ],
+                "id": 7,
+                "kind": "CYLINDER",
+                "name": "外形 8",
+                "rotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 8.660254037844387,
+                    "y": 4.999999999999998,
+                    "z": 0
+                },
+                "dimensions": [
+                    20,
+                    5,
+                    3.2
+                ],
+                "id": 8,
+                "kind": "BOX",
+                "name": "外形 9",
+                "rotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 17.320508075688775,
+                    "y": 9.999999999999998,
+                    "z": 0
+                },
+                "dimensions": [
+                    3,
+                    3,
+                    4
+                ],
+                "id": 9,
+                "kind": "CYLINDER",
+                "name": "外形 10",
+                "rotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 17.320508075688775,
+                    "y": 9.999999999999998,
+                    "z": 3
+                },
+                "dimensions": [
+                    1.6,
+                    1.6,
+                    2
+                ],
+                "id": 10,
+                "kind": "CYLINDER",
+                "name": "外形 11",
+                "rotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 3.75
+                },
+                "dimensions": [
+                    3,
+                    3,
+                    1.5
+                ],
+                "id": 11,
+                "kind": "CYLINDER",
+                "name": "外形 12",
+                "rotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 4.9
+                },
+                "dimensions": [
+                    1.6,
+                    1.6,
+                    0.8
+                ],
+                "id": 12,
+                "kind": "CYLINDER",
+                "name": "外形 13",
+                "rotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 33,
+                    "y": 0,
+                    "z": 4.5
+                },
+                "dimensions": [
+                    0.952,
+                    0.952,
+                    39
+                ],
+                "id": 13,
+                "kind": "CYLINDER",
+                "name": "外形 14",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 33,
+                    "y": 0,
+                    "z": -14.15
+                },
+                "dimensions": [
+                    1.7,
+                    1.7,
+                    1.7
+                ],
+                "id": 14,
+                "kind": "CYLINDER",
+                "name": "外形 15",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 33,
+                    "y": 0,
+                    "z": 24.17
+                },
+                "dimensions": [
+                    1.224,
+                    1.224,
+                    0.34
+                ],
+                "id": 15,
+                "kind": "CYLINDER",
+                "name": "外形 16",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 2,
+                "center": {
+                    "x": 33,
+                    "y": 0,
+                    "z": 11
+                },
+                "dimensions": [
+                    1.802,
+                    1.802,
+                    4.08
+                ],
+                "id": 16,
+                "kind": "CYLINDER",
+                "name": "外形 17",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 47,
+                    "y": 0,
+                    "z": 4.5
+                },
+                "dimensions": [
+                    0.952,
+                    0.952,
+                    39
+                ],
+                "id": 17,
+                "kind": "CYLINDER",
+                "name": "外形 18",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 47,
+                    "y": 0,
+                    "z": -14.15
+                },
+                "dimensions": [
+                    1.7,
+                    1.7,
+                    1.7
+                ],
+                "id": 18,
+                "kind": "CYLINDER",
+                "name": "外形 19",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 47,
+                    "y": 0,
+                    "z": 24.17
+                },
+                "dimensions": [
+                    1.224,
+                    1.224,
+                    0.34
+                ],
+                "id": 19,
+                "kind": "CYLINDER",
+                "name": "外形 20",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 2,
+                "center": {
+                    "x": 47,
+                    "y": 0,
+                    "z": 11
+                },
+                "dimensions": [
+                    1.802,
+                    1.802,
+                    4.08
+                ],
+                "id": 20,
+                "kind": "CYLINDER",
+                "name": "外形 21",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 2,
+                "center": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 11
+                },
+                "dimensions": [
+                    14,
+                    2.72,
+                    1.904
+                ],
+                "id": 21,
+                "kind": "BOX",
+                "name": "外形 22",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 2,
+                "center": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 11
+                },
+                "dimensions": [
+                    3.06,
+                    3.06,
+                    4.08
+                ],
+                "id": 22,
+                "kind": "CYLINDER",
+                "name": "外形 23",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 2,
+                "center": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 13.549999999999999
+                },
+                "dimensions": [
+                    1.836,
+                    1.836,
+                    1.02
+                ],
+                "id": 23,
+                "kind": "CYLINDER",
+                "name": "外形 24",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 2,
+                "center": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 14.4
+                },
+                "dimensions": [
+                    1.02,
+                    1.02,
+                    0.68
+                ],
+                "id": 24,
+                "kind": "CYLINDER",
+                "name": "外形 25",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 23.490000000000002
+                },
+                "dimensions": [
+                    17.4,
+                    3.06,
+                    1.02
+                ],
+                "id": 25,
+                "kind": "BOX",
+                "name": "外形 26",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            }
+        ],
+        "sourceRequests": [
+            {
+                "axes": "",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 1 · 位置 X",
+                        "slot": 2,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 1 · 位置 Y",
+                        "slot": 3,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 1 · 位置 Z",
+                        "slot": 4,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    }
+                ],
+                "created": 3,
+                "fields": [],
+                "i": "21",
+                "j": "1",
+                "key": "1",
+                "name": "Pointer",
+                "requestId": 1,
+                "type": "D"
+            },
+            {
+                "axes": "1",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 速度 X",
+                        "slot": 2,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 速度 Y",
+                        "slot": 3,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 速度 Z",
+                        "slot": 4,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 角速度 X",
+                        "slot": 6,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 角速度 Y",
+                        "slot": 7,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 角速度 Z",
+                        "slot": 8,
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    }
+                ],
+                "created": 6,
+                "fields": [],
+                "i": "21",
+                "j": "1",
+                "key": "2",
+                "name": "Pointer speed",
+                "requestId": 2,
+                "type": "V"
+            },
+            {
+                "axes": "",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 位移 X",
+                        "slot": 2,
+                        "sourceId": 0,
+                        "sourceType": "plantOutputs",
+                        "unit": "mm",
+                        "variable": "Value"
+                    },
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 位移 Y",
+                        "slot": 3,
+                        "sourceId": 1,
+                        "sourceType": "plantOutputs",
+                        "unit": "mm",
+                        "variable": "Value"
+                    },
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 位移 Z",
+                        "slot": 4,
+                        "sourceId": 2,
+                        "sourceType": "plantOutputs",
+                        "unit": "mm",
+                        "variable": "Value"
+                    }
+                ],
+                "created": 3,
+                "fields": [],
+                "i": "3",
+                "j": "10",
+                "key": "3",
+                "name": "Slide",
+                "requestId": 3,
+                "type": "D"
+            },
+            {
+                "axes": "1",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 速度 X",
+                        "slot": 2,
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 速度 Y",
+                        "slot": 3,
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 速度 Z",
+                        "slot": 4,
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 角速度 X",
+                        "slot": 6,
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 角速度 Y",
+                        "slot": 7,
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 角速度 Z",
+                        "slot": 8,
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    }
+                ],
+                "created": 6,
+                "fields": [],
+                "i": "3",
+                "j": "10",
+                "key": "4",
+                "name": "Slide speed",
+                "requestId": 4,
+                "type": "V"
+            }
+        ],
+        "units": {
+            "angleToRad": 1,
+            "forceToN": 1,
+            "lengthToMm": 1,
+            "massToKg": 1,
+            "timeToSeconds": 1
+        },
+        "version": 2,
+        "warnings": [
+            "未定义重力，本地方案不施加重力"
+        ]
+    },
+    "motionData": {
+        "bodies": [
+            {
+                "centerOfMass": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 0,
+                "inertia": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": true,
+                "mass": 0,
+                "name": "地面"
+            },
+            {
+                "centerOfMass": {
+                    "x": 8.660254037844387,
+                    "y": 4.999999999999999,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 1,
+                "inertia": [
+                    250,
+                    350.00000000000006,
+                    500,
+                    -86.60254037844386,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "initialAngularVelocity": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 68.75493541569878
+                },
+                "initialVelocity": {
+                    "x": -5.999999999999999,
+                    "y": 10.392304845413264,
+                    "z": 0
+                },
+                "isCustomMassProps": true,
+                "isFixed": false,
+                "mass": 1,
+                "name": "部件 1"
+            },
+            {
+                "centerOfMass": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 11
+                },
+                "enabled": true,
+                "id": 2,
+                "inertia": [
+                    200,
+                    250,
+                    250,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "initialAngularVelocity": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "initialVelocity": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 32
+                },
+                "isCustomMassProps": true,
+                "isFixed": false,
+                "mass": 2,
+                "name": "部件 2"
+            }
+        ],
+        "joints": [
+            {
+                "actionBodyId": 0,
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "baseBodyId": 1,
+                "enabled": true,
+                "id": 0,
+                "jointType": "Revolute",
+                "name": "旋转副 1",
+                "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "actionBodyId": 2,
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "baseBodyId": 0,
+                "enabled": true,
+                "id": 1,
+                "jointType": "Translational",
+                "name": "移动副 2",
+                "origin": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 11
+                }
+            }
+        ],
+        "markers": [
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 0,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 1",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 1,
+                "localPosition": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 2",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 2,
+                "localPosition": {
+                    "x": 8.660254037844387,
+                    "y": 4.999999999999999,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 3",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 3,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 4",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 4,
+                "localPosition": {
+                    "x": 17.320508075688775,
+                    "y": 9.999999999999998,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 5",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 5,
+                "localPosition": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 11
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 6",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 6,
+                "localPosition": {
+                    "x": -14,
+                    "y": -14.5,
+                    "z": -17.4
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 7",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 7,
+                "localPosition": {
+                    "x": -11.6,
+                    "y": 12.1,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 8",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 8,
+                "localPosition": {
+                    "x": -11.6,
+                    "y": -12.1,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 9",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 9,
+                "localPosition": {
+                    "x": 50.6,
+                    "y": 12.1,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 10",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 10,
+                "localPosition": {
+                    "x": 50.6,
+                    "y": -12.1,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 11",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 11,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 12",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 12,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -10
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 13",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 13,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -3
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 14",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 14,
+                "localPosition": {
+                    "x": 1.2499999999999998,
+                    "y": -2.165063509461097,
+                    "z": -1.6
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 15",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 15,
+                "localPosition": {
+                    "x": 17.320508075688775,
+                    "y": 9.999999999999998,
+                    "z": -2
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 16",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 16,
+                "localPosition": {
+                    "x": 17.320508075688775,
+                    "y": 9.999999999999998,
+                    "z": 2
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 17",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 17,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 3
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 18",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 18,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 4.5
+                },
+                "localRotation": {
+                    "w": 0.9659258262890683,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2588190451025207
+                },
+                "name": "标记点 19",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 19,
+                "localPosition": {
+                    "x": 33,
+                    "y": 0,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 20",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 20,
+                "localPosition": {
+                    "x": 33,
+                    "y": 0,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 21",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 21,
+                "localPosition": {
+                    "x": 33,
+                    "y": 0,
+                    "z": 24
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 22",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 22,
+                "localPosition": {
+                    "x": 33,
+                    "y": 0,
+                    "z": 8.96
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 23",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 23,
+                "localPosition": {
+                    "x": 47,
+                    "y": 0,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 24",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 24,
+                "localPosition": {
+                    "x": 47,
+                    "y": 0,
+                    "z": -15
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 25",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 25,
+                "localPosition": {
+                    "x": 47,
+                    "y": 0,
+                    "z": 24
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 26",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 26,
+                "localPosition": {
+                    "x": 47,
+                    "y": 0,
+                    "z": 8.96
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 27",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 27,
+                "localPosition": {
+                    "x": 33,
+                    "y": -1.36,
+                    "z": 10.048
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 28",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 28,
+                "localPosition": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 8.96
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 29",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 29,
+                "localPosition": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 13.04
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 30",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 30,
+                "localPosition": {
+                    "x": 40,
+                    "y": 0,
+                    "z": 14.06
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 31",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 31,
+                "localPosition": {
+                    "x": 31.3,
+                    "y": -1.53,
+                    "z": 22.98
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 32",
+                "size": 6,
+                "visible": false
+            }
+        ],
+        "plantOutputs": [
+            {
+                "axisMarkerId": -1,
+                "enabled": true,
+                "frameMarkerId": -1,
+                "id": 0,
+                "markerIId": 5,
+                "markerJId": 1,
+                "name": "测量 3 · 位移 X",
+                "quantity": "DX",
+                "source": "3",
+                "unit": "mm"
+            },
+            {
+                "axisMarkerId": -1,
+                "enabled": true,
+                "frameMarkerId": -1,
+                "id": 1,
+                "markerIId": 5,
+                "markerJId": 1,
+                "name": "测量 3 · 位移 Y",
+                "quantity": "DY",
+                "source": "3",
+                "unit": "mm"
+            },
+            {
+                "axisMarkerId": -1,
+                "enabled": true,
+                "frameMarkerId": -1,
+                "id": 2,
+                "markerIId": 5,
+                "markerJId": 1,
+                "name": "测量 3 · 位移 Z",
+                "quantity": "DZ",
+                "source": "3",
+                "unit": "mm"
+            }
+        ],
+        "scenarios": [
+            {
+                "analysisType": "Dynamic",
+                "curveRequests": [
+                    {
+                        "component": 0,
+                        "id": 0,
+                        "name": "测量 1 · 位置 X",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 1,
+                        "name": "测量 1 · 位置 Y",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 2,
+                        "name": "测量 1 · 位置 Z",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 3,
+                        "name": "测量 2 · 速度 X",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 4,
+                        "name": "测量 2 · 速度 Y",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 5,
+                        "name": "测量 2 · 速度 Z",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 6,
+                        "name": "测量 2 · 角速度 X",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 7,
+                        "name": "测量 2 · 角速度 Y",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 8,
+                        "name": "测量 2 · 角速度 Z",
+                        "sourceId": 4,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 9,
+                        "name": "测量 3 · 位移 X",
+                        "sourceId": 0,
+                        "sourceType": "plantOutputs",
+                        "variable": "Value",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 10,
+                        "name": "测量 3 · 位移 Y",
+                        "sourceId": 1,
+                        "sourceType": "plantOutputs",
+                        "variable": "Value",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 11,
+                        "name": "测量 3 · 位移 Z",
+                        "sourceId": 2,
+                        "sourceType": "plantOutputs",
+                        "variable": "Value",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 12,
+                        "name": "测量 4 · 速度 X",
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 13,
+                        "name": "测量 4 · 速度 Y",
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 14,
+                        "name": "测量 4 · 速度 Z",
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 15,
+                        "name": "测量 4 · 角速度 X",
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 16,
+                        "name": "测量 4 · 角速度 Y",
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 17,
+                        "name": "测量 4 · 角速度 Z",
+                        "sourceId": 5,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    }
+                ],
+                "enabled": true,
+                "endTime": 0.1,
+                "gravity": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "id": 0,
+                "maxInternalStep": 0.0001,
+                "name": "导入工况",
+                "stepSize": 0.0005
+            }
+        ]
+    }
+}

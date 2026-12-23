@@ -2,7 +2,7 @@
 #include "NativeMotionGeometry.h"
 #include "NativeFlexExchange.h"
 #include "NativePhysicalInput.h"
-#include "NativeMnfPreview.h"
+#include "NativeMnfSelection.h"
 #include "MotionModeInspectorDialog.h"
 #include "NativeFlexSettings.h"
 #include "NativeFlexInterfaces.h"
@@ -95,7 +95,9 @@ void flexPanel(Context& ctx) {
         damping->setCurrentIndex(s.dampingType<0?3:s.dampingType);
         mass->setText(QString::number(s.mass,'g',12));stiff->setText(QString::number(s.stiffness,'g',12));
         cutoff->setText(QString::number(s.cutoff,'g',12));ratio->setText(QString::number(s.ratio,'g',12));
-        modes->setValue(draft["modeCount"].toInt(10));values->setRowCount(0);
+        const auto selected=draft["sourceModeIds"].toArray();
+        modes->setMaximum(imported?4096:2000);
+        modes->setValue(imported && !selected.isEmpty()?selected.size():draft["modeCount"].toInt(10));values->setRowCount(0);
         for(auto* b:{deck,ports})b->setEnabled(!imported);
         reduction->setEnabled(!imported && draft.value("interfaceMode")=="Independent");
         reduction->setCurrentIndex(std::max(0,reduction->findData(draft.value("reductionMethod").toString())));
@@ -179,7 +181,7 @@ void flexPanel(Context& ctx) {
         const auto path=imported?resolveMnfAssetOnDisk(ctx.rec,draft.value("mnfFile").toString()):QString();
         modal={};error.clear();
         bool ok=background(&f.dialog,imported?"读取模态数据…":"计算固定接口模态…",[&](auto& stop,auto& progress){
-            if(imported)return readMnfModePreview(path,modal,error);
+            if(imported)return readMnfSelection(path,draft,modal,error);
             SolverCallbacks cb;cb.stopRequested=[&]{return stop.load();};cb.progress=[&](double v){progress=int(100*v);};
             return inspectNativeFlexModes(input,draft["id"].toInt(),modal,error,cb)==SolveStatus::Completed;
         });
@@ -189,7 +191,8 @@ void flexPanel(Context& ctx) {
         const auto& frequencies=modal.modalBasis.frequenciesHz;
         values->setRowCount(int(frequencies.size()));
         for(int i=0;i<values->rowCount();++i) {
-            values->setItem(i,0,new QTableWidgetItem(QString::number(i+1)));
+            const auto& ids=modal.modalBasis.sourceModeIds;
+            values->setItem(i,0,new QTableWidgetItem(QString::number(std::size_t(i)<ids.size()?ids[i]:i+1)));
             values->setItem(i,1,new QTableWidgetItem(QString::number(frequencies[i],'g',9)));
             values->setItem(i,2,new QTableWidgetItem(QString::number(s.dampingRatio(frequencies[i]),'g',8)));
         }

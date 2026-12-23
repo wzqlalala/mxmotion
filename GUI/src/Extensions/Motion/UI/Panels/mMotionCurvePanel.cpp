@@ -77,6 +77,8 @@
 #include "mPlotViewStyleWidget.h"
 #include "mDockLayoutManager.h"
 #include "DockWidget.h"
+#include "UiMetrics.h"
+#include <QDockWidget>
 
 #include "MxMotionResultLabels.h"
 #include <QHeaderView>
@@ -101,7 +103,7 @@ namespace
 
     QString friendlyNativeVariableLabel(const QString& source,const QString& variable)
     {
-        if (source=="drives") {
+        if (source=="drives" || source=="contacts") {
             const auto title=MxMotionUi::resultVariableLabel(source,variable);
             if (title!=variable) return title;
         }
@@ -2404,7 +2406,7 @@ namespace MechMainWindow
     template<class Series>
     static bool drawMotionSeries(const Series& series, const mMotionScenario* scenario, int xRequestId = -1,
                                  const QString& spectrumUnit = {}, bool testSamplesOnly = false,
-                                 const QString& historyUnit = {})
+                                 const QString& historyUnit = {}, bool showDock = true)
     {
         if (!series.isValid())
             return false;
@@ -2489,8 +2491,10 @@ namespace MechMainWindow
             applyActionStyle(plotView->getQwtPlot(),series,scenario,legends);
         }
 
-        mDockLayoutManager::getInstance()->activateDock("Curve");
-        sizeMotionPlotOnce(curveWin);
+        if (showDock) {
+            mDockLayoutManager::getInstance()->activateDock("Curve");
+            sizeMotionPlotOnce(curveWin);
+        }
         return true;
     }
 
@@ -2547,7 +2551,18 @@ namespace MechMainWindow
             return false;
         }
 
-        return drawMotionSeries(series, scenario);
+        // 定位回放帧会自动加载方案曲线。小窗口已开数值监测时只更新曲线内容，
+        // 不再展开第二组停靠窗。手动打开曲线和已有的浮动窗不受影响。
+        bool showDock = true;
+        if (auto* view = getCVM->getPreRenderWidget()) {
+            auto* monitor = view->window()->findChild<QDockWidget*>("mxMeasurementDock");
+            if (monitor && monitor->isVisible() && !monitor->isFloating() &&
+                view->height() < 13 * MxFunctions::UiMetrics::controlHeight()) {
+                auto* plot = mDockLayoutManager::getInstance()->GetDock("Curve");
+                showDock = !plot || !plot->isClosed() || plot->isFloating();
+            }
+        }
+        return drawMotionSeries(series, scenario, -1, {}, false, {}, showDock);
     }
 
     void mMotionCurvePanel::onAddCurve()

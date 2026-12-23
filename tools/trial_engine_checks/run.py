@@ -11,6 +11,8 @@ import time
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[1]
 SOURCE = ROOT / "GUI/src/Extensions/Motion"
+if not SOURCE.is_dir():
+    SOURCE = ROOT / "src/Extensions/Motion"
 DEFAULT_BUILD = ROOT / ".local/base-ws-20261127/build-base-gui"
 
 
@@ -18,7 +20,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build_check(build, out, geometry=False, mechanisms=False, cables=False):
+def build_check(build, out, geometry=False, mechanisms=False, cables=False, contact=False):
     rules = (build / "build.ninja").read_text(encoding="utf-8")
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
     compiler = re.search(r"^CMAKE_CXX_COMPILER:FILEPATH=(.+)$", cache, re.MULTILINE)
@@ -40,7 +42,15 @@ def build_check(build, out, geometry=False, mechanisms=False, cables=False):
     engine.extend(SOURCE / "Engine" / f"{name}.cpp" for name in
                   ("FemMesh", "FlexModalBasis", "FlexResultScalars", "MotionVelocityCurveForce"))
     engine.extend([SOURCE / "UI/MotionCurveTable.cpp", SOURCE / "UI/Panels/mMotionFlexMxExport.cpp"])
+    # 这些组件与工作台一起编译，独立求解测试也要链接相同的对象。
+    engine.extend(SOURCE / name for name in (
+        "Advanced/TrialAircraftData.cpp",
+        "Advanced/TrialAircraftSystemsData.cpp",
+        "MotionEngine/include/motion/physics/FlexibleContact.cpp",
+    ))
     entry = "geometry" if geometry else "mechanisms" if mechanisms else "cables" if cables else "check"
+    if contact:
+        entry = "flex_contact"
     if entry == "check":
         engine.append(SOURCE / "Engine" / "MotionLinearizationEngine.cpp")
     if geometry or mechanisms:
@@ -80,13 +90,14 @@ def build_check(build, out, geometry=False, mechanisms=False, cables=False):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build", type=Path, default=DEFAULT_BUILD)
-    ap.add_argument("--runtime", type=Path, default=ROOT / "dist/bin", help="GUI 的 Qt 和底座依赖目录")
+    ap.add_argument("--runtime", type=Path, default=ROOT / "dist/bin", help="GUI 的 Qt 和运行库目录")
     ap.add_argument("--examples", type=Path, default=ROOT / "docs/examples/measurement")
     ap.add_argument("--out", type=Path, default=ROOT / ".local" / time.strftime("engine-%Y%m%d-%H%M%S"))
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--mechanisms", action="store_true", help="复核运动体驱动、耦合副、柔性接口和传动角")
     group.add_argument("--geometry", action="store_true", help="复核轨迹、组合包络与柔体应力恢复")
     group.add_argument("--cables", action="store_true", help="复核线缆、滑轮、夹具、截面、接触与阻尼")
+    group.add_argument("--flex-contact", action="store_true", help="复核柔性接触中止、重算、分离及停用")
     args = ap.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -100,7 +111,7 @@ def main():
             if len(candidates) != 1:
                 ap.error(f"应有一份 {directory} 下的 {name}.motion.json，实际 {len(candidates)} 份")
             model_paths.append(candidates[0].parent)
-    build_check(build, out, args.geometry, args.mechanisms, args.cables)
+    build_check(build, out, args.geometry, args.mechanisms, args.cables, args.flex_contact)
     system = Path(os.environ["SystemRoot"])
     paths = [build / "Release", runtime, runtime / "mxlibi", system / "System32", system]
     env = dict(os.environ, PATH=os.pathsep.join(map(str, paths)), OMP_NUM_THREADS="2")

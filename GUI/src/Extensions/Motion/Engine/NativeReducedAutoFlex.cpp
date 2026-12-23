@@ -1,4 +1,5 @@
 #include "NativeReducedAutoFlex.h"
+#include "NativeFlexContactPorts.h"
 #include "NativeFlexSettings.h"
 #include "NativeMnfPreview.h"
 #include "../UI/Panels/mMotionFlexBridge.h"
@@ -259,6 +260,8 @@ bool prepareReducedAutoFlexInput(const NativeMotionInput& source, NativeMotionIn
     for (const auto& flex : source.geometry->flexBodies) {
         if (!usesIndependentReduction(flex)) { geometry->flexBodies.push_back(flex); continue; }
         if (stopped(callbacks)) return false;
+        validateContactPorts(source.document, flex.bodyId,
+                             std::max(flex.interfaceJointGroups.size(), flex.attachGroups.size()));
         if(inMemory(flex)) {
             geometry->flexBodies.push_back(flex);
             prepareMemoryInterfaces(geometry->flexBodies.back(),prepared,data,geometry->diagnostics);

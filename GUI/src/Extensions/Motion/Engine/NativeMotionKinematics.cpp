@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "NativeMotionKinematics.h"
+#include "NativeOutputSchedule.h"
 #include "NativeMotionRuntime.h"
 #include "NativeMotionStatics.h"
 
@@ -279,8 +280,11 @@ NativeKinematicReport solveScheduledKinematicNativeMotion(
         rt.integral = 0.0;
     }
 
+    NativeOutputSchedule schedule;
+    QString scheduleError;
+    if (!schedule.read(scenario,durationSec,stepSizeSec,scheduleError)) failKinematic(scheduleError);
     const double rawSteps = durationSec / stepSizeSec;
-    const int numSteps = std::max(
+    const int numSteps = !schedule.frames.empty()?int(schedule.frames.size())-1:std::max(
         1, static_cast<int>(std::ceil(rawSteps - 32.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, rawSteps))));
 
     NativeKinematicReport report;
@@ -305,7 +309,8 @@ NativeKinematicReport solveScheduledKinematicNativeMotion(
         if (callbacks.stopRequested && callbacks.stopRequested())
             throw NativeStaticCancelled{};
 
-        const double target = (outputIdx == numSteps) ? durationSec : std::min(durationSec, outputIdx * stepSizeSec);
+        const double target = !schedule.frames.empty()?schedule.frames[outputIdx]:
+            (outputIdx == numSteps)?durationSec:std::min(durationSec,outputIdx*stepSizeSec);
         const double t = (stepIdx > 0 && nextFrame) ? nextFrame(lastTime, target) : target;
         if (stepIdx > 0 && (!std::isfinite(t) || t <= lastTime || t > target))
             failKinematic(QStringLiteral("运动学时间无法继续推进，请检查方案步长和条件采样上限。"));

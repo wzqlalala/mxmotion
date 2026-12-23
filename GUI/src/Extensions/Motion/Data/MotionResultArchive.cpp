@@ -5,6 +5,7 @@
 #include "NativeMotionGeometry.h"
 #include "NativeCablePartArchive.h"
 #include "NativeMotionSolver.h"
+#include "NativeContactSamples.h"
 #include "RigidMotion.h"
 #include "mMotionDataInStream.h"
 #include "mMotionDataOutStream.h"
@@ -475,7 +476,11 @@ namespace MxMotionExt
                 {
                     c << ch.sourceType << static_cast<qint32>(ch.sourceId)
                       << ch.variable << ch.unit << static_cast<qint32>(ch.components);
-                    writeDoubleVec(c, ch.values);
+                    if (const auto* mask=MotionOcc::contactPointMask(ch,chans)) {
+                        auto values=ch.values;
+                        MotionOcc::setInactiveContactValues(values,ch.components,*mask,0.);
+                        writeDoubleVec(c,values);
+                    } else writeDoubleVec(c,ch.values);
                 }
             });
 
@@ -822,6 +827,7 @@ namespace MxMotionExt
                         if (!readDoubleVec(c, ch.values))
                             break;
                     }
+                    MotionOcc::restoreContactSamples(loadedResult->channels);
                 }
                 else if (tag == QLatin1String("flex"))
                 {

@@ -1,0 +1,73 @@
+Adams View model name: rod
+!
+!-------------------------------- SYSTEM UNITS ---------------------------------
+!
+UNITS/
+, FORCE = NEWTON
+, MASS = KILOGRAM
+, LENGTH = MILLIMETER
+, TIME = SECOND
+!
+!----------------------------------- PARTS -------------------------------------
+!
+!----------------------------------- Ground ------------------------------------
+!
+!                            adams_view_name='ground'
+PART/1
+, GROUND
+!
+!                             adams_view_name='ref'
+MARKER/1
+, PART = 1
+!
+!                           adams_view_name='balance'
+MARKER/2
+, PART = 1
+, FLOATING
+!
+!------------------------------------ Part -------------------------------------
+!
+!                             adams_view_name='link'
+PART/2
+, MASS = 2
+, CM = 4
+, IP = 400, 12000, 12000
+!
+!                              adams_view_name='P'
+MARKER/3
+, PART = 2
+!
+!                              adams_view_name='cm'
+MARKER/4
+, PART = 2
+, QP = 100, 0, 0
+!
+!                              adams_view_name='B'
+MARKER/5
+, PART = 2
+, QP = 200, 0, 0
+!
+!----------------------------------- FORCES ------------------------------------
+!
+!                             adams_view_name='air'
+GFORCE/1
+, I = 5
+, JFLOAT = 2
+, RM = 1
+, FX = 4+100*TIME\
+, FY = -2\
+, FZ = 3\
+, TX = 3\
+, TY = 2\
+, TZ = 0.5
+!
+!----------------------------- ANALYSIS SETTINGS -------------------------------
+!
+OUTPUT/
+, REQSAVE
+, GRSAVE
+!
+RESULTS/
+, XRF
+!
+END

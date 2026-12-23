@@ -1,0 +1,4 @@
+portsEdited.adm
+portsEdited
+SIMULATE/DYNAMIC, END=0.1, DTOUT=0.0002
+STOP

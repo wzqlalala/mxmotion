@@ -1,0 +1,4 @@
+linkage.adm
+linkage_run
+SIMULATE/DYNAMIC, END=1, DTOUT=0.001
+STOP

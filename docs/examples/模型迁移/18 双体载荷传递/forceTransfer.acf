@@ -1,0 +1,4 @@
+forceTransfer.adm
+forceTransfer
+SIMULATE/DYNAMIC,END=0.01,DTOUT=0.0001
+STOP

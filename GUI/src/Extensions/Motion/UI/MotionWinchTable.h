@@ -35,6 +35,7 @@ inline void revealCableGroup(QWidget* group, bool fitTable=true) {
             const int top=group->mapTo(area->viewport(),QPoint(0,0)).y();
             const int limit=area->viewport()->height()-4;
             auto* table=group->findChild<QTableWidget*>("native_winchPayout");
+            if (!table) table=group->findChild<QTableWidget*>("native_endWinchPayout");
             const bool payout=table && table->isVisible();
             if (payout && fitTable) {
                 // 依参数栏实际高度为插值和极值留位。缩小表格时保留当前行，不改数据。
@@ -71,24 +72,24 @@ inline void revealCableGroup(QWidget* group, bool fitTable=true) {
 class MotionWinchTable final : public QWidget {
 public:
     using Change=std::function<void(bool,const QJsonArray&)>;
-    MotionWinchTable(QWidget* parent,const QJsonObject& row,Change callback,std::function<bool()> spline)
-        : QWidget(parent),saved(row.value("winchPayout").toArray()),changed(std::move(callback)),useSpline(std::move(spline)) {
+    MotionWinchTable(QWidget* parent,const QJsonObject& row,Change callback,std::function<QString()> law,const QString& prefix)
+        : QWidget(parent),saved(row.value(prefix+"Payout").toArray()),changed(std::move(callback)),interpolation(std::move(law)) {
         setMinimumWidth(0);
         setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         auto* box=new QVBoxLayout(this);
         box->setContentsMargins(0,0,0,0);
         box->setSpacing(4);
-        enabled=new QCheckBox(QStringLiteral("首端按时间收放"),this);
-        enabled->setObjectName("native_winchPayoutEnabled");
+        enabled=new QCheckBox(prefix=="winch"?QStringLiteral("首端按时间收放"):QStringLiteral("末端按时间收放"),this);
+        enabled->setObjectName("native_"+prefix+"PayoutEnabled");
         enabled->setToolTip(QStringLiteral("按全局时间改变初始自由长度。正值放绳，负值收绳。取消后保留表格并按定长计算。"));
-        enabled->setChecked(row.value("winchPayoutEnabled").toBool(!saved.isEmpty()));
+        enabled->setChecked(row.value(prefix+"PayoutEnabled").toBool(!saved.isEmpty()));
         box->addWidget(enabled);
         editor=new QWidget(this);
         auto* body=new QVBoxLayout(editor);
         body->setContentsMargins(0,0,0,0);
         body->setSpacing(4);
         table=new QTableWidget(0,2,editor);
-        table->setObjectName("native_winchPayout");
+        table->setObjectName("native_"+prefix+"Payout");
         table->setSelectionMode(QAbstractItemView::SingleSelection);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -108,7 +109,7 @@ public:
         tools->setContentsMargins(0,0,0,0);
         const auto button=[&](const QString& key,const QString& label,const QString& hint) {
             auto* b=new QPushButton(label,editor);
-            b->setObjectName("native_winch"+key);
+            b->setObjectName("native_"+prefix+key);
             b->setToolTip(hint);
             styleCableRowAction(b);
             tools->addWidget(b,1);
@@ -145,7 +146,7 @@ public:
             if (error.isEmpty()) {
                 pair[col]=number;
                 next[i]=pair;
-                error=MotionOcc::NativeWinchCurve{}.read(next,useSpline());
+                error=MotionOcc::NativeWinchCurve{}.read(next,interpolation());
             }
             const bool commit=error.isEmpty() && next!=saved;
             if (commit) saved=next;
@@ -166,7 +167,7 @@ public:
                                            :t+(t-saved.at(i-1).toArray().at(0).toDouble());
             MotionOcc::NativeWinchCurve curve;
             // 由面板读取当前插值，切换插值后插入的点应落在新曲线上。
-            const auto error=curve.read(saved,useSpline());
+            const auto error=curve.read(saved,interpolation());
             if (!error.isEmpty()) {showError(error);return;}
             auto next=saved;
             next.insert(i+1,QJsonArray{x,curve.at(x).payoutMm});
@@ -217,7 +218,7 @@ protected:
 private:
     QJsonArray saved;
     Change changed;
-    std::function<bool()> useSpline;
+    std::function<QString()> interpolation;
     QCheckBox* enabled=nullptr;
     QTableWidget* table=nullptr;
     QPushButton *add=nullptr,*remove=nullptr;
@@ -246,7 +247,7 @@ private:
         buttons();
     }
     void replace(const QJsonArray& next,int select) {
-        const auto issue=MotionOcc::NativeWinchCurve{}.read(next,useSpline());
+        const auto issue=MotionOcc::NativeWinchCurve{}.read(next,interpolation());
         if (!issue.isEmpty()) {populate(table->currentRow()); showError(issue); return;}
         const bool commit=saved!=next;
         saved=next;

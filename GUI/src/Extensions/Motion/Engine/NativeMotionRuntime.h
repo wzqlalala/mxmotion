@@ -16,6 +16,8 @@
 
 namespace motion { class MotionFlexBodyAuxRef; }
 
+namespace motion { namespace flex_contact { class Surface; } }
+
 namespace MotionOcc {
 
 // The native engine records a completed dynamics step before checking its
@@ -78,6 +80,7 @@ public:
     }
     std::map<std::string, std::shared_ptr<motion::MotionLinkBase>> nativeJoints;
     std::set<int> importedMnfBodyIds;
+    std::map<int,std::shared_ptr<motion::flex_contact::Surface>> flexibleSurfaces;
     NativeCableRuntimeSet cables;
     bool hasNativeFlexibleCables = false;
     double acceptedStepSize=0, acceptedEndTime=0;
@@ -120,6 +123,7 @@ struct NativeFlexRuntime {
     int id=-1, bodyId=-1;
     motion::modal::MotionFlexBodyResult result;
     std::shared_ptr<motion::MotionFlexBodyAuxRef> importedBody;
+    bool hasImportedTopology = false;
     std::vector<int> importedNodeIds;
     std::vector<int> importedBoundNodeIds;
     motion::MotionFrame<> importedReferencePose;

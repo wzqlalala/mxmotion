@@ -1,10 +1,12 @@
 #include "BaseMotionPrepare.h"
+#include "NativeAlgebraicBodies.h"
 #include "TrialAdvanced.h"
 #include "MotionJsonBridge.h"
 #include "MotionOneDimModelBridge.h"
 #include "FemMesh.h"
 #include "NativeMotionGeometry.h"
 #include "NativeCableTargets.h"
+#include "NativeFlexContact.h"
 #include "NativeCableRoutingSnapshot.h"
 #include "NativeCableReview.h"
 #include "NativeDriveRestraints.h"
@@ -1156,6 +1158,8 @@ namespace MxMotionExt
                 needGeometry = props.inertiaKgM2[0] <= 0 || props.inertiaKgM2[1] <= 0 || props.inertiaKgM2[2] <= 0;
 
             const bool fixed = source.value("isFixed").toBool();
+            // 这些零值来自原模型并由约束确定，不能从外形重新估算成有惯量的实体。
+            if (hasAlgebraicInertia(source)) return props;
             if (needGeometry && !fixed) {
                 const auto partIds = doc.bodyPartBindings.value(id);
                 if (!geoEngine || partIds.isEmpty()) {
@@ -1534,14 +1538,6 @@ namespace MxMotionExt
                         fail(QStringLiteral("柔性体 %1 的几何曲线/曲面副不可作为独立接口约束面。").arg(flex.id));
                     bodyJoints.emplace(joint.value("id").toInt(), joint);
                 }
-                for (const auto& value : data.value("contacts").toArray()) {
-                    const auto contact = value.toObject();
-                    if (contact.value("enabled").toBool(true) &&
-                        (contact.value("actionBodyId").toInt(-1) == flex.bodyId ||
-                         contact.value("baseBodyId").toInt(-1) == flex.bodyId)) {
-                        fail(QStringLiteral("柔性体 %1 的独立柔性接口目前不支持刚体接触壳。").arg(flex.id));
-                    }
-                }
 
                 std::vector<Vector3d> centers;
                 std::map<int, int> jointPort;
@@ -1892,8 +1888,8 @@ namespace MxMotionExt
                 baseOpts.useMaxFacetSize = c.value("baseUseMaxFacetSize").toBool(false);
                 baseOpts.maxFacetSizeMm = c.value("baseMaxFacetSize").toDouble(0.0);
 
-                ensureContactMesh(actionId, actionOpts);
-                ensureContactMesh(baseId, baseOpts);
+                if (!usesFlexibleBody(document,actionId)) ensureContactMesh(actionId, actionOpts);
+                if (!usesFlexibleBody(document,baseId)) ensureContactMesh(baseId, baseOpts);
             }
 
             // 线缆可单独接触三维表面，无需为目标体另外创建刚体接触对。
@@ -1902,7 +1898,7 @@ namespace MxMotionExt
                 if (!cable.value("enabled").toBool(true) || !cable.value("contactEnabled").toBool(false)) continue;
                 for (const auto& entry : centers) {
                     const int id = entry.first;
-                    if (document.bodyPartBindings.value(id).isEmpty() || !MotionOcc::cableUsesContactBody(cable, id)) continue;
+                    if (usesFlexibleBody(document,id) || document.bodyPartBindings.value(id).isEmpty() || !MotionOcc::cableUsesContactBody(cable, id)) continue;
                     ensureContactMesh(id, ContactFacetOptions{});
                 }
             }

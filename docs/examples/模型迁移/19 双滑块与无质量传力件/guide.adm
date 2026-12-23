@@ -1,0 +1,114 @@
+Guided follower with a massless force transmitter
+UNITS/ FORCE=NEWTON, MASS=KILOGRAM, LENGTH=MILLIMETER, TIME=SECOND
+PART/1, GROUND
+MARKER/1, PART=1
+MARKER/5, PART=1, FLOATING
+! adams_view_name='lower_slide'
+! adams_view_name='bed_base'
+MARKER/101, PART=1, QP=-18,-9,-17
+! adams_view_name='left_post_base'
+MARKER/102, PART=1, QP=-14,0,-14
+! adams_view_name='right_post_base'
+MARKER/103, PART=1, QP=14,0,-14
+! adams_view_name='stop_L_base'
+MARKER/104, PART=1, QP=-14,0,14
+! adams_view_name='stop_R_base'
+MARKER/105, PART=1, QP=14,0,14
+! adams_view_name='foot_L_base'
+MARKER/106, PART=1, QP=-14,0,-14
+! adams_view_name='foot_R_base'
+MARKER/107, PART=1, QP=14,0,-14
+! adams_view_name='ram_seat_base'
+MARKER/108, PART=1, QP=0,0,-14
+PART/2, MASS=1, CM=2, IP=10,10,10
+MARKER/2, PART=2
+! adams_view_name='force_link'
+! adams_view_name='lower_yoke_base'
+MARKER/109, PART=2, QP=-11.5,-4,-8
+! adams_view_name='rod_L_base'
+MARKER/110, PART=2, QP=-14,0,-9
+! adams_view_name='rod_R_base'
+MARKER/111, PART=2, QP=14,0,-9
+! adams_view_name='shoe_base'
+MARKER/112, PART=2, QP=0,0,-10
+PART/3
+MARKER/3, PART=3
+! adams_view_name='upper_slide'
+! adams_view_name='lower_seat_base'
+MARKER/113, PART=3, QP=0,0,-5
+! adams_view_name='thrust_rod_base'
+MARKER/114, PART=3, QP=0,0,-3.8
+! adams_view_name='upper_seat_base'
+MARKER/115, PART=3, QP=0,0,3.8
+PART/4, MASS=1, CM=4
+MARKER/4, PART=4
+! adams_view_name='upper_yoke_base'
+MARKER/116, PART=4, QP=-11.5,-4,5
+! adams_view_name='collar_L_base'
+MARKER/117, PART=4, QP=-14,0,4
+! adams_view_name='collar_R_base'
+MARKER/118, PART=4, QP=14,0,4
+! adams_view_name='upper_cap_base'
+MARKER/119, PART=4, QP=0,0,8
+! adams_view_name='stud_base'
+MARKER/120, PART=4, QP=0,0,10
+! adams_view_name='bed'
+GRAPHICS/1, BOX, CORNER=101, X=36, Y=18, Z=3
+! adams_view_name='left_post'
+GRAPHICS/2, CYLINDER, CM=102, RADIUS=1.8, LENGTH=28
+! adams_view_name='right_post'
+GRAPHICS/3, CYLINDER, CM=103, RADIUS=1.8, LENGTH=28
+! adams_view_name='stop_L'
+GRAPHICS/4, CYLINDER, CM=104, RADIUS=3, LENGTH=1.8
+! adams_view_name='stop_R'
+GRAPHICS/5, CYLINDER, CM=105, RADIUS=3, LENGTH=1.8
+! adams_view_name='foot_L'
+GRAPHICS/6, CYLINDER, CM=106, RADIUS=3, LENGTH=1.8
+! adams_view_name='foot_R'
+GRAPHICS/7, CYLINDER, CM=107, RADIUS=3, LENGTH=1.8
+! adams_view_name='ram_seat'
+GRAPHICS/8, CYLINDER, CM=108, RADIUS=7, LENGTH=3
+! adams_view_name='lower_yoke'
+GRAPHICS/9, BOX, CORNER=109, X=23, Y=8, Z=3
+! adams_view_name='rod_L'
+GRAPHICS/10, CYLINDER, CM=110, RADIUS=3.6, LENGTH=5
+! adams_view_name='rod_R'
+GRAPHICS/11, CYLINDER, CM=111, RADIUS=3.6, LENGTH=5
+! adams_view_name='shoe'
+GRAPHICS/12, CYLINDER, CM=112, RADIUS=5, LENGTH=2
+! adams_view_name='lower_seat'
+GRAPHICS/13, CYLINDER, CM=113, RADIUS=5.4, LENGTH=1.2
+! adams_view_name='thrust_rod'
+GRAPHICS/14, CYLINDER, CM=114, RADIUS=2.3, LENGTH=7.6
+! adams_view_name='upper_seat'
+GRAPHICS/15, CYLINDER, CM=115, RADIUS=5.4, LENGTH=1.2
+! adams_view_name='upper_yoke'
+GRAPHICS/16, BOX, CORNER=116, X=23, Y=8, Z=3
+! adams_view_name='collar_L'
+GRAPHICS/17, CYLINDER, CM=117, RADIUS=3.6, LENGTH=5
+! adams_view_name='collar_R'
+GRAPHICS/18, CYLINDER, CM=118, RADIUS=3.6, LENGTH=5
+! adams_view_name='upper_cap'
+GRAPHICS/19, CYLINDER, CM=119, RADIUS=6, LENGTH=2
+! adams_view_name='stud'
+GRAPHICS/20, CYLINDER, CM=120, RADIUS=3.4, LENGTH=2
+JOINT/1, TRANSLATIONAL, I=2, J=1
+JOINT/2, FIXED, I=3, J=2
+JOINT/3, FIXED, I=4, J=3
+ARRAY/7, IC, SIZE=2, NUMBERS=8,16
+DIFF/9, IC=4, IMPLICIT, STATIC_HOLD, FUNCTION=DIF(9)-4
+DIFF/10, IC=0, FUNCTION=WZ(2,1,1)
+VFORCE/1, I=3, JFLOAT=5, RM=1
+, FX =
+, 0\
+, FY = 0\
+, FZ =
+, ARYVAL(7,2)+DIF(9)+DIF1(9)
+REQUEST/101
+, F2=DZ(2,1,1)\
+, F3=VZ(2,1,1)\
+, F4=JOINT(2,0,4,1)\
+, F6=JOINT(3,0,4,1)
+IC/ ERROR=1.0E-8
+OUTPUT/ REQSAVE
+END

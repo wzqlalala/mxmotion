@@ -1,0 +1,2545 @@
+{
+    "description": "hoist",
+    "formatVersion": 1,
+    "modelMigration": {
+        "assisted": false,
+        "baseline": {
+            "bodies": [
+                {
+                    "centerOfMass": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 0,
+                    "inertia": [
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": true,
+                    "mass": 0,
+                    "name": "地面"
+                },
+                {
+                    "centerOfMass": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 1,
+                    "inertia": [
+                        1000,
+                        1000,
+                        1000,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": false,
+                    "mass": 20,
+                    "name": "carriage"
+                },
+                {
+                    "centerOfMass": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 2,
+                    "inertia": [
+                        42.774076684330105,
+                        22.95699944090386,
+                        22.875502948802566,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": false,
+                    "mass": 0.08895106020767742,
+                    "name": "滑轮 idler"
+                }
+            ],
+            "joints": [
+                {
+                    "actionBodyId": 2,
+                    "axis": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 1
+                    },
+                    "baseBodyId": 1,
+                    "enabled": true,
+                    "id": 0,
+                    "jointType": "Revolute",
+                    "name": "idler 轮轴",
+                    "origin": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    }
+                }
+            ],
+            "markers": [
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 0,
+                    "localPosition": {
+                        "x": -25,
+                        "y": 180,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "terminal",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 1,
+                    "localPosition": {
+                        "x": 25,
+                        "y": 180,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "end_mount",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 2,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "cm",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 3,
+                    "localPosition": {
+                        "x": -57,
+                        "y": 196,
+                        "z": -14
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "beam_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 4,
+                    "localPosition": {
+                        "x": -57,
+                        "y": 203,
+                        "z": -2
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "web_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 5,
+                    "localPosition": {
+                        "x": -57,
+                        "y": 221,
+                        "z": -14
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "cap_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 6,
+                    "localPosition": {
+                        "x": -33,
+                        "y": 174,
+                        "z": -12
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "leftBack_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 7,
+                    "localPosition": {
+                        "x": -33,
+                        "y": 174,
+                        "z": 7
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "leftFront_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 8,
+                    "localPosition": {
+                        "x": -25,
+                        "y": 180,
+                        "z": -14
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "leftPin_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 9,
+                    "localPosition": {
+                        "x": -25,
+                        "y": 180,
+                        "z": -16
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "leftCap_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 10,
+                    "localPosition": {
+                        "x": 17,
+                        "y": 174,
+                        "z": -12
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "rightBack_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 11,
+                    "localPosition": {
+                        "x": 17,
+                        "y": 174,
+                        "z": 7
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "rightFront_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 12,
+                    "localPosition": {
+                        "x": 25,
+                        "y": 180,
+                        "z": -14
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "rightPin_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 13,
+                    "localPosition": {
+                        "x": 25,
+                        "y": 180,
+                        "z": -16
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "rightCap_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 14,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": -7
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "bearing_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 15,
+                    "localPosition": {
+                        "x": -8,
+                        "y": -42,
+                        "z": -13
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "backCheek_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 16,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": -13
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "backEye_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 17,
+                    "localPosition": {
+                        "x": -8,
+                        "y": -42,
+                        "z": 8
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "frontCheek_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 18,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 8
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "frontEye_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 19,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": -16
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "axle_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 20,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": -18
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "hub_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 21,
+                    "localPosition": {
+                        "x": -10,
+                        "y": -46,
+                        "z": -13
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "bridge_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 22,
+                    "localPosition": {
+                        "x": -14,
+                        "y": -53,
+                        "z": -12
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "loadTop_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 23,
+                    "localPosition": {
+                        "x": -19,
+                        "y": -78,
+                        "z": -16
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "load_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 24,
+                    "localPosition": {
+                        "x": -20,
+                        "y": -76,
+                        "z": -17
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "collar76_ref",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 25,
+                    "localPosition": {
+                        "x": -20,
+                        "y": -59,
+                        "z": -17
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "collar59_ref",
+                    "size": 6,
+                    "visible": false
+                }
+            ],
+            "pulleyCables": [
+                {
+                    "axialLaw": "CurrentSpan",
+                    "bodyIId": 0,
+                    "bodyJId": 0,
+                    "damping": 0,
+                    "enabled": true,
+                    "engagementWidth": 0,
+                    "id": 0,
+                    "initialSlack": 0,
+                    "localI": {
+                        "x": -25,
+                        "y": 180,
+                        "z": 0
+                    },
+                    "localJ": {
+                        "x": 25,
+                        "y": 180,
+                        "z": 0
+                    },
+                    "name": "line",
+                    "preloadForce": 100,
+                    "preloadMode": "PreloadForce",
+                    "pulleys": [
+                        {
+                            "axis": {
+                                "x": 0,
+                                "y": 0,
+                                "z": 1
+                            },
+                            "bodyId": 2,
+                            "center": {
+                                "x": 0,
+                                "y": 0,
+                                "z": 0
+                            },
+                            "frictionCoeff": 0,
+                            "grooveDepth": 2,
+                            "keepWrap": true,
+                            "name": "idler",
+                            "outerRadius": 25,
+                            "radius": 24,
+                            "slipTransitionMmS": 20,
+                            "wrapSide": 1
+                        }
+                    ],
+                    "sourceEquivalent": {
+                        "axialRigidityN": 628318.5307179586,
+                        "freeLengthMm": 435.3464387392512,
+                        "initialLengthMm": 435.40377782790813,
+                        "method": "Simplified",
+                        "sourceDamping": "1e-8",
+                        "straightLengthMm": 360.2721193764513
+                    },
+                    "stiffness": 1744.0109764958618,
+                    "tensionMode": "EqualTension",
+                    "visualDiameter": 2,
+                    "winchInterpolation": "CubicRest",
+                    "winchPayout": [
+                        [
+                            0,
+                            0
+                        ],
+                        [
+                            0.05,
+                            2
+                        ],
+                        [
+                            0.1,
+                            0
+                        ]
+                    ],
+                    "winchPayoutEnabled": true
+                }
+            ],
+            "scenarios": [
+                {
+                    "analysisType": "Dynamic",
+                    "curveRequests": [
+                    ],
+                    "enabled": true,
+                    "endTime": 0.1,
+                    "gravity": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "id": 0,
+                    "name": "导入工况",
+                    "stepSize": 2.5e-06
+                }
+            ]
+        },
+        "bindings": [
+            {
+                "file": 0,
+                "kind": "UNITS",
+                "line": 1,
+                "source": "",
+                "targets": [
+                    "units/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "UNITS",
+                "line": 2,
+                "source": "",
+                "targets": [
+                    "units/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 6,
+                "source": ".hoist.ground.terminal",
+                "targets": [
+                    "markers/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 7,
+                "source": ".hoist.ground.end_mount",
+                "targets": [
+                    "markers/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "PART",
+                "line": 8,
+                "source": ".hoist.carriage",
+                "targets": [
+                    "bodies/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 10,
+                "source": ".hoist.carriage.cm",
+                "targets": [
+                    "markers/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MASS",
+                "line": 11,
+                "source": ".hoist.carriage",
+                "targets": [
+                    "bodies/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 13,
+                "source": ".hoist.ground.beam_ref",
+                "targets": [
+                    "markers/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 14,
+                "source": ".hoist.ground.beam",
+                "targets": [
+                    "shapes/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 15,
+                "source": ".hoist.ground.web_ref",
+                "targets": [
+                    "markers/4"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 16,
+                "source": ".hoist.ground.web",
+                "targets": [
+                    "shapes/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 17,
+                "source": ".hoist.ground.cap_ref",
+                "targets": [
+                    "markers/5"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 18,
+                "source": ".hoist.ground.cap",
+                "targets": [
+                    "shapes/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 19,
+                "source": ".hoist.ground.leftBack_ref",
+                "targets": [
+                    "markers/6"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 20,
+                "source": ".hoist.ground.leftBack",
+                "targets": [
+                    "shapes/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 21,
+                "source": ".hoist.ground.leftFront_ref",
+                "targets": [
+                    "markers/7"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 22,
+                "source": ".hoist.ground.leftFront",
+                "targets": [
+                    "shapes/4"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 23,
+                "source": ".hoist.ground.leftPin_ref",
+                "targets": [
+                    "markers/8"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 24,
+                "source": ".hoist.ground.leftPin",
+                "targets": [
+                    "shapes/5"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 25,
+                "source": ".hoist.ground.leftCap_ref",
+                "targets": [
+                    "markers/9"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 26,
+                "source": ".hoist.ground.leftCap",
+                "targets": [
+                    "shapes/6"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 27,
+                "source": ".hoist.ground.rightBack_ref",
+                "targets": [
+                    "markers/10"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 28,
+                "source": ".hoist.ground.rightBack",
+                "targets": [
+                    "shapes/7"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 29,
+                "source": ".hoist.ground.rightFront_ref",
+                "targets": [
+                    "markers/11"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 30,
+                "source": ".hoist.ground.rightFront",
+                "targets": [
+                    "shapes/8"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 31,
+                "source": ".hoist.ground.rightPin_ref",
+                "targets": [
+                    "markers/12"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 32,
+                "source": ".hoist.ground.rightPin",
+                "targets": [
+                    "shapes/9"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 33,
+                "source": ".hoist.ground.rightCap_ref",
+                "targets": [
+                    "markers/13"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 34,
+                "source": ".hoist.ground.rightCap",
+                "targets": [
+                    "shapes/10"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 36,
+                "source": ".hoist.carriage.bearing_ref",
+                "targets": [
+                    "markers/14"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 37,
+                "source": ".hoist.carriage.bearing",
+                "targets": [
+                    "shapes/11"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 38,
+                "source": ".hoist.carriage.backCheek_ref",
+                "targets": [
+                    "markers/15"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 39,
+                "source": ".hoist.carriage.backCheek",
+                "targets": [
+                    "shapes/12"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 40,
+                "source": ".hoist.carriage.backEye_ref",
+                "targets": [
+                    "markers/16"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 41,
+                "source": ".hoist.carriage.backEye",
+                "targets": [
+                    "shapes/13"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 42,
+                "source": ".hoist.carriage.frontCheek_ref",
+                "targets": [
+                    "markers/17"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 43,
+                "source": ".hoist.carriage.frontCheek",
+                "targets": [
+                    "shapes/14"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 44,
+                "source": ".hoist.carriage.frontEye_ref",
+                "targets": [
+                    "markers/18"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 45,
+                "source": ".hoist.carriage.frontEye",
+                "targets": [
+                    "shapes/15"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 46,
+                "source": ".hoist.carriage.axle_ref",
+                "targets": [
+                    "markers/19"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 47,
+                "source": ".hoist.carriage.axle",
+                "targets": [
+                    "shapes/16"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 48,
+                "source": ".hoist.carriage.hub_ref",
+                "targets": [
+                    "markers/20"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 49,
+                "source": ".hoist.carriage.hub",
+                "targets": [
+                    "shapes/17"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 50,
+                "source": ".hoist.carriage.bridge_ref",
+                "targets": [
+                    "markers/21"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 51,
+                "source": ".hoist.carriage.bridge",
+                "targets": [
+                    "shapes/18"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 52,
+                "source": ".hoist.carriage.loadTop_ref",
+                "targets": [
+                    "markers/22"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 53,
+                "source": ".hoist.carriage.loadTop",
+                "targets": [
+                    "shapes/19"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 54,
+                "source": ".hoist.carriage.load_ref",
+                "targets": [
+                    "markers/23"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 55,
+                "source": ".hoist.carriage.load",
+                "targets": [
+                    "shapes/20"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 56,
+                "source": ".hoist.carriage.collar76_ref",
+                "targets": [
+                    "markers/24"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 57,
+                "source": ".hoist.carriage.collar76",
+                "targets": [
+                    "shapes/21"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 58,
+                "source": ".hoist.carriage.collar59_ref",
+                "targets": [
+                    "markers/25"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 59,
+                "source": ".hoist.carriage.collar59",
+                "targets": [
+                    "shapes/22"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "VARIABLE",
+                "line": 60,
+                "source": ".hoist.winch",
+                "targets": [
+                    "pulleyCables/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "CAB_PROFILE",
+                "line": 67,
+                "source": "groove",
+                "targets": [
+                    "pulleyCables/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "CAB_ANCHOR",
+                "line": 68,
+                "source": "fixed",
+                "targets": [
+                    "pulleyCables/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "CAB_PULLEY",
+                "line": 69,
+                "source": "idler",
+                "targets": [
+                    "bodies/2",
+                    "joints/0",
+                    "pulleyCables/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "CAB_ANCHOR",
+                "line": 70,
+                "source": "load",
+                "targets": [
+                    "pulleyCables/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "CAB_ROUTE",
+                "line": 71,
+                "source": "line",
+                "targets": [
+                    "pulleyCables/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "SIMULATE",
+                "line": 73,
+                "source": ".hoist",
+                "targets": [
+                    "scenarios/0"
+                ],
+                "useSourceName": false
+            }
+        ],
+        "cableRoutes": [
+            {
+                "begin": "fixed",
+                "diameter": "2",
+                "end": "load",
+                "file": 0,
+                "line": 71,
+                "method": "sim",
+                "name": "line",
+                "preload": "100",
+                "system": "hoistLine",
+                "via": [
+                    "idler"
+                ]
+            }
+        ],
+        "designValues": [
+        ],
+        "differences": 4,
+        "files": [
+            {
+                "digest": "cf59dd6e23605dde20b4bffb7ca56cbf48a42e02a50dcf4f51f2f10d969340d1",
+                "name": "winchStart.cmd",
+                "version": ""
+            }
+        ],
+        "format": "CMD",
+        "hasSourceScenario": true,
+        "model": "hoist",
+        "origin": "winchStart.cmd",
+        "shapes": [
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 0,
+                    "y": 199.5,
+                    "z": 0
+                },
+                "dimensions": [
+                    114,
+                    7,
+                    28
+                ],
+                "id": 0,
+                "kind": "BOX",
+                "name": "beam",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 0,
+                    "y": 212,
+                    "z": 0
+                },
+                "dimensions": [
+                    114,
+                    18,
+                    4
+                ],
+                "id": 1,
+                "kind": "BOX",
+                "name": "web",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 0,
+                    "y": 223.5,
+                    "z": 0
+                },
+                "dimensions": [
+                    114,
+                    5,
+                    28
+                ],
+                "id": 2,
+                "kind": "BOX",
+                "name": "cap",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": -25,
+                    "y": 185,
+                    "z": -9.5
+                },
+                "dimensions": [
+                    16,
+                    22,
+                    5
+                ],
+                "id": 3,
+                "kind": "BOX",
+                "name": "leftBack",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": -25,
+                    "y": 185,
+                    "z": 9.5
+                },
+                "dimensions": [
+                    16,
+                    22,
+                    5
+                ],
+                "id": 4,
+                "kind": "BOX",
+                "name": "leftFront",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": -25,
+                    "y": 180,
+                    "z": 0
+                },
+                "dimensions": [
+                    4.5,
+                    4.5,
+                    28
+                ],
+                "id": 5,
+                "kind": "CYLINDER",
+                "name": "leftPin",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": -25,
+                    "y": 180,
+                    "z": -15
+                },
+                "dimensions": [
+                    6,
+                    6,
+                    2
+                ],
+                "id": 6,
+                "kind": "CYLINDER",
+                "name": "leftCap",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 25,
+                    "y": 185,
+                    "z": -9.5
+                },
+                "dimensions": [
+                    16,
+                    22,
+                    5
+                ],
+                "id": 7,
+                "kind": "BOX",
+                "name": "rightBack",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 25,
+                    "y": 185,
+                    "z": 9.5
+                },
+                "dimensions": [
+                    16,
+                    22,
+                    5
+                ],
+                "id": 8,
+                "kind": "BOX",
+                "name": "rightFront",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 25,
+                    "y": 180,
+                    "z": 0
+                },
+                "dimensions": [
+                    4.5,
+                    4.5,
+                    28
+                ],
+                "id": 9,
+                "kind": "CYLINDER",
+                "name": "rightPin",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 25,
+                    "y": 180,
+                    "z": -15
+                },
+                "dimensions": [
+                    6,
+                    6,
+                    2
+                ],
+                "id": 10,
+                "kind": "CYLINDER",
+                "name": "rightCap",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "dimensions": [
+                    11,
+                    11,
+                    14
+                ],
+                "id": 11,
+                "kind": "CYLINDER",
+                "name": "bearing",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": -21,
+                    "z": -10.5
+                },
+                "dimensions": [
+                    16,
+                    42,
+                    5
+                ],
+                "id": 12,
+                "kind": "BOX",
+                "name": "backCheek",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -10.5
+                },
+                "dimensions": [
+                    8,
+                    8,
+                    5
+                ],
+                "id": 13,
+                "kind": "CYLINDER",
+                "name": "backEye",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": -21,
+                    "z": 10.5
+                },
+                "dimensions": [
+                    16,
+                    42,
+                    5
+                ],
+                "id": 14,
+                "kind": "BOX",
+                "name": "frontCheek",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 10.5
+                },
+                "dimensions": [
+                    8,
+                    8,
+                    5
+                ],
+                "id": 15,
+                "kind": "CYLINDER",
+                "name": "frontEye",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "dimensions": [
+                    4,
+                    4,
+                    32
+                ],
+                "id": 16,
+                "kind": "CYLINDER",
+                "name": "axle",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -17
+                },
+                "dimensions": [
+                    5,
+                    5,
+                    2
+                ],
+                "id": 17,
+                "kind": "CYLINDER",
+                "name": "hub",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": -44,
+                    "z": 0
+                },
+                "dimensions": [
+                    20,
+                    4,
+                    26
+                ],
+                "id": 18,
+                "kind": "BOX",
+                "name": "bridge",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": -49.5,
+                    "z": 0
+                },
+                "dimensions": [
+                    28,
+                    7,
+                    24
+                ],
+                "id": 19,
+                "kind": "BOX",
+                "name": "loadTop",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": -65.5,
+                    "z": 0
+                },
+                "dimensions": [
+                    38,
+                    25,
+                    32
+                ],
+                "id": 20,
+                "kind": "BOX",
+                "name": "load",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": -74.5,
+                    "z": 0
+                },
+                "dimensions": [
+                    40,
+                    3,
+                    34
+                ],
+                "id": 21,
+                "kind": "BOX",
+                "name": "collar76",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": -57.5,
+                    "z": 0
+                },
+                "dimensions": [
+                    40,
+                    3,
+                    34
+                ],
+                "id": 22,
+                "kind": "BOX",
+                "name": "collar59",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 2,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "depth": 2,
+                "dimensions": [
+                    25,
+                    25,
+                    14
+                ],
+                "grooveAngleRad": 0.5235987755982988,
+                "id": 23,
+                "kind": "PULLEY",
+                "name": "idler",
+                "nominalPulley": true,
+                "ringProfile": true,
+                "rootRadius": 1,
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            }
+        ],
+        "sourceRequests": [
+        ],
+        "units": {
+            "angleToRad": 0.017453292519943295,
+            "forceToN": 1,
+            "lengthToMm": 1,
+            "massToKg": 1,
+            "timeToSeconds": 1
+        },
+        "version": 2,
+        "warnings": [
+            "未定义重力，本地方案不施加重力"
+        ]
+    },
+    "motionData": {
+        "bodies": [
+            {
+                "centerOfMass": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 0,
+                "inertia": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": true,
+                "mass": 0,
+                "name": "地面"
+            },
+            {
+                "centerOfMass": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 1,
+                "inertia": [
+                    1000,
+                    1000,
+                    1000,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": false,
+                "mass": 20,
+                "name": "carriage"
+            },
+            {
+                "centerOfMass": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 2,
+                "inertia": [
+                    42.774076684330105,
+                    22.95699944090386,
+                    22.875502948802566,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": false,
+                "mass": 0.08895106020767742,
+                "name": "滑轮 idler"
+            }
+        ],
+        "joints": [
+            {
+                "actionBodyId": 2,
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "baseBodyId": 1,
+                "enabled": true,
+                "id": 0,
+                "jointType": "Revolute",
+                "name": "idler 轮轴",
+                "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            }
+        ],
+        "markers": [
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 0,
+                "localPosition": {
+                    "x": -25,
+                    "y": 180,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "terminal",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 1,
+                "localPosition": {
+                    "x": 25,
+                    "y": 180,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "end_mount",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 2,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "cm",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 3,
+                "localPosition": {
+                    "x": -57,
+                    "y": 196,
+                    "z": -14
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "beam_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 4,
+                "localPosition": {
+                    "x": -57,
+                    "y": 203,
+                    "z": -2
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "web_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 5,
+                "localPosition": {
+                    "x": -57,
+                    "y": 221,
+                    "z": -14
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "cap_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 6,
+                "localPosition": {
+                    "x": -33,
+                    "y": 174,
+                    "z": -12
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "leftBack_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 7,
+                "localPosition": {
+                    "x": -33,
+                    "y": 174,
+                    "z": 7
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "leftFront_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 8,
+                "localPosition": {
+                    "x": -25,
+                    "y": 180,
+                    "z": -14
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "leftPin_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 9,
+                "localPosition": {
+                    "x": -25,
+                    "y": 180,
+                    "z": -16
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "leftCap_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 10,
+                "localPosition": {
+                    "x": 17,
+                    "y": 174,
+                    "z": -12
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "rightBack_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 11,
+                "localPosition": {
+                    "x": 17,
+                    "y": 174,
+                    "z": 7
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "rightFront_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 12,
+                "localPosition": {
+                    "x": 25,
+                    "y": 180,
+                    "z": -14
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "rightPin_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 13,
+                "localPosition": {
+                    "x": 25,
+                    "y": 180,
+                    "z": -16
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "rightCap_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 14,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -7
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "bearing_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 15,
+                "localPosition": {
+                    "x": -8,
+                    "y": -42,
+                    "z": -13
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "backCheek_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 16,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -13
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "backEye_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 17,
+                "localPosition": {
+                    "x": -8,
+                    "y": -42,
+                    "z": 8
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "frontCheek_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 18,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 8
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "frontEye_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 19,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -16
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "axle_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 20,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -18
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "hub_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 21,
+                "localPosition": {
+                    "x": -10,
+                    "y": -46,
+                    "z": -13
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "bridge_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 22,
+                "localPosition": {
+                    "x": -14,
+                    "y": -53,
+                    "z": -12
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "loadTop_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 23,
+                "localPosition": {
+                    "x": -19,
+                    "y": -78,
+                    "z": -16
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "load_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 24,
+                "localPosition": {
+                    "x": -20,
+                    "y": -76,
+                    "z": -17
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "collar76_ref",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 25,
+                "localPosition": {
+                    "x": -20,
+                    "y": -59,
+                    "z": -17
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "collar59_ref",
+                "size": 6,
+                "visible": false
+            }
+        ],
+        "pulleyCables": [
+            {
+                "axialLaw": "CurrentSpan",
+                "bodyIId": 0,
+                "bodyJId": 0,
+                "damping": 0,
+                "enabled": true,
+                "engagementWidth": 0,
+                "id": 0,
+                "initialSlack": 0,
+                "localI": {
+                    "x": -25,
+                    "y": 180,
+                    "z": 0
+                },
+                "localJ": {
+                    "x": 25,
+                    "y": 180,
+                    "z": 0
+                },
+                "name": "line",
+                "preloadForce": 100,
+                "preloadMode": "PreloadForce",
+                "pulleys": [
+                    {
+                        "axis": {
+                            "x": 0,
+                            "y": 0,
+                            "z": 1
+                        },
+                        "bodyId": 2,
+                        "center": {
+                            "x": 0,
+                            "y": 0,
+                            "z": 0
+                        },
+                        "frictionCoeff": 0,
+                        "grooveDepth": 2,
+                        "keepWrap": true,
+                        "name": "idler",
+                        "outerRadius": 25,
+                        "radius": 24,
+                        "slipTransitionMmS": 20,
+                        "wrapSide": 1
+                    }
+                ],
+                "sourceEquivalent": {
+                    "axialRigidityN": 628318.5307179586,
+                    "freeLengthMm": 435.3464387392512,
+                    "initialLengthMm": 435.40377782790813,
+                    "method": "Simplified",
+                    "sourceDamping": "1e-8",
+                    "straightLengthMm": 360.2721193764513
+                },
+                "stiffness": 1744.0109764958618,
+                "tensionMode": "EqualTension",
+                "visualDiameter": 2,
+                "winchInterpolation": "CubicRest",
+                "winchPayout": [
+                    [
+                        0,
+                        0
+                    ],
+                    [
+                        0.05,
+                        2
+                    ],
+                    [
+                        0.1,
+                        0
+                    ]
+                ],
+                "winchPayoutEnabled": true
+            }
+        ],
+        "scenarios": [
+            {
+                "analysisType": "Dynamic",
+                "curveRequests": [
+                ],
+                "enabled": true,
+                "endTime": 0.1,
+                "gravity": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "id": 0,
+                "name": "导入工况",
+                "stepSize": 2.5e-06
+            }
+        ]
+    }
+}

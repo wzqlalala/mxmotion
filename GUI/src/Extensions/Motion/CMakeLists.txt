@@ -94,6 +94,8 @@ file(GLOB _EXT_DATA_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/Data/MechMotionData/*.cpp"
 )
 file(GLOB _EXT_ENGINE_SRC CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Import/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Import/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Engine/*.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/Engine/*.cpp"
 )
@@ -139,6 +141,7 @@ add_library(MxExt_Motion SHARED
     ${_EXT_ROOT_SRC}
     ${_EXT_DATA_SRC}
     ${_EXT_ENGINE_SRC}
+    "${_MOTION_ENGINE_EMBED_DIR}/include/motion/physics/FlexibleContact.cpp"
     ${_EXT_UI_SRC}
 )
 

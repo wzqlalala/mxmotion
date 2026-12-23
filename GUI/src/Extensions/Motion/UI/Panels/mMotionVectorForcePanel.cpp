@@ -47,6 +47,7 @@
 #include <QTimer>
 #include <QFormLayout>
 #include <QLabel>
+#include <QQuaternion>
 #include <QCheckBox>
 #include <QLineEdit>
 #include <QStackedWidget>
@@ -201,6 +202,54 @@ namespace MechMainWindow
         });
 
         m_mainLayout->addWidget(m_foldTarget);
+        m_foldMounts = new FoldSection("安装标记", this);
+        for (int end=0; end<2; ++end) {
+            auto* box=m_mounts[end]=new QComboBox(m_foldMounts);
+            box->setObjectName(end==0?"mountMarkerI":"mountMarkerJ");
+            box->setMinimumWidth(0);
+            box->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+            box->setToolTip(end==0 ? QStringLiteral("作用体上的受力点") :
+                QStringLiteral("基端标记的坐标轴决定刚度、阻尼和预载的六个方向"));
+            m_foldMounts->addRow(new PanelLabel(end==0?"作用端":"基准端",m_foldMounts),box);
+            connect(box,QOverload<int>::of(&QComboBox::activated),this,[this,box,end](int index) {
+                auto* md=getCVM?getCVM->getModelData():nullptr;
+                auto* current=vectorData();
+                if (!md || !current || index<0 || !isEditing() || !box->property("model").isValid() ||
+                    md->getModelDataID()!=box->property("model").toInt() ||
+                    current->getId()!=box->property("load").toInt()) return;
+                auto& rec=MxMotionExt::MotionModelStore::instance().ensure(md);
+                MxMotionExt::syncRecordToDocument(md,rec);
+                const int id=current->getId();
+                const auto item=rec.extDoc.entity("vectorForces",id);
+                const int target=box->itemData(index).toInt();
+                const QString key=end==0?"markerIId":"markerJId";
+                const auto marker=rec.extDoc.entity("markers",target);
+                if (item["loadType"]!="Bushing" || !item.contains(key) || item[key]==target ||
+                    marker.isEmpty() || marker["bodyId"]!=item[end==0?"bodyId":"baseBodyId"]) {
+                    box->setCurrentIndex(box->findData(item[key].toInt(-1)));
+                    return;
+                }
+                const auto before=rec.extDoc;
+                QJsonObject fields{{key,target}};
+                if (end==0) {
+                    const auto v=marker["localPosition"].toObject();
+                    current->setActionPoint(QVector3D(v["x"].toDouble(),v["y"].toDouble(),v["z"].toDouble()));
+                    fields["actionPoint"]=v;
+                } else {
+                    const auto r=marker["localRotation"].toObject();
+                    const QQuaternion rotation(r["w"].toDouble(1.),r["x"].toDouble(),r["y"].toDouble(),r["z"].toDouble());
+                    const auto z=rotation.normalized().rotatedVector(QVector3D(0,0,1));
+                    current->setDirection(z);
+                    fields["direction"]=QJsonObject{{"x",z.x()},{"y",z.y()},{"z",z.z()}};
+                }
+                MxMotionExt::setRecordExtensionFields(md,rec,"vectorForces",id,fields);
+                rec.undoEdits.push_back({before,rec.extDoc,QStringLiteral("修改衬套安装标记")});
+                rec.redoEdits.clear();
+                notifyDataChanged();
+            });
+        }
+        m_mainLayout->addWidget(m_foldMounts);
+        m_foldMounts->hide();
     }
 
     void mMotionVectorForcePanel::buildDirectionSection()
@@ -1567,6 +1616,37 @@ namespace MechMainWindow
         }
 
         // 与运动副面板一致：类型变化会影响多个折叠区的高度，统一刷新
+        // 两个安装标记包含各自的坐标系。不要同时显示与标记定义相冲突的单点输入。
+        bool mounted=false;
+        if (isBushing && getCVM && getCVM->getModelData()) {
+            auto* md=getCVM->getModelData();
+            const auto& doc=MxMotionExt::MotionModelStore::instance().ensure(md).extDoc;
+            const int id=m_forceElementData->getId();
+            const auto row=doc.entity("vectorForces",id);
+            mounted=row["loadType"]=="Bushing" && row.contains("markerIId") && row.contains("markerJId");
+            if (mounted) for (int end=0;end<2;++end) {
+                const int body=row[end==0?"bodyId":"baseBodyId"].toInt(-1);
+                const auto parent=doc.entity("bodies",body).value("name").toString();
+                auto* box=m_mounts[end];
+                box->clear();
+                for (const auto& value:doc.collection("markers")) {
+                    const auto marker=value.toObject();
+                    if (marker["bodyId"].toInt(-1)!=body) continue;
+                    const auto name=marker["name"].toString();
+                    box->addItem(parent.isEmpty()?name:parent+" / "+name,marker["id"].toInt());
+                }
+                box->setProperty("model",md->getModelDataID());
+                box->setProperty("load",id);
+                box->setCurrentIndex(box->findData(row[end==0?"markerIId":"markerJId"].toInt(-1)));
+            }
+        }
+        m_foldTarget->setVisible(!mounted);
+        m_foldMounts->setVisible(mounted);
+        if (mounted) {
+            m_foldDirection->hide();
+            m_foldBaseBody->hide();
+            m_foldMounts->refreshLayout();
+        }
         m_foldTarget->refreshLayout();
         m_foldDirection->refreshLayout();
         m_foldMagnitude->refreshLayout();

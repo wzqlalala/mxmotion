@@ -108,6 +108,10 @@ namespace MechMainWindow
 
         // 更新摩擦控件可见性
         void updateFrictionVisibility();
+        void updateContactSurfaces();
+        void saveSurfaceSettings();
+        void notifyContactChange();
+        void showContactIssue(const QString& text);
 
         // 更新动作体高级控件可见性
         void updateActionFacetVisibility();
@@ -140,6 +144,14 @@ namespace MechMainWindow
         // 2. 接触对象层
         QComboBox* m_cmbActionBody;     ///< 动作体选择
         QToolButton* m_btnPickActionBody; ///< 拾取动作体
+        FoldSection* m_foldBodies = nullptr;
+        FoldSection* m_foldFriction = nullptr;
+        QComboBox* m_cmbFlexSampling = nullptr;
+        QLabel* m_contactIssue = nullptr;
+        MxFunctions::mCalcLineEdit* m_stictionSpeed = nullptr;
+        MxFunctions::mCalcLineEdit* m_slidingSpeed = nullptr;
+        bool m_readingContact = false;
+        bool m_flexibleSurface = false;
         QComboBox* m_cmbBaseBody;       ///< 基本体选择
         QToolButton* m_btnPickBaseBody; ///< 拾取基本体
 

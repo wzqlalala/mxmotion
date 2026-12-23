@@ -15,6 +15,8 @@
 #include "MotionModelStore.h"
 #include "MotionResultArchive.h"
 #include "MotionTrial.h"
+#include "UI/MotionReferenceDialog.h"
+#include <QApplication>
 #include "MotionTrialRibbon.h"
 #include "NativeMeasurementReplay.h"
 #include "NativeCableReferences.h"
@@ -2845,6 +2847,9 @@ namespace MxMotionExt
                     addAct("Motion/joint_fixed.png", QStringLiteral("约束与自由度诊断…"), [treeView, phyID] {
                         MotionSolverController::instance()->showDiagnosticsDialog(treeView, phyID, QStringLiteral("约束与自由度"));
                     });
+                    addAct("Motion/post_multi_compare.svg", QStringLiteral("外部结果对照…"), [treeView,phyID] {
+                        Migration::showResultComparison(treeView->window(),phyID);
+                    });
                     addAct("homepage/daochu3x.png", QStringLiteral("导出运动结果…"), [hub, phyID] {
                         hub->exportMotionResultInteractive({}, phyID);
                     });
@@ -4804,6 +4809,8 @@ namespace MxMotionExt
             addTopAct("BrowserTree/motion_solveParentItem.png", QStringLiteral("新建求解方案…"), [hub] { hub->openNewScenario(); });
             addTopAct("Motion/mp_circuit_check.svg", QStringLiteral("全模型完整性检查…"), [treeView] { MotionSolverController::instance()->showDiagnosticsDialog(treeView, -1, QString()); });
             addTopSep();
+            addTopAct("homepage/daoru3x.png", QStringLiteral("导入外部模型…"), [hub] { hub->importExternalModelInteractive(); });
+            addTopAct("Motion/mp_circuit_check.svg", QStringLiteral("导入参数…"), [hub] { hub->editImportedDesignInteractive(); });
             addTopAct("homepage/daoru3x.png", QStringLiteral("导入运动数据 (*.motion.json)…"), [hub] { hub->importMotionJsonInteractive(); });
             addTopAct("homepage/daochu3x.png", QStringLiteral("导出运动数据 (*.motion.json)…"), [hub] { hub->exportMotionJsonInteractive(); });
         }
@@ -5412,7 +5419,11 @@ namespace MxMotionExt
                         act->setVisible(false);
                 }
                 impMenu->addSeparator();
-                QObject::connect(impMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据…")),
+                QObject::connect(impMenu->addAction(iconRes("homepage/daoru3x.png"), QStringLiteral("外部模型…")),
+                                 &QAction::triggered, this, [hub] { hub->importExternalModelInteractive(); });
+            QObject::connect(impMenu->addAction(iconRes("Motion/mp_circuit_check.svg"), QStringLiteral("导入参数…")),
+                                 &QAction::triggered, this, [hub] { hub->editImportedDesignInteractive(); });
+            QObject::connect(impMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据…")),
                                  &QAction::triggered, this, [hub] { hub->importMotionJsonInteractive(); });
                 QObject::connect(impMenu->addAction(iconRes("post/animation.png"), QStringLiteral("运动结果文件…")),
                                  &QAction::triggered, this, [hub] { hub->importMotionResultInteractive(); });
@@ -5462,6 +5473,7 @@ namespace MxMotionExt
                 }
                 addBtn(homeFiles, QStringLiteral("导入运动数据"), "homepage/daoru3x.png", [hub] { hub->importMotionJsonInteractive(); }, 0, 6, false);
                 addBtn(homeFiles, QStringLiteral("导出运动数据"), "homepage/daochu3x.png", [hub] { hub->exportMotionJsonInteractive(); }, 1, 6, false);
+                addBtn(homeFiles, QStringLiteral("导入外部模型"), "homepage/daoru3x.png", [hub] { hub->importExternalModelInteractive(); }, 2, 6, false);
                 homeFiles->updateLayout();
             }
 
@@ -5975,6 +5987,8 @@ namespace MxMotionExt
                 addPlannedBtn(grpResAna, QStringLiteral("加速度云图"), "BrowserTree/motion_curveChildItem.png", 1, 2, false);
                 addBtn(grpResAna, QStringLiteral("多工况对比"), "Motion/post_multi_compare.svg", [hub] { hub->openBatchScenarioPanel(1); }, 0, 3, false);
                 addBtn(grpResAna, QStringLiteral("频谱分析"), "Motion/post_fft_spectrum.svg", [hub] { hub->openCurveSpectrumAnalysis(); }, 1, 3, false);
+                addBtn(grpResAna, QStringLiteral("外部结果对照"), "Motion/post_multi_compare.svg",
+                    [] { Migration::showResultComparison(QApplication::activeWindow()); }, 2, 3, false);
                 grpResAna->updateLayout();
             }
             if (auto* grpReportIo = ribbonHost->addGroup(QStringLiteral("运动结果"), QStringLiteral("交换与报告")))

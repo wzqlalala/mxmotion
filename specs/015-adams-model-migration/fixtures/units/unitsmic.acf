@@ -1,0 +1,4 @@
+unitsmic.adm
+sample
+SIMULATE/DYNAMIC,END=100000,DTOUT=1000
+STOP

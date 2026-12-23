@@ -1,0 +1,106 @@
+Independent revolute and translational acceleration drives
+UNITS/ FORCE=NEWTON, MASS=KILOGRAM, LENGTH=MILLIMETER, TIME=SECOND
+PART/1, GROUND
+MARKER/1, PART=1
+MARKER/2, PART=1, QP=100,0,0
+MARKER/6, PART=1, FLOATING
+! adams_view_name='plate_base'
+MARKER/101, PART=1, QP=-15,-18,-15
+! adams_view_name='pivot_bearing_base'
+MARKER/102, PART=1, QP=0,0,-10
+! adams_view_name='spindle_base'
+MARKER/103, PART=1, QP=0,0,-4
+! adams_view_name='socket_base'
+MARKER/104, PART=1, QP=100,0,-10
+! adams_view_name='housing_base'
+MARKER/105, PART=1, QP=100,0,-6
+! adams_view_name='flange_base'
+MARKER/106, PART=1, QP=100,0,2
+! adams_view_name='mount_L_base'
+MARKER/107, PART=1, QP=-9,-12,-10
+! adams_view_name='mount_R_base'
+MARKER/108, PART=1, QP=111,18,-10
+! adams_view_name='rocker'
+PART/2, MASS=1, CM=3, IP=200,200,200
+MARKER/3, PART=2
+! adams_view_name='probe_tip'
+MARKER/4, PART=2, QP=40,0,0
+! adams_view_name='arm_web_base'
+MARKER/109, PART=2, QP=5,-4,-2
+! adams_view_name='arm_hub_base'
+MARKER/110, PART=2, QP=0,0,-3
+! adams_view_name='pivot_cap_base'
+MARKER/111, PART=2, QP=0,0,3
+! adams_view_name='pin_boss_base'
+MARKER/112, PART=2, QP=40,0,-3
+! adams_view_name='drive_pin_base'
+MARKER/113, PART=2, QP=40,0,3
+PART/3, MASS=2, CM=5, IP=20,20,20, QG=100,0,0
+MARKER/5, PART=3
+! adams_view_name='shaft_base'
+MARKER/114, PART=3, QP=0,0,-8
+! adams_view_name='ram_top_base'
+MARKER/115, PART=3, QP=0,0,14
+! adams_view_name='tip_base'
+MARKER/116, PART=3, QP=0,0,17
+! adams_view_name='plate'
+GRAPHICS/1, BOX, CORNER=101, X=132, Y=48, Z=5
+! adams_view_name='pivot_bearing'
+GRAPHICS/2, CYLINDER, CM=102, RADIUS=11, LENGTH=6
+! adams_view_name='spindle'
+GRAPHICS/3, CYLINDER, CM=103, RADIUS=4, LENGTH=12
+! adams_view_name='socket'
+GRAPHICS/4, CYLINDER, CM=104, RADIUS=15, LENGTH=4
+! adams_view_name='housing'
+GRAPHICS/5, CYLINDER, CM=105, RADIUS=11, LENGTH=8
+! adams_view_name='flange'
+GRAPHICS/6, CYLINDER, CM=106, RADIUS=13, LENGTH=3
+! adams_view_name='mount_L'
+GRAPHICS/7, CYLINDER, CM=107, RADIUS=2.5, LENGTH=2
+! adams_view_name='mount_R'
+GRAPHICS/8, CYLINDER, CM=108, RADIUS=2.5, LENGTH=2
+! adams_view_name='arm_web'
+GRAPHICS/9, BOX, CORNER=109, X=32, Y=8, Z=4
+! adams_view_name='arm_hub'
+GRAPHICS/10, CYLINDER, CM=110, RADIUS=8, LENGTH=6
+! adams_view_name='pivot_cap'
+GRAPHICS/11, CYLINDER, CM=111, RADIUS=5, LENGTH=2
+! adams_view_name='pin_boss'
+GRAPHICS/12, CYLINDER, CM=112, RADIUS=6, LENGTH=6
+! adams_view_name='drive_pin'
+GRAPHICS/13, CYLINDER, CM=113, RADIUS=3, LENGTH=8
+! adams_view_name='shaft'
+GRAPHICS/14, CYLINDER, CM=114, RADIUS=6, LENGTH=22
+! adams_view_name='ram_top'
+GRAPHICS/15, CYLINDER, CM=115, RADIUS=10, LENGTH=3
+! adams_view_name='tip'
+GRAPHICS/16, CYLINDER, CM=116, RADIUS=4, LENGTH=5
+JOINT/1, REVOLUTE, I=3, J=1
+JOINT/2, TRANSLATIONAL, I=5, J=2
+MOTION/1, ROTATIONAL, JOINT=1, ACCELERATION, ICDISP=15D, ICVEL=6D, FUNCTION=0.7D*TIME
+MOTION/2, TRANSLATIONAL, JOINT=2, ACCELERATION, ICDISP=8, ICVEL=-12, FUNCTION=24-18*TIME+30*TIME**2
+! adams_view_name='tip_load'
+GFORCE/1, I=4, JFLOAT=6, RM=3
+, FX =
+, 10+2*TIME\
+, FY = -7\
+, FZ = 1\
+, TX = 0\
+, TY = 0\
+, TZ = 80
+REQUEST/2
+, F2=GFORCE(1,0,2,3)\
+, F3=GFORCE(1,1,3,3)\
+, F4=GFORCE(1,0,8,3)\
+, F6=GFORCE(1,0,2,0)\
+, F7=GFORCE(1,1,3,0)\
+, F8=GFORCE(1,1,8,0)
+REQUEST/1
+, F2=DX(4,1,1)\
+, F3=DY(4,1,1)\
+, F4=WZ(3,1,1)\
+, F6=DZ(5,2,2)\
+, F7=VZ(5,2,2)\
+, F8=ACCZ(5,2,2)
+OUTPUT/ REQSAVE
+END

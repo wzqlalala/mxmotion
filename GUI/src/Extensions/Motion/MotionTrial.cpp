@@ -1,4 +1,5 @@
 #include "MotionTrial.h"
+#include "UI/MotionMigrationVisuals.h"
 #include "MotionExtentFit.h"
 #include "MotionTrialGuide.h"
 #include "mMechMainWindow.h"
@@ -86,7 +87,10 @@ static void applyEdit(ModelData::mModelData* md, MotionModelRecord& rec, const N
         for (const auto& pair:results) {
             auto input=inputs.find(pair.first);
             if (input==inputs.end() || !input->second || !pair.second) continue;
-            if (rec.scenarios.getData(pair.first))
+            // 导入后改参或更新来源时，旧解只作为历史对照，不能成为当前工况的新解。
+            const bool revised=previous.root.contains("modelMigration") &&
+                previous.root.value("modelMigration")!=doc.root.value("modelMigration");
+            if (!revised && rec.scenarios.getData(pair.first))
                 syncSolvedResultToScenario(md,rec,pair.first,*input->second,*pair.second);
             else rec.history.push_back({pair.second,input->second});
         }
@@ -127,8 +131,22 @@ bool undoTrialEdit(ModelData::mModelData* md,bool redo) {
     auto edit=source.back();
     const auto& expected=redo?edit.before:edit.after;
     if(!sameEditingState(rec.extDoc,expected)) return false;
+    const bool imported=edit.label==QStringLiteral("导入外部模型") &&
+        edit.after.root.contains("modelMigration") && !edit.before.root.contains("modelMigration");
+    if (imported) {
+        QString reason;
+        if (!Migration::restoreImportEdit(md,rec.extDoc,redo?edit.after:edit.before,redo,reason)) {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,reason,true);
+            return false;
+        }
+    }
     source.pop_back();
     applyEdit(md,rec,redo?edit.after:edit.before);
+    if (imported) {
+        syncRecordToDocument(md,rec);
+        (redo?edit.after:edit.before)=rec.extDoc;
+        if (redo) fitLoadedGeometry();
+    }
     (redo?rec.undoEdits:rec.redoEdits).push_back(std::move(edit));
     return true;
 }

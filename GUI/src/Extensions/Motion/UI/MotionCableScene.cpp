@@ -1,5 +1,6 @@
 #pragma execution_character_set("utf-8")
 #include "MotionCableScene.h"
+#include "MotionModalScene.h"
 #include "NativeCableBend.h"
 #include "NativeMotionCables.h"
 #include "mxr/view/CCSMRendWidget.h"
@@ -27,8 +28,9 @@ const QStringList groups{"flexibleCables","pulleyCables","tensionCables"};
 struct Shape {
     QString group;
     QJsonObject definition;
+    ModalScene::SurfacePtr modal{};
     bool operator==(const Shape& other) const {
-        return group == other.group && definition == other.definition;
+        return group == other.group && definition == other.definition && modal == other.modal;
     }
 };
 using Shapes = QMap<QString,Shape>;
@@ -119,12 +121,27 @@ Shapes definitions(const QJsonObject& root) {
                 result.insert(key(group,row),resolved(group,row,data));
         }
     }
+    // 与线缆共用安装态和播放态的切换，模态网格不进入线缆编辑器。
+    const auto files=root.value("modelMigration").toObject().value("modalFiles").toObject();
+    if (!files.isEmpty()) for (const auto& item:data.value("importedMnfBodies").toArray()) {
+        const auto row=item.toObject();
+        const int id=row["id"].toInt(-1);
+        if (id<0 || !row["enabled"].toBool(true) || !row["visible"].toBool(true)) continue;
+        if (auto mesh=ModalScene::surface(files,row);mesh && !mesh->triangles.empty())
+            result.insert("mxMnfInstalled_"+QString::number(id),{"importedMnfBodies",row,mesh});
+    }
     return result;
 }
 
 bool initialSurface(const Shape& shape,MotionOcc::NativeCablePolylineSample& mesh,Vec& color) {
     const auto& row=shape.definition;
     if (!row.value("enabled").toBool(true) || !row.value("visible").toBool(true)) return false;
+    if (shape.modal) {
+        ModalScene::transform(*shape.modal,row,mesh.referenceNodes);
+        mesh.surfaceTriangles=shape.modal->triangles;
+        color=Vec(119,180,204);
+        return !mesh.referenceNodes.empty();
+    }
     color=Vec(47,137,132);
     if (shape.group=="flexibleCables") {
         if (!MotionOcc::buildCableSectionPreview(row,mesh)) return false;

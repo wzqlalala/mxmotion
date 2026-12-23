@@ -2,6 +2,17 @@
 
 在仓库根目录用 PowerShell 运行。需要已编译的 lite-occ Release 工程以及配套 Windows 运行目录。下面命令中的 Python 也可用 `uv run --no-project python` 调用。为区分多次运行，输出目录须使用新路径。
 
+## 柔性接触
+
+在已编译的 Release 工作区运行。指定构建目录和同版运行目录时，分别使用 `--build`、`--runtime`。使用内网源码目录时，工具会从 `src/Extensions/Motion` 定位相同的源码。请在编译该目录后运行。
+
+```powershell
+python -B -X utf8 tools/trial_engine_checks/run.py --flex-contact --out .local/flex-contact-check
+python -B -X utf8 tools/trial_engine_checks/check_flex_contact.py docs/examples/measurement
+```
+
+第一项复用已编译的求解对象，以练习 40 和 43 核对中止、有效时段、重算和停用，另验练习 40 的分离点。完整求解应有 2801 帧。第二项使用 NumPy 重建练习 39 至 41 的静态柔度，在 12 阶处与 0.17 s 的法向力、压入和位移对照。实际 CAD 拾取、工程归档、时程和界面回放由工作台练习另验。
+
 ## 求解与结构交换
 
 ```powershell

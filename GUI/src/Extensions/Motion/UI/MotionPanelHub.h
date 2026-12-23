@@ -168,6 +168,8 @@ namespace MxMotionExt
         MotionOcc::MultiphysicsSchematicDialog* activeSchematicDialog() const { return m_schematicDialog.data(); }
 
         // 运动数据 JSON 与独立结果库 (*.mxmres) 导入导出
+        void importExternalModelInteractive();
+        void editImportedDesignInteractive();
         MX_EXT_MOTION_EXPORT void importMotionJsonInteractive(const QString& filePath = {});
         // 命令入口等待本次导入结束，成功时返回空串。
         QString importMotionJsonSync(const QString& filePath);

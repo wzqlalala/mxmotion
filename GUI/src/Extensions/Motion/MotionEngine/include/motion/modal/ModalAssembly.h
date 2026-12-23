@@ -141,6 +141,11 @@ public:
     /// 获取 number of modal coordinates. Use SwitchModalReductionOn() to change it.
     int Get_n_modes_coords_w() { return n_modes_coords_w; }
 
+    /// 缩减后借用既有变量块装配外力切线，所有权和创建时机仍由装配控制。
+    friend MotionVariablesGenericDiagonalMass* ModalVariablesOf(MotionModalAssembly& assembly) {
+        return assembly.modal_variables;
+    }
+
     /// Access the vector of modal coordinates
     MotionVectorDynamic<>& Get_modal_q() { return modal_q; }
     /// Access the vector of time derivative of modal coordinates (speeds)

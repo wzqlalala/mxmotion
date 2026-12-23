@@ -1,0 +1,1308 @@
+{
+    "description": "Two sphere force and motion",
+    "formatVersion": 3,
+    "modelMigration": {
+        "assisted": false,
+        "baseline": {
+            "bodies": [
+                {
+                    "centerOfMass": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 0,
+                    "inertia": [
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": true,
+                    "mass": 0,
+                    "name": "地面"
+                },
+                {
+                    "centerOfMass": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 59.9
+                    },
+                    "enabled": true,
+                    "id": 1,
+                    "inertia": [
+                        40,
+                        40,
+                        40,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "initialAngularVelocity": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "initialVelocity": {
+                        "x": 25,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "isCustomMassProps": true,
+                    "isFixed": false,
+                    "mass": 1,
+                    "name": "部件 1"
+                }
+            ],
+            "contacts": [
+                {
+                    "actionBodyId": 1,
+                    "analyticContact": {
+                        "actionShape": {
+                            "center": {
+                                "x": 0,
+                                "y": 0,
+                                "z": 59.9
+                            },
+                            "kind": "Sphere",
+                            "radius": 10
+                        },
+                        "baseShape": {
+                            "center": {
+                                "x": 0,
+                                "y": 0,
+                                "z": 0
+                            },
+                            "kind": "Sphere",
+                            "radius": 50
+                        },
+                        "collisionMargin": 0,
+                        "normalDampingRate": 0,
+                        "tangentialDampingRate": 0,
+                        "tangentialStiffness": 250
+                    },
+                    "baseBodyId": 0,
+                    "contactType": "CADContact",
+                    "dynamicFriction": 0.25,
+                    "enabled": true,
+                    "forceExponent": 1.5,
+                    "frictionEnabled": true,
+                    "frictionLaw": "SmoothCoulomb",
+                    "frictionVelocity": 40,
+                    "id": 0,
+                    "materialDamping": 0.01,
+                    "name": "接触 1",
+                    "normalLaw": "PowerStep",
+                    "outputResultants": true,
+                    "penetrationDepth": 0.1,
+                    "staticFriction": 0.45,
+                    "stictionVelocity": 10,
+                    "stiffness": 1000
+                }
+            ],
+            "markers": [
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 0,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 1",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 1,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 59.9
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "标记点 2",
+                    "size": 6,
+                    "visible": false
+                }
+            ],
+            "scenarios": [
+                {
+                    "analysisType": "Dynamic",
+                    "curveRequests": [
+                        {
+                            "component": 0,
+                            "id": 0,
+                            "name": "测量 1 · 位置 X",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 1,
+                            "name": "测量 1 · 位置 Y",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 2,
+                            "name": "测量 1 · 位置 Z",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 3,
+                            "name": "测量 2 · 速度 X",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 4,
+                            "name": "测量 2 · 速度 Y",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 5,
+                            "name": "测量 2 · 速度 Z",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "Velocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 6,
+                            "name": "测量 2 · 角速度 X",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 7,
+                            "name": "测量 2 · 角速度 Y",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 8,
+                            "name": "测量 2 · 角速度 Z",
+                            "sourceId": 1,
+                            "sourceType": "markers",
+                            "variable": "AngularVelocity",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 9,
+                            "name": "测量 3 · 接触力 I X",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "ForceI",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 10,
+                            "name": "测量 3 · 接触力 I Y",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "ForceI",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 11,
+                            "name": "测量 3 · 接触力 I Z",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "ForceI",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 12,
+                            "name": "测量 3 · 接触力矩 I X",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "TorqueI",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 13,
+                            "name": "测量 3 · 接触力矩 I Y",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "TorqueI",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 14,
+                            "name": "测量 3 · 接触力矩 I Z",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "TorqueI",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 15,
+                            "name": "测量 4 · 接触力 J X",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "ForceJ",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 16,
+                            "name": "测量 4 · 接触力 J Y",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "ForceJ",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 17,
+                            "name": "测量 4 · 接触力 J Z",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "ForceJ",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 18,
+                            "name": "测量 4 · 接触力矩 J X",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "TorqueJ",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 19,
+                            "name": "测量 4 · 接触力矩 J Y",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "TorqueJ",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 20,
+                            "name": "测量 4 · 接触力矩 J Z",
+                            "sourceId": 0,
+                            "sourceType": "contacts",
+                            "variable": "TorqueJ",
+                            "visible": true
+                        }
+                    ],
+                    "enabled": true,
+                    "endTime": 0.01,
+                    "gravity": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "id": 0,
+                    "maxInternalStep": 1e-05,
+                    "name": "导入工况",
+                    "stepSize": 5e-06
+                }
+            ]
+        },
+        "bindings": [
+            {
+                "file": 0,
+                "kind": "SIMULATE",
+                "line": 3,
+                "source": "",
+                "targets": [
+                    "scenarios/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "UNITS",
+                "line": 2,
+                "source": "",
+                "targets": [
+                    "units/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "PART",
+                "line": 4,
+                "source": "1",
+                "targets": [
+                    "bodies/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 5,
+                "source": "1",
+                "targets": [
+                    "markers/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 6,
+                "source": "1",
+                "targets": [
+                    "shapes/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "PART",
+                "line": 7,
+                "source": "2",
+                "targets": [
+                    "bodies/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "MARKER",
+                "line": 8,
+                "source": "2",
+                "targets": [
+                    "markers/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "GRAPHICS",
+                "line": 9,
+                "source": "2",
+                "targets": [
+                    "shapes/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "CONTACT",
+                "line": 10,
+                "source": "1",
+                "targets": [
+                    "contacts/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "REQUEST",
+                "line": 14,
+                "source": "1",
+                "targets": [
+                    "curveRequests/0",
+                    "curveRequests/1",
+                    "curveRequests/2",
+                    "sourceRequests/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "REQUEST",
+                "line": 15,
+                "source": "2",
+                "targets": [
+                    "curveRequests/3",
+                    "curveRequests/4",
+                    "curveRequests/5",
+                    "curveRequests/6",
+                    "curveRequests/7",
+                    "curveRequests/8",
+                    "sourceRequests/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "REQUEST",
+                "line": 16,
+                "source": "3",
+                "targets": [
+                    "curveRequests/9",
+                    "curveRequests/10",
+                    "curveRequests/11",
+                    "curveRequests/12",
+                    "curveRequests/13",
+                    "curveRequests/14",
+                    "sourceRequests/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "REQUEST",
+                "line": 23,
+                "source": "4",
+                "targets": [
+                    "curveRequests/15",
+                    "curveRequests/16",
+                    "curveRequests/17",
+                    "curveRequests/18",
+                    "curveRequests/19",
+                    "curveRequests/20",
+                    "sourceRequests/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 1,
+                "kind": "INTEGRATOR",
+                "line": 30,
+                "source": "",
+                "targets": [
+                    "scenarios/0"
+                ],
+                "useSourceName": false
+            }
+        ],
+        "cableRoutes": [
+        ],
+        "designValues": [
+        ],
+        "differences": 4,
+        "files": [
+            {
+                "digest": "b9e6d1a45f426b701f47424347f83cea58a718d6dba5ac7e66cba941b0a13472",
+                "name": "slideBlend.acf",
+                "version": ""
+            },
+            {
+                "digest": "19ad58e076fe5f6e160c8205ceb7321432d033228658614ca0f2ba156dd1e047",
+                "name": "slideBlend.adm",
+                "version": ""
+            }
+        ],
+        "format": "ACF",
+        "hasSourceScenario": true,
+        "model": "Two sphere force and motion",
+        "origin": "slideBlend.acf",
+        "shapes": [
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "dimensions": [
+                    50,
+                    50,
+                    50
+                ],
+                "id": 0,
+                "kind": "SPHERE",
+                "name": "外形 1",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 59.9
+                },
+                "dimensions": [
+                    10,
+                    10,
+                    10
+                ],
+                "id": 1,
+                "kind": "SPHERE",
+                "name": "外形 2",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            }
+        ],
+        "sourceRequests": [
+            {
+                "axes": "1",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 1 · 位置 X",
+                        "slot": 2,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 1 · 位置 Y",
+                        "slot": 3,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 1 · 位置 Z",
+                        "slot": 4,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    }
+                ],
+                "created": 3,
+                "fields": [
+                ],
+                "i": "2",
+                "j": "1",
+                "key": "1",
+                "name": "Position",
+                "requestId": 1,
+                "type": "D"
+            },
+            {
+                "axes": "1",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 速度 X",
+                        "slot": 2,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 速度 Y",
+                        "slot": 3,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 速度 Z",
+                        "slot": 4,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "mm/s",
+                        "variable": "Velocity"
+                    },
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 角速度 X",
+                        "slot": 6,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 角速度 Y",
+                        "slot": 7,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 2 · 角速度 Z",
+                        "slot": 8,
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "unit": "°/s",
+                        "variable": "AngularVelocity"
+                    }
+                ],
+                "created": 6,
+                "fields": [
+                ],
+                "i": "2",
+                "j": "1",
+                "key": "2",
+                "name": "Velocity",
+                "requestId": 2,
+                "type": "V"
+            },
+            {
+                "axes": "",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 接触力 I X",
+                        "slot": 2,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N",
+                        "variable": "ForceI"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 接触力 I Y",
+                        "slot": 3,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N",
+                        "variable": "ForceI"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 接触力 I Z",
+                        "slot": 4,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N",
+                        "variable": "ForceI"
+                    },
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 接触力矩 I X",
+                        "slot": 6,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N·mm",
+                        "variable": "TorqueI"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 接触力矩 I Y",
+                        "slot": 7,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N·mm",
+                        "variable": "TorqueI"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 3 · 接触力矩 I Z",
+                        "slot": 8,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N·mm",
+                        "variable": "TorqueI"
+                    }
+                ],
+                "created": 6,
+                "fields": [
+                    {
+                        "expression": "CONTACT(1,0,2,0)",
+                        "field": "F2"
+                    },
+                    {
+                        "expression": "CONTACT(1,0,3,0)",
+                        "field": "F3"
+                    },
+                    {
+                        "expression": "CONTACT(1,0,4,0)",
+                        "field": "F4"
+                    },
+                    {
+                        "expression": "CONTACT(1,0,6,0)",
+                        "field": "F6"
+                    },
+                    {
+                        "expression": "CONTACT(1,0,7,0)",
+                        "field": "F7"
+                    },
+                    {
+                        "expression": "CONTACT(1,0,8,0)",
+                        "field": "F8"
+                    }
+                ],
+                "i": "",
+                "j": "",
+                "key": "3",
+                "name": "ContactI",
+                "requestId": 3,
+                "type": ""
+            },
+            {
+                "axes": "",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "J",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 接触力 J X",
+                        "slot": 2,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N",
+                        "variable": "ForceJ"
+                    },
+                    {
+                        "component": 1,
+                        "end": "J",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 接触力 J Y",
+                        "slot": 3,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N",
+                        "variable": "ForceJ"
+                    },
+                    {
+                        "component": 2,
+                        "end": "J",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 接触力 J Z",
+                        "slot": 4,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N",
+                        "variable": "ForceJ"
+                    },
+                    {
+                        "component": 0,
+                        "end": "J",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 接触力矩 J X",
+                        "slot": 6,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N·mm",
+                        "variable": "TorqueJ"
+                    },
+                    {
+                        "component": 1,
+                        "end": "J",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 接触力矩 J Y",
+                        "slot": 7,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N·mm",
+                        "variable": "TorqueJ"
+                    },
+                    {
+                        "component": 2,
+                        "end": "J",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "测量 4 · 接触力矩 J Z",
+                        "slot": 8,
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "unit": "N·mm",
+                        "variable": "TorqueJ"
+                    }
+                ],
+                "created": 6,
+                "fields": [
+                    {
+                        "expression": "CONTACT(1,1,2,0)",
+                        "field": "F2"
+                    },
+                    {
+                        "expression": "CONTACT(1,1,3,0)",
+                        "field": "F3"
+                    },
+                    {
+                        "expression": "CONTACT(1,1,4,0)",
+                        "field": "F4"
+                    },
+                    {
+                        "expression": "CONTACT(1,1,6,0)",
+                        "field": "F6"
+                    },
+                    {
+                        "expression": "CONTACT(1,1,7,0)",
+                        "field": "F7"
+                    },
+                    {
+                        "expression": "CONTACT(1,1,8,0)",
+                        "field": "F8"
+                    }
+                ],
+                "i": "",
+                "j": "",
+                "key": "4",
+                "name": "ContactJ",
+                "requestId": 4,
+                "type": ""
+            }
+        ],
+        "units": {
+            "angleToRad": 1,
+            "forceToN": 1,
+            "lengthToMm": 1,
+            "massToKg": 1,
+            "timeToSeconds": 1
+        },
+        "version": 2,
+        "warnings": [
+            "未定义重力，本地方案不施加重力"
+        ]
+    },
+    "motionData": {
+        "bodies": [
+            {
+                "centerOfMass": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 0,
+                "inertia": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": true,
+                "mass": 0,
+                "name": "地面"
+            },
+            {
+                "centerOfMass": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 59.9
+                },
+                "enabled": true,
+                "id": 1,
+                "inertia": [
+                    40,
+                    40,
+                    40,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "initialAngularVelocity": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "initialVelocity": {
+                    "x": 25,
+                    "y": 0,
+                    "z": 0
+                },
+                "isCustomMassProps": true,
+                "isFixed": false,
+                "mass": 1,
+                "name": "部件 1"
+            }
+        ],
+        "contacts": [
+            {
+                "actionBodyId": 1,
+                "analyticContact": {
+                    "actionShape": {
+                        "center": {
+                            "x": 0,
+                            "y": 0,
+                            "z": 59.9
+                        },
+                        "kind": "Sphere",
+                        "radius": 10
+                    },
+                    "baseShape": {
+                        "center": {
+                            "x": 0,
+                            "y": 0,
+                            "z": 0
+                        },
+                        "kind": "Sphere",
+                        "radius": 50
+                    },
+                    "collisionMargin": 0,
+                    "normalDampingRate": 0,
+                    "tangentialDampingRate": 0,
+                    "tangentialStiffness": 250
+                },
+                "baseBodyId": 0,
+                "contactType": "CADContact",
+                "dynamicFriction": 0.25,
+                "enabled": true,
+                "forceExponent": 1.5,
+                "frictionEnabled": true,
+                "frictionLaw": "SmoothCoulomb",
+                "frictionVelocity": 40,
+                "id": 0,
+                "materialDamping": 0.01,
+                "name": "接触 1",
+                "normalLaw": "PowerStep",
+                "outputResultants": true,
+                "penetrationDepth": 0.1,
+                "staticFriction": 0.45,
+                "stictionVelocity": 10,
+                "stiffness": 1000
+            }
+        ],
+        "markers": [
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 0,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 1",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 1,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 59.9
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "标记点 2",
+                "size": 6,
+                "visible": false
+            }
+        ],
+        "scenarios": [
+            {
+                "analysisType": "Dynamic",
+                "curveRequests": [
+                    {
+                        "component": 0,
+                        "id": 0,
+                        "name": "测量 1 · 位置 X",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 1,
+                        "name": "测量 1 · 位置 Y",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 2,
+                        "name": "测量 1 · 位置 Z",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 3,
+                        "name": "测量 2 · 速度 X",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 4,
+                        "name": "测量 2 · 速度 Y",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 5,
+                        "name": "测量 2 · 速度 Z",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "Velocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 6,
+                        "name": "测量 2 · 角速度 X",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 7,
+                        "name": "测量 2 · 角速度 Y",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 8,
+                        "name": "测量 2 · 角速度 Z",
+                        "sourceId": 1,
+                        "sourceType": "markers",
+                        "variable": "AngularVelocity",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 9,
+                        "name": "测量 3 · 接触力 I X",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "ForceI",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 10,
+                        "name": "测量 3 · 接触力 I Y",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "ForceI",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 11,
+                        "name": "测量 3 · 接触力 I Z",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "ForceI",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 12,
+                        "name": "测量 3 · 接触力矩 I X",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "TorqueI",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 13,
+                        "name": "测量 3 · 接触力矩 I Y",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "TorqueI",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 14,
+                        "name": "测量 3 · 接触力矩 I Z",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "TorqueI",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 15,
+                        "name": "测量 4 · 接触力 J X",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "ForceJ",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 16,
+                        "name": "测量 4 · 接触力 J Y",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "ForceJ",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 17,
+                        "name": "测量 4 · 接触力 J Z",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "ForceJ",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 18,
+                        "name": "测量 4 · 接触力矩 J X",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "TorqueJ",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 19,
+                        "name": "测量 4 · 接触力矩 J Y",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "TorqueJ",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 20,
+                        "name": "测量 4 · 接触力矩 J Z",
+                        "sourceId": 0,
+                        "sourceType": "contacts",
+                        "variable": "TorqueJ",
+                        "visible": true
+                    }
+                ],
+                "enabled": true,
+                "endTime": 0.01,
+                "gravity": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "id": 0,
+                "maxInternalStep": 1e-05,
+                "name": "导入工况",
+                "stepSize": 5e-06
+            }
+        ]
+    }
+}

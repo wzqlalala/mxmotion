@@ -1,0 +1,2606 @@
+{
+  "description": "Guided follower with a massless force transmitter",
+  "formatVersion": 3,
+  "modelMigration": {
+    "assisted": false,
+    "baseline": {
+      "bodies": [
+        {
+          "centerOfMass": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "enabled": true,
+          "id": 0,
+          "inertia": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "inertiaConvention": "tensor",
+          "isCustomMassProps": true,
+          "isFixed": true,
+          "mass": 0,
+          "name": "地面"
+        },
+        {
+          "centerOfMass": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "enabled": true,
+          "id": 1,
+          "inertia": [
+            10,
+            10,
+            10,
+            0,
+            0,
+            0
+          ],
+          "inertiaConvention": "tensor",
+          "isCustomMassProps": true,
+          "isFixed": false,
+          "mass": 1,
+          "name": "部件 1"
+        },
+        {
+          "centerOfMass": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "constraintOnlyInertia": true,
+          "enabled": true,
+          "id": 2,
+          "inertia": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "inertiaConvention": "tensor",
+          "isCustomMassProps": true,
+          "isFixed": false,
+          "mass": 0,
+          "name": "部件 2"
+        },
+        {
+          "centerOfMass": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "constraintOnlyInertia": true,
+          "enabled": true,
+          "id": 3,
+          "inertia": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "inertiaConvention": "tensor",
+          "isCustomMassProps": true,
+          "isFixed": false,
+          "mass": 1,
+          "name": "部件 3"
+        }
+      ],
+      "joints": [
+        {
+          "actionBodyId": 1,
+          "axis": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          },
+          "baseBodyId": 0,
+          "enabled": true,
+          "id": 0,
+          "jointType": "Translational",
+          "name": "移动副 1",
+          "origin": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "actionBodyId": 2,
+          "axis": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          },
+          "baseBodyId": 1,
+          "enabled": true,
+          "id": 1,
+          "jointType": "Fixed",
+          "name": "固定副 2",
+          "origin": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "actionBodyId": 3,
+          "axis": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          },
+          "baseBodyId": 2,
+          "enabled": true,
+          "id": 2,
+          "jointType": "Fixed",
+          "name": "固定副 3",
+          "origin": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        }
+      ],
+      "markerLoads": [
+        {
+          "axisMarkerId": 0,
+          "baseBodyId": 0,
+          "components": [
+            {
+              "expression": "0",
+              "inputs": []
+            },
+            {
+              "expression": "0",
+              "inputs": []
+            },
+            {
+              "expression": "(16)+(4)+(0)",
+              "inputs": []
+            },
+            {
+              "expression": "0",
+              "inputs": []
+            },
+            {
+              "expression": "0",
+              "inputs": []
+            },
+            {
+              "expression": "0",
+              "inputs": []
+            }
+          ],
+          "enabled": true,
+          "floatingName": "5",
+          "hasForce": true,
+          "hasTorque": false,
+          "id": 0,
+          "markerIId": 14,
+          "name": "矢量力 1"
+        }
+      ],
+      "markers": [
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 0,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "标记点 1",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 1,
+          "localPosition": {
+            "x": -18,
+            "y": -9,
+            "z": -17
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "bed_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 2,
+          "localPosition": {
+            "x": -14,
+            "y": 0,
+            "z": -14
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "left_post_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 3,
+          "localPosition": {
+            "x": 14,
+            "y": 0,
+            "z": -14
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "right_post_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 4,
+          "localPosition": {
+            "x": -14,
+            "y": 0,
+            "z": 14
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "stop_L_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 5,
+          "localPosition": {
+            "x": 14,
+            "y": 0,
+            "z": 14
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "stop_R_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 6,
+          "localPosition": {
+            "x": -14,
+            "y": 0,
+            "z": -14
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "foot_L_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 7,
+          "localPosition": {
+            "x": 14,
+            "y": 0,
+            "z": -14
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "foot_R_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 8,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": -14
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "ram_seat_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 9,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "标记点 10",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 10,
+          "localPosition": {
+            "x": -11.5,
+            "y": -4,
+            "z": -8
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "lower_yoke_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 11,
+          "localPosition": {
+            "x": -14,
+            "y": 0,
+            "z": -9
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "rod_L_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 12,
+          "localPosition": {
+            "x": 14,
+            "y": 0,
+            "z": -9
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "rod_R_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 13,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": -10
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "shoe_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 2,
+          "enabled": true,
+          "id": 14,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "标记点 15",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 2,
+          "enabled": true,
+          "id": 15,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": -5
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "lower_seat_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 2,
+          "enabled": true,
+          "id": 16,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": -3.8
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "thrust_rod_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 2,
+          "enabled": true,
+          "id": 17,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 3.8
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "upper_seat_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 3,
+          "enabled": true,
+          "id": 18,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "标记点 19",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 3,
+          "enabled": true,
+          "id": 19,
+          "localPosition": {
+            "x": -11.5,
+            "y": -4,
+            "z": 5
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "upper_yoke_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 3,
+          "enabled": true,
+          "id": 20,
+          "localPosition": {
+            "x": -14,
+            "y": 0,
+            "z": 4
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "collar_L_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 3,
+          "enabled": true,
+          "id": 21,
+          "localPosition": {
+            "x": 14,
+            "y": 0,
+            "z": 4
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "collar_R_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 3,
+          "enabled": true,
+          "id": 22,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 8
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "upper_cap_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 3,
+          "enabled": true,
+          "id": 23,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 10
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "stud_base",
+          "size": 6,
+          "visible": false
+        }
+      ],
+      "plantOutputs": [
+        {
+          "axisMarkerId": 0,
+          "enabled": true,
+          "frameMarkerId": -1,
+          "id": 0,
+          "markerIId": 9,
+          "markerJId": 0,
+          "name": "测量 1 · 测量 2",
+          "quantity": "DZ",
+          "source": "101",
+          "unit": "mm"
+        },
+        {
+          "axisMarkerId": 0,
+          "enabled": true,
+          "frameMarkerId": -1,
+          "id": 1,
+          "markerIId": 9,
+          "markerJId": 0,
+          "name": "测量 1 · 测量 3",
+          "quantity": "VZ",
+          "source": "101",
+          "unit": "mm/s"
+        }
+      ],
+      "scenarios": [
+        {
+          "analysisType": "Dynamic",
+          "curveRequests": [
+            {
+              "component": 0,
+              "id": 0,
+              "name": "测量 1 · 测量 2",
+              "sourceId": 0,
+              "sourceType": "plantOutputs",
+              "variable": "Value",
+              "visible": true
+            },
+            {
+              "component": 0,
+              "id": 1,
+              "name": "测量 1 · 测量 3",
+              "sourceId": 1,
+              "sourceType": "plantOutputs",
+              "variable": "Value",
+              "visible": true
+            }
+          ],
+          "enabled": true,
+          "endTime": 0.01,
+          "gravity": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "id": 0,
+          "integratorMaxIters": 30,
+          "integratorTol": 1e-09,
+          "integratorType": "NEWMARK",
+          "name": "导入工况",
+          "solverType": "SPARSE_QR",
+          "stepSize": 0.0001,
+          "usePreset": false
+        }
+      ]
+    },
+    "bindings": [
+      {
+        "file": 0,
+        "kind": "SIMULATE",
+        "line": 3,
+        "source": "",
+        "targets": [
+          "scenarios/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "UNITS",
+        "line": 2,
+        "source": "",
+        "targets": [
+          "units/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "PART",
+        "line": 3,
+        "source": "1",
+        "targets": [
+          "bodies/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 4,
+        "source": "1",
+        "targets": [
+          "markers/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 5,
+        "source": "5",
+        "targets": [
+          "markerLoads/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 8,
+        "source": "101",
+        "targets": [
+          "markers/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 10,
+        "source": "102",
+        "targets": [
+          "markers/2"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 12,
+        "source": "103",
+        "targets": [
+          "markers/3"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 14,
+        "source": "104",
+        "targets": [
+          "markers/4"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 16,
+        "source": "105",
+        "targets": [
+          "markers/5"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 18,
+        "source": "106",
+        "targets": [
+          "markers/6"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 20,
+        "source": "107",
+        "targets": [
+          "markers/7"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 22,
+        "source": "108",
+        "targets": [
+          "markers/8"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "PART",
+        "line": 23,
+        "source": "2",
+        "targets": [
+          "bodies/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 24,
+        "source": "2",
+        "targets": [
+          "markers/9"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 27,
+        "source": "109",
+        "targets": [
+          "markers/10"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 29,
+        "source": "110",
+        "targets": [
+          "markers/11"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 31,
+        "source": "111",
+        "targets": [
+          "markers/12"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 33,
+        "source": "112",
+        "targets": [
+          "markers/13"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "PART",
+        "line": 34,
+        "source": "3",
+        "targets": [
+          "bodies/2"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 35,
+        "source": "3",
+        "targets": [
+          "markers/14"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 38,
+        "source": "113",
+        "targets": [
+          "markers/15"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 40,
+        "source": "114",
+        "targets": [
+          "markers/16"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 42,
+        "source": "115",
+        "targets": [
+          "markers/17"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "PART",
+        "line": 43,
+        "source": "4",
+        "targets": [
+          "bodies/3"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 44,
+        "source": "4",
+        "targets": [
+          "markers/18"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 46,
+        "source": "116",
+        "targets": [
+          "markers/19"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 48,
+        "source": "117",
+        "targets": [
+          "markers/20"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 50,
+        "source": "118",
+        "targets": [
+          "markers/21"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 52,
+        "source": "119",
+        "targets": [
+          "markers/22"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 54,
+        "source": "120",
+        "targets": [
+          "markers/23"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 56,
+        "source": "1",
+        "targets": [
+          "shapes/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 58,
+        "source": "2",
+        "targets": [
+          "shapes/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 60,
+        "source": "3",
+        "targets": [
+          "shapes/2"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 62,
+        "source": "4",
+        "targets": [
+          "shapes/3"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 64,
+        "source": "5",
+        "targets": [
+          "shapes/4"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 66,
+        "source": "6",
+        "targets": [
+          "shapes/5"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 68,
+        "source": "7",
+        "targets": [
+          "shapes/6"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 70,
+        "source": "8",
+        "targets": [
+          "shapes/7"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 72,
+        "source": "9",
+        "targets": [
+          "shapes/8"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 74,
+        "source": "10",
+        "targets": [
+          "shapes/9"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 76,
+        "source": "11",
+        "targets": [
+          "shapes/10"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 78,
+        "source": "12",
+        "targets": [
+          "shapes/11"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 80,
+        "source": "13",
+        "targets": [
+          "shapes/12"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 82,
+        "source": "14",
+        "targets": [
+          "shapes/13"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 84,
+        "source": "15",
+        "targets": [
+          "shapes/14"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 86,
+        "source": "16",
+        "targets": [
+          "shapes/15"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 88,
+        "source": "17",
+        "targets": [
+          "shapes/16"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 90,
+        "source": "18",
+        "targets": [
+          "shapes/17"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 92,
+        "source": "19",
+        "targets": [
+          "shapes/18"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 94,
+        "source": "20",
+        "targets": [
+          "shapes/19"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "JOINT",
+        "line": 95,
+        "source": "1",
+        "targets": [
+          "joints/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "JOINT",
+        "line": 96,
+        "source": "2",
+        "targets": [
+          "joints/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "JOINT",
+        "line": 97,
+        "source": "3",
+        "targets": [
+          "joints/2"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "ARRAY",
+        "line": 98,
+        "source": "7",
+        "targets": [
+          "constantArrays/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "DIFF",
+        "line": 99,
+        "source": "9",
+        "targets": [
+          "sourceEquations/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "DIFF",
+        "line": 100,
+        "source": "10",
+        "targets": [
+          "sourceEquations/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "VFORCE",
+        "line": 101,
+        "source": "1",
+        "targets": [
+          "markerLoads/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "REQUEST",
+        "line": 107,
+        "source": "101",
+        "targets": [
+          "plantOutputs/0",
+          "plantOutputs/1",
+          "sourceRequests/0"
+        ],
+        "useSourceName": false
+      }
+    ],
+    "cableRoutes": [],
+    "constantArrays": [
+      {
+        "name": "常量数组 1",
+        "source": "7",
+        "values": [
+          8,
+          16
+        ]
+      }
+    ],
+    "designValues": [],
+    "differences": 4,
+    "files": [
+      {
+        "digest": "435b3a062135cb25334801c69d120e546ac0ab1a0f25240da93eef8cd16fa1ea",
+        "name": "guide.acf",
+        "version": ""
+      },
+      {
+        "digest": "d07dd7b71bbb1a4c35111f471f7bed108ea10a13e373f5084a9d7f50cf1ff5ad",
+        "name": "guide.adm",
+        "version": ""
+      }
+    ],
+    "format": "ACF",
+    "hasSourceScenario": true,
+    "model": "Guided follower with a massless force transmitter",
+    "origin": "guide.acf",
+    "shapes": [
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": -15.5
+        },
+        "dimensions": [
+          36,
+          18,
+          3
+        ],
+        "id": 0,
+        "kind": "BOX",
+        "name": "bed",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": -14,
+          "y": 0,
+          "z": 0
+        },
+        "dimensions": [
+          1.8,
+          1.8,
+          28
+        ],
+        "id": 1,
+        "kind": "CYLINDER",
+        "name": "left_post",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 14,
+          "y": 0,
+          "z": 0
+        },
+        "dimensions": [
+          1.8,
+          1.8,
+          28
+        ],
+        "id": 2,
+        "kind": "CYLINDER",
+        "name": "right_post",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": -14,
+          "y": 0,
+          "z": 14.9
+        },
+        "dimensions": [
+          3,
+          3,
+          1.8
+        ],
+        "id": 3,
+        "kind": "CYLINDER",
+        "name": "stop_L",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 14,
+          "y": 0,
+          "z": 14.9
+        },
+        "dimensions": [
+          3,
+          3,
+          1.8
+        ],
+        "id": 4,
+        "kind": "CYLINDER",
+        "name": "stop_R",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": -14,
+          "y": 0,
+          "z": -13.1
+        },
+        "dimensions": [
+          3,
+          3,
+          1.8
+        ],
+        "id": 5,
+        "kind": "CYLINDER",
+        "name": "foot_L",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 14,
+          "y": 0,
+          "z": -13.1
+        },
+        "dimensions": [
+          3,
+          3,
+          1.8
+        ],
+        "id": 6,
+        "kind": "CYLINDER",
+        "name": "foot_R",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": -12.5
+        },
+        "dimensions": [
+          7,
+          7,
+          3
+        ],
+        "id": 7,
+        "kind": "CYLINDER",
+        "name": "ram_seat",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": -6.5
+        },
+        "dimensions": [
+          23,
+          8,
+          3
+        ],
+        "id": 8,
+        "kind": "BOX",
+        "name": "lower_yoke",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": -14,
+          "y": 0,
+          "z": -6.5
+        },
+        "dimensions": [
+          3.6,
+          3.6,
+          5
+        ],
+        "id": 9,
+        "kind": "CYLINDER",
+        "name": "rod_L",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": 14,
+          "y": 0,
+          "z": -6.5
+        },
+        "dimensions": [
+          3.6,
+          3.6,
+          5
+        ],
+        "id": 10,
+        "kind": "CYLINDER",
+        "name": "rod_R",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": -9
+        },
+        "dimensions": [
+          5,
+          5,
+          2
+        ],
+        "id": 11,
+        "kind": "CYLINDER",
+        "name": "shoe",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 2,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": -4.4
+        },
+        "dimensions": [
+          5.4,
+          5.4,
+          1.2
+        ],
+        "id": 12,
+        "kind": "CYLINDER",
+        "name": "lower_seat",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 2,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "dimensions": [
+          2.3,
+          2.3,
+          7.6
+        ],
+        "id": 13,
+        "kind": "CYLINDER",
+        "name": "thrust_rod",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 2,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": 4.3999999999999995
+        },
+        "dimensions": [
+          5.4,
+          5.4,
+          1.2
+        ],
+        "id": 14,
+        "kind": "CYLINDER",
+        "name": "upper_seat",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 3,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": 6.5
+        },
+        "dimensions": [
+          23,
+          8,
+          3
+        ],
+        "id": 15,
+        "kind": "BOX",
+        "name": "upper_yoke",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 3,
+        "center": {
+          "x": -14,
+          "y": 0,
+          "z": 6.5
+        },
+        "dimensions": [
+          3.6,
+          3.6,
+          5
+        ],
+        "id": 16,
+        "kind": "CYLINDER",
+        "name": "collar_L",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 3,
+        "center": {
+          "x": 14,
+          "y": 0,
+          "z": 6.5
+        },
+        "dimensions": [
+          3.6,
+          3.6,
+          5
+        ],
+        "id": 17,
+        "kind": "CYLINDER",
+        "name": "collar_R",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 3,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": 9
+        },
+        "dimensions": [
+          6,
+          6,
+          2
+        ],
+        "id": 18,
+        "kind": "CYLINDER",
+        "name": "upper_cap",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 3,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": 11
+        },
+        "dimensions": [
+          3.4,
+          3.4,
+          2
+        ],
+        "id": 19,
+        "kind": "CYLINDER",
+        "name": "stud",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "sourceEquations": [
+      {
+        "constant": 4,
+        "derivative": 0,
+        "expression": "DIF(9)-4",
+        "name": "恒定状态 1",
+        "source": "9"
+      },
+      {
+        "expression": "WZ(2,1,1)",
+        "initial": "0",
+        "name": "测量状态 2",
+        "recordedOnly": true,
+        "source": "10"
+      }
+    ],
+    "sourceRequests": [
+      {
+        "axes": "",
+        "columns": [
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 1 · 测量 2",
+            "slot": 2,
+            "sourceId": 0,
+            "sourceType": "plantOutputs",
+            "unit": "mm",
+            "variable": "Value"
+          },
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 1 · 测量 3",
+            "slot": 3,
+            "sourceId": 1,
+            "sourceType": "plantOutputs",
+            "unit": "mm/s",
+            "variable": "Value"
+          },
+          {
+            "component": 2,
+            "end": "I",
+            "factor": -1,
+            "frame": "world",
+            "label": "测量 1 · 约束力 I Z",
+            "slot": 4,
+            "sourceId": 1,
+            "sourceType": "joints",
+            "unit": "N",
+            "variable": "ReactionForce"
+          },
+          {
+            "component": 2,
+            "end": "I",
+            "factor": -1,
+            "frame": "world",
+            "label": "测量 1 · 约束力 I Z · 固定副 3",
+            "slot": 6,
+            "sourceId": 2,
+            "sourceType": "joints",
+            "unit": "N",
+            "variable": "ReactionForce"
+          }
+        ],
+        "created": 2,
+        "fields": [
+          {
+            "expression": "DZ(2,1,1)",
+            "field": "F2"
+          },
+          {
+            "expression": "VZ(2,1,1)",
+            "field": "F3"
+          },
+          {
+            "expression": "JOINT(2,0,4,1)",
+            "field": "F4"
+          },
+          {
+            "expression": "JOINT(3,0,4,1)",
+            "field": "F6"
+          }
+        ],
+        "i": "",
+        "j": "",
+        "key": "101",
+        "name": "结果请求 1",
+        "requestId": 101,
+        "type": ""
+      }
+    ],
+    "units": {
+      "angleToRad": 1,
+      "forceToN": 1,
+      "lengthToMm": 1,
+      "massToKg": 1,
+      "timeToSeconds": 1
+    },
+    "version": 2,
+    "warnings": [
+      "未定义重力，本地方案不施加重力",
+      "导向部件保留原有零惯量，已选择二阶隐式积分和稀疏直接求解。请按最短运动周期核对步长"
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 0,
+        "inertia": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": true,
+        "mass": 0,
+        "name": "地面"
+      },
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 1,
+        "inertia": [
+          10,
+          10,
+          10,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 1,
+        "name": "部件 1"
+      },
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "constraintOnlyInertia": true,
+        "enabled": true,
+        "id": 2,
+        "inertia": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 0,
+        "name": "部件 2"
+      },
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "constraintOnlyInertia": true,
+        "enabled": true,
+        "id": 3,
+        "inertia": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 1,
+        "name": "部件 3"
+      }
+    ],
+    "joints": [
+      {
+        "actionBodyId": 1,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "id": 0,
+        "jointType": "Translational",
+        "name": "移动副 1",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "actionBodyId": 2,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 1,
+        "enabled": true,
+        "id": 1,
+        "jointType": "Fixed",
+        "name": "固定副 2",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "actionBodyId": 3,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 2,
+        "enabled": true,
+        "id": 2,
+        "jointType": "Fixed",
+        "name": "固定副 3",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "markerLoads": [
+      {
+        "axisMarkerId": 0,
+        "baseBodyId": 0,
+        "components": [
+          {
+            "expression": "0",
+            "inputs": []
+          },
+          {
+            "expression": "0",
+            "inputs": []
+          },
+          {
+            "expression": "(16)+(4)+(0)",
+            "inputs": []
+          },
+          {
+            "expression": "0",
+            "inputs": []
+          },
+          {
+            "expression": "0",
+            "inputs": []
+          },
+          {
+            "expression": "0",
+            "inputs": []
+          }
+        ],
+        "enabled": true,
+        "floatingName": "5",
+        "hasForce": true,
+        "hasTorque": false,
+        "id": 0,
+        "markerIId": 14,
+        "name": "矢量力 1"
+      }
+    ],
+    "markers": [
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 0,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "标记点 1",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 1,
+        "localPosition": {
+          "x": -18,
+          "y": -9,
+          "z": -17
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "bed_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 2,
+        "localPosition": {
+          "x": -14,
+          "y": 0,
+          "z": -14
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "left_post_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 3,
+        "localPosition": {
+          "x": 14,
+          "y": 0,
+          "z": -14
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "right_post_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 4,
+        "localPosition": {
+          "x": -14,
+          "y": 0,
+          "z": 14
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "stop_L_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 5,
+        "localPosition": {
+          "x": 14,
+          "y": 0,
+          "z": 14
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "stop_R_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 6,
+        "localPosition": {
+          "x": -14,
+          "y": 0,
+          "z": -14
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "foot_L_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 7,
+        "localPosition": {
+          "x": 14,
+          "y": 0,
+          "z": -14
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "foot_R_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 8,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": -14
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "ram_seat_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 9,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "标记点 10",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 10,
+        "localPosition": {
+          "x": -11.5,
+          "y": -4,
+          "z": -8
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "lower_yoke_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 11,
+        "localPosition": {
+          "x": -14,
+          "y": 0,
+          "z": -9
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "rod_L_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 12,
+        "localPosition": {
+          "x": 14,
+          "y": 0,
+          "z": -9
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "rod_R_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 13,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": -10
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "shoe_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 2,
+        "enabled": true,
+        "id": 14,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "标记点 15",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 2,
+        "enabled": true,
+        "id": 15,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": -5
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "lower_seat_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 2,
+        "enabled": true,
+        "id": 16,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": -3.8
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "thrust_rod_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 2,
+        "enabled": true,
+        "id": 17,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 3.8
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "upper_seat_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 3,
+        "enabled": true,
+        "id": 18,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "标记点 19",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 3,
+        "enabled": true,
+        "id": 19,
+        "localPosition": {
+          "x": -11.5,
+          "y": -4,
+          "z": 5
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "upper_yoke_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 3,
+        "enabled": true,
+        "id": 20,
+        "localPosition": {
+          "x": -14,
+          "y": 0,
+          "z": 4
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "collar_L_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 3,
+        "enabled": true,
+        "id": 21,
+        "localPosition": {
+          "x": 14,
+          "y": 0,
+          "z": 4
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "collar_R_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 3,
+        "enabled": true,
+        "id": 22,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 8
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "upper_cap_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 3,
+        "enabled": true,
+        "id": 23,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 10
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "stud_base",
+        "size": 6,
+        "visible": false
+      }
+    ],
+    "plantOutputs": [
+      {
+        "axisMarkerId": 0,
+        "enabled": true,
+        "frameMarkerId": -1,
+        "id": 0,
+        "markerIId": 9,
+        "markerJId": 0,
+        "name": "测量 1 · 测量 2",
+        "quantity": "DZ",
+        "source": "101",
+        "unit": "mm"
+      },
+      {
+        "axisMarkerId": 0,
+        "enabled": true,
+        "frameMarkerId": -1,
+        "id": 1,
+        "markerIId": 9,
+        "markerJId": 0,
+        "name": "测量 1 · 测量 3",
+        "quantity": "VZ",
+        "source": "101",
+        "unit": "mm/s"
+      }
+    ],
+    "scenarios": [
+      {
+        "analysisType": "Dynamic",
+        "curveRequests": [
+          {
+            "component": 0,
+            "id": 0,
+            "name": "测量 1 · 测量 2",
+            "sourceId": 0,
+            "sourceType": "plantOutputs",
+            "variable": "Value",
+            "visible": true
+          },
+          {
+            "component": 0,
+            "id": 1,
+            "name": "测量 1 · 测量 3",
+            "sourceId": 1,
+            "sourceType": "plantOutputs",
+            "variable": "Value",
+            "visible": true
+          }
+        ],
+        "enabled": true,
+        "endTime": 0.01,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "id": 0,
+        "integratorMaxIters": 30,
+        "integratorTol": 1e-09,
+        "integratorType": "NEWMARK",
+        "name": "导入工况",
+        "solverType": "SPARSE_QR",
+        "stepSize": 0.0001,
+        "usePreset": false
+      }
+    ]
+  }
+}

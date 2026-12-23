@@ -1,0 +1,4 @@
+obliqueField.adm
+obliqueField_run
+SIMULATE/DYNAMIC, END=0.01, DTOUT=0.00001
+STOP

@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "NativeMotionCables.h"
+#include "motion/fea/CableFlexibleContact.h"
 #include "NativeMotionStatics.h"
 #include "NativeCableDefaults.h"
 #include "motion/fea/CableLine.h"
@@ -779,6 +780,7 @@ struct PulleyWheelRef {
     int wrapSide = 1;
     bool keepWrap = false;
     double frictionCoeff = 0.0;
+    double slipTransitionMmS = 0.0;
 };
 
 } // namespace
@@ -793,9 +795,10 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
     int cableId = -1;
     bool capstanFriction = false;
     double freeLengthMm = 100.0;
-    NativeWinchCurve winch;
+    NativeWinchCurve winch,endWinch;
     double evaluationTime=0.;
     double stiffnessMNmm = 10000.0;
+    double installedSpanMm = 0., relaxedSpanMm = 0.;
     double dampingMNsMm = 100.0;
     double engagementWidthMm = 0.1;
 
@@ -938,14 +941,18 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
         const auto geom = PulleyPath::compute(pI,pJ,centers,axes,radii,sides,keepWrap,lastWrapRad,lastLifted);
         if (!geom.error.isEmpty())
             failCable(QStringLiteral("滑轮拉索 %1，%2").arg(cableId).arg(geom.error));
-        const auto payout=winch.at(seconds);
+        const auto startPay=winch.at(seconds);
+        const auto endPay=endWinch.at(seconds);
+        const NativeWinchCurve::Sample payout{startPay.payoutMm+endPay.payoutMm,startPay.speedMmS+endPay.speedMmS};
         const double freeLength=freeLengthMm+payout.payoutMm;
         if (!(freeLength>1.e-3) || !std::isfinite(freeLength) || !std::isfinite(payout.speedMmS))
             failCable(QStringLiteral("滑轮拉索 %1 在 %2 s 的自由长度或放绳速度无效。").arg(cableId).arg(seconds));
         const double extension = geom.totalLengthMm - freeLength;
         // 仅计入仍与绳接触的轮。每跨速率包含两个切点在轮面内的相对运动。
-        double totalRate=0.;
-        std::vector<double> spanRates;
+        const bool distribute=installedSpanMm>0. && capstanFriction;
+        double totalRate=0.,straightLength=0.,straightRate=0.;
+        std::vector<double> spanRates,straightRates;
+        if (distribute) straightRates.reserve(geom.spans.size());
         spanRates.reserve(geom.spans.size());
         const motion::MotionVector<> zero(0.,0.,0.);
         for (const auto& s : geom.spans) {
@@ -955,47 +962,63 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
             const double rate=s.rate(v0,v1,l<0?zero:wheelOmega[l],r>=nP?zero:wheelOmega[r]);
             spanRates.push_back(rate);
             totalRate+=rate;
+            if (distribute) {
+                straightLength+=s.length;
+                straightRates.push_back(s.straightRate(v0,v1,l<0?zero:wheelOmega[l],r>=nP?zero:wheelOmega[r]));
+                straightRate+=straightRates.back();
+            }
         }
 
         const double stretchRate=totalRate-payout.speedMmS;
-        double baseTensionMN = 0.0;
+        double baseTensionMN = 0.0, elasticMN = 0.0;
         if (extension > 0.0) {
             double engage = 1.0;
             if (engagementWidthMm > 1e-12 && extension < engagementWidthMm) {
                 const double r = std::clamp(extension / engagementWidthMm, 0.0, 1.0);
                 engage = r * r * (3.0 - 2.0 * r);
             }
-            const double elasticMN = stiffnessMNmm * extension;
+            // 等效直段采用当前长度定义应变。线性输入沿用原来的常刚度。
+            elasticMN = stiffnessMNmm * extension;
+            if (installedSpanMm>0.)
+                elasticMN *= installedSpanMm/(relaxedSpanMm+extension);
             const double dampMN = dampingMNsMm * stretchRate * engage;
             baseTensionMN = std::max(0.0, elasticMN + dampMN);
         }
 
-        // 单弹簧近似。按当前弧长分配总伸长率，分界取每个包角的中点。
-        // 滑差与张力平均使用同一组权重，使端口功率与弹性、阻尼和轮面耗散平衡。
-        // 在直跨中插入无摩擦的共线支点，不能改变下游的滑差或张力。
+        // 新建等效绳只把直段计入轴向柔度。第 i 跨的伸长 xᵢ=x·lᵢ/S，
+        // S 是正在承载的直段总长。对份额本身也求导，否则换向时轮速会偏大。
+        // 既有常刚度绳沿用每跨加相邻半包角的分配方式。
+        const double sumLength=distribute?straightLength:geom.totalLengthMm;
+        const double strain=distribute?std::max(0.,extension)/sumLength:0.;
         std::vector<double> slip(nP,0.);
         const auto halfArc = [&](int i) {
             return i>=0 && i<nP ? 0.5*radii[i]*geom.wrapAngleRad[i] : 0.;
         };
         const auto shareLength = [&](const PulleyPath::Span& span) {
-            return span.length+halfArc(span.left)+halfArc(span.right);
+            return distribute?span.length:span.length+halfArc(span.left)+halfArc(span.right);
         };
-        double sumRate=0., station=0.;
+        double sumRate=0., station=0., stationRate=0.;
         for (size_t k=0;k+1<geom.spans.size();++k) {
             const auto& span=geom.spans[k];
             station+=shareLength(span);
             sumRate+=spanRates[k];
-            // 首端流入的无应力长度先进入第一跨。末端不收放，故末跨出口的相对速率为零。
-            slip[span.right]=payout.speedMmS+stretchRate*(station/geom.totalLengthMm)-sumRate;
+            // 相对流入速度从首端开始累积，末端放绳沿反向流入。两端等量反向时仍有绳速。
+            const double fraction=station/sumLength;
+            if (distribute) stationRate+=straightRates[k];
+            slip[span.right]=startPay.speedMmS+stretchRate*fraction-sumRate+
+                strain*(stationRate-fraction*straightRate);
         }
         std::vector<double> spanTensionMN(nP + 1, baseTensionMN);
         if (capstanFriction && baseTensionMN > 0.0 && nP > 0) {
             // 对数域递推，避免多轮连乘溢出。正滑差对应出口侧张力较大。
             std::vector<double> logWeight(nP + 1, 0.0);
-            constexpr double velocityScale = 2.0; // mm/s
             for (int i = 0; i < nP; ++i) {
-                const double exponent = std::max(0.0, muList[i]) * geom.wrapAngleRad[i]
-                                      * std::tanh(slip[i] / velocityScale);
+                // 导入时给出的是达到全摩擦的滑移速度，在零点和两端之间采用光滑的奇三次函数。
+                // 没有规定过渡速度的既有模型沿用原有的双曲正切规律。
+                const double limit=pulleys[i].slipTransitionMmS;
+                const double ratio=limit>0. ? std::clamp(slip[i]/limit,-1.,1.) : 0.;
+                const double blend=limit>0. ? ratio*(1.5-.5*ratio*ratio) : std::tanh(slip[i]/2.);
+                const double exponent = std::max(0.0, muList[i]) * geom.wrapAngleRad[i] * blend;
                 logWeight[i + 1] = logWeight[i] + exponent;
                 if (!std::isfinite(logWeight[i + 1]))
                     failCable(QStringLiteral("滑轮 %1 的摩擦参数超出计算范围。").arg(i+1));
@@ -1006,7 +1029,7 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
                 spanTensionMN[s] = std::exp(logWeight[s] - top);
             }
             for (const auto& span : geom.spans) sum += shareLength(span)*spanTensionMN[span.left+1];
-            const double scale = baseTensionMN * geom.totalLengthMm / sum;
+            const double scale = baseTensionMN * sumLength / sum;
             for (auto& tension : spanTensionMN)
                 tension *= scale;
         }
@@ -1032,13 +1055,15 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
         for (const auto& s : geom.spans) {
             const int l=s.left, r=s.right;
             const double tension=spanTensionMN[l+1];
-            const auto f=s.gradient*tension;
+            // 伸长份额变化带来的构形力。其功率为 x/S·Σ(Tᵢ−T均)·l̇ᵢ，
+            // 与滑移耗散中的附加项抵消。纯轮轴扭矩仍为半径乘张力差。
+            const double transport=strain*(tension-baseTensionMN);
+            const auto f=s.gradient*tension-s.straightGradient*transport;
             if (l<0) {
                 addWorldForceOnSlot(anchorI.slot,s.start,f,zero);
                 forceOnI+=f;
             } else {
-                const auto couple=s.coupleL*tension;
-                addWorldForceOnSlot(pulleys[l].slot,s.start,f,couple);
+                const auto couple=s.coupleL*tension-s.straightCoupleL*transport;
                 forceOnPulley[l]+=f;
                 momentOnPulley[l]+=Vcross(s.start-centers[l],f)+couple;
             }
@@ -1046,13 +1071,23 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
                 addWorldForceOnSlot(anchorJ.slot,s.end,-f,zero);
                 forceOnJ-=f;
             } else {
-                const auto couple=s.coupleR*tension;
-                addWorldForceOnSlot(pulleys[r].slot,s.end,-f,couple);
+                const auto couple=s.coupleR*tension-s.straightCoupleR*transport;
                 forceOnPulley[r]-=f;
                 momentOnPulley[r]+=Vcross(s.end-centers[r],-f)+couple;
             }
         }
 
+        // 圆槽绕自身轴旋转不改变总绳长。两切点各自的轴向力矩为 ±RT，
+        // 先在轮心合力，再以张力差求轴向力矩，可避免等张力时相减的舍入误差
+        // 被静力差分放大。保留偏斜跨的横向力偶以及轮心相对质心的力臂。
+        for (int i=0; i<nP; ++i) {
+            if (geom.lifted[i]) continue;
+            const auto axis=axes[i].GetNormalized()*(sides[i]<0 ? -1. : 1.);
+            const double torque=radii[i]*(spanTensionMN[i+1]-spanTensionMN[i]);
+            auto& moment=momentOnPulley[i];
+            moment+=axis*(torque-axis.Dot(moment));
+            addWorldForceOnSlot(pulleys[i].slot,centers[i],forceOnPulley[i],moment);
+        }
         if (recordTelemetry) {
             double maxTN = 0.0;
             double minTN = std::numeric_limits<double>::infinity();
@@ -1094,10 +1129,17 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
             lastLengthRateMmS=totalRate;
             const double stretched=std::max(0.,extension);
             lastElasticEnergyJ=.5e-6*stiffnessMNmm*stretched*stretched;
-            lastDampingLossW=(baseTensionMN-stiffnessMNmm*stretched)*stretchRate*1.e-6;
+            if (installedSpanMm>0.) {
+                // U 为弹力对伸长的积分。小伸长时用级数避免 x−ln(1+x) 两数相消。
+                const double x=stretched/relaxedSpanMm;
+                const double work=x<1.e-4?x*x*(.5-x*(1./3.-x*.25)):x-std::log1p(x);
+                lastElasticEnergyJ=1.e-6*stiffnessMNmm*installedSpanMm*relaxedSpanMm*work;
+            }
+            lastDampingLossW=(baseTensionMN-elasticMN)*stretchRate*1.e-6;
             lastPayout=payout;
-            // 卷筒向拉索输入功率为正，收绳时由第一跨张力做功。
-            lastWinchPowerW=-lastSpanTensionN.front()*payout.speedMmS*.001;
+            // 收绳时卷筒向拉索输入正功率。摩擦使首末跨张力不等，分别计算两端做功。
+            lastWinchPowerW=-(lastSpanTensionN.front()*startPay.speedMmS+
+                              lastSpanTensionN.back()*endPay.speedMmS)*.001;
             lastCenterlinePoints.clear();
             lastPointStressMPa.clear();
             const double invArea = (areaMm2 > 0.) ? (1.0 / areaMm2) : 0.0;
@@ -1117,6 +1159,7 @@ namespace {
 using CableSurfaceCache = std::map<int, std::shared_ptr<const NativeCableSurface>>;
 
 void collectCableContactTargets(NativeCableContactSet& handler, CableSurfaceCache& surfaces,
+                                motion::fea::CableFlexibleContact::Targets& elastic,
                                 NativeMotionSystem& system, const NativeMotionInput& input,
                                 const QJsonObject& cableDef)
 {
@@ -1125,6 +1168,11 @@ void collectCableContactTargets(NativeCableContactSet& handler, CableSurfaceCach
     std::set<int> added;
     auto consider = [&](int bid) {
         if (!added.insert(bid).second || !cableUsesContactBody(cableDef, bid)) return;
+        auto deformable=system.flexibleSurfaces.find(bid);
+        if (deformable!=system.flexibleSurfaces.end()) {
+            elastic.push_back(deformable->second);
+            return;
+        }
         const auto it = system.nativeBodies.find(bid);
         const auto body = it == system.nativeBodies.end() ? nullptr : it->second;
         if (!body ||
@@ -1140,10 +1188,11 @@ void collectCableContactTargets(NativeCableContactSet& handler, CableSurfaceCach
     };
     if (explicitIds.isEmpty()) {
         for (const auto& item : system.nativeBodies) consider(item.first);
+        for (const auto& item : system.flexibleSurfaces) consider(item.first);
     } else {
         for (const auto& v : explicitIds) consider(v.toInt(-1));
     }
-    if (handler.targets.empty())
+    if (handler.targets.empty() && elastic.empty())
         failCable(QStringLiteral("柔性线缆 %1 未找到可接触的实体，请选择有几何的非夹具运动体，或关闭接触。").arg(id));
 }
 
@@ -1405,6 +1454,17 @@ void buildNativeCables(NativeMotionSystem& system,
     bool hasFlexCable = false;
     CableSurfaceCache surfaces;
     const auto harnessLines=input.document.collection("flexibleCables");
+    // 每条线缆只有 2 至 64 个单元。小网格的并行原子求和会改变末位舍入，
+    // 在分段驱动的换向时刻可引起隐式积分器走不同的迭代分支。固定装配顺序，
+    // 保持碰撞、矩阵求解线程与模型参数不变。
+    int lineElements=0;
+    for (const auto& v:harnessLines) {
+        const auto cable=v.toObject();
+        if (cable.value("enabled").toBool(true))
+            lineElements+=std::clamp(cable.value("elementCount").toInt(10),2,64);
+    }
+    if (lineElements>0 && lineElements<=256 && system.GetNumThreadsMotion()>1)
+        system.SetNumThreads(1,system.GetNumthreadsCollision(),system.GetNumthreadsEigen());
     const auto issue=Harness::issue(harnessLines,input.document.collection("bodies"));
     if (!issue.isEmpty()) failCable(issue);
 
@@ -1443,7 +1503,10 @@ void buildNativeCables(NativeMotionSystem& system,
                     .arg(id).arg(waypoint < 0 ? (node == 0 ? QStringLiteral("首端") : QStringLiteral("尾端"))
                                                : QStringLiteral("路径点 %1 ").arg(waypoint + 1)));
         }
-        // 自由节点球与指定刚体表面接触。
+        motion::fea::CableFlexibleContact::Targets elastic;
+        NativeCableContactParameters material;
+        size_t rigidTargets=0;
+        // 按目标体的实际表示分流，夹具、节点和初始弦长规则保持一致。
         if (o.value("contactEnabled").toBool(false)) {
             const double cRad = o.value("contactRadius").toDouble(props.visualRadiusMm);
             const auto method=o.value("contactMethod");
@@ -1469,7 +1532,13 @@ void buildNativeCables(NativeMotionSystem& system,
             if (!(speed>0.)) failCable(QStringLiteral("柔性线缆 %1 的摩擦过渡速度须大于零。").arg(id));
             data.contact=std::make_shared<NativeCableContactSet>();
             data.contact->params={cRad,cKn,cGn,depth,cMu,speed,spacing};
-            collectCableContactTargets(*data.contact,surfaces,system,input,o);
+            collectCableContactTargets(*data.contact,surfaces,elastic,system,input,o);
+            material=data.contact->params;
+            rigidTargets=data.contact->targets.size();
+            if (!elastic.empty()) {
+                if (cableStartsInEquilibrium(o)) failCable(QStringLiteral("线缆 %1 的自重平衡请先关闭接触，或改用安装位置起算。").arg(id));
+                if (!rigidTargets) data.contact.reset();
+            }
         }
         try {
             if (cableStartsInEquilibrium(o)) {
@@ -1491,6 +1560,10 @@ void buildNativeCables(NativeMotionSystem& system,
                 rt.equilibriumStart=std::make_shared<motion::fea::CableLineState>(std::move(start.equilibrium.state));
             } else {
                 rt.line=motion::fea::MotionCableLine::Install(system,data);
+            }
+            if (!elastic.empty()) {
+                rt.flexibleContact=std::make_shared<motion::fea::CableFlexibleContact>();
+                rt.flexibleContact->attach(system,std::to_string(id),*rt.line,data.nodesMm,material,elastic,rigidTargets);
             }
             motion::fea::registerCableOutput(system,rt.line,std::to_string(id));
         } catch (const std::exception& error) {
@@ -1555,6 +1628,9 @@ void buildNativeCables(NativeMotionSystem& system,
             ref.wrapSide = po.value("wrapSide").toInt(1) >= 0 ? 1 : -1;
             ref.keepWrap = po.value("keepWrap").toBool(false);
             ref.frictionCoeff = std::max(0.0, po.value("frictionCoeff").toDouble(0.0));
+            ref.slipTransitionMmS=po.value("slipTransitionMmS").toDouble(0.);
+            if (ref.slipTransitionMmS<0. || !std::isfinite(ref.slipTransitionMmS))
+                failCable(QStringLiteral("请检查滑轮的摩擦过渡速度。"));
             wheels.push_back(std::move(ref));
         }
 
@@ -1598,11 +1674,23 @@ void buildNativeCables(NativeMotionSystem& system,
                 failCable(QStringLiteral("滑轮拉索 %1 初始预张力 %2 N 过大，导致无应力自由长非正。").arg(id).arg(preloadN));
         }
 
+        if (o.value("axialLaw").toString()=="CurrentSpan") {
+            // 直段串联，初始包角部分只参与几何绳长。滑移及卷筒只移动伸长原点，
+            // 保留同一储能函数，保证绳端功率、卷筒功率和耗散收支一致。
+            for (const auto& span:initial.spans) load->installedSpanMm+=span.length;
+            load->relaxedSpanMm=load->installedSpanMm+load->freeLengthMm-initTotalLen;
+            if (!(load->installedSpanMm>1.e-6 && load->relaxedSpanMm>1.e-6))
+                failCable(QStringLiteral("滑轮拉索 %1 的无应力直段长度非正，请减小初张力或增大自由长度。").arg(id));
+        }
         const auto curveIssue=o.value("winchPayoutEnabled").toBool(true)
             ? load->winch.configure(o) : QString{};
         if (!curveIssue.isEmpty())
             failCable(QStringLiteral("滑轮拉索 %1，%2").arg(id).arg(curveIssue));
-        if (load->freeLengthMm+load->winch.minimumPayout()<=1.e-3)
+        const auto endIssue=o.value("endWinchPayoutEnabled").toBool(true)
+            ? load->endWinch.configure(o,true) : QString{};
+        if (!endIssue.isEmpty())
+            failCable(QStringLiteral("滑轮拉索 %1 末端，%2").arg(id).arg(endIssue));
+        if (load->freeLengthMm+load->winch.minimumPayout()+load->endWinch.minimumPayout()<=1.e-3)
             failCable(QStringLiteral("滑轮拉索 %1 的最大收绳量达到初始自由长度 %2 mm。请减少收绳量。")
                         .arg(id).arg(load->freeLengthMm,0,'g',10));
 
@@ -1646,6 +1734,7 @@ void sampleNativeCables(NativeMotionSystem& system, double time)
         motion::fea::CableLineState state;
         try {
             static_cast<motion::fea::CableLineOutput&>(rec)=rt.line->Sample(time,&state);
+            if (rt.flexibleContact) rt.flexibleContact->accumulate(rec.contact);
             if (rt.harness) rec.harness=rt.harness->sample();
         } catch (const std::exception& error) {
             failCable(QStringLiteral("柔性线缆 %1，%2").arg(rt.id).arg(QString::fromUtf8(error.what())));
@@ -1838,7 +1927,7 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
                 chMaxS.values.push_back(r.maxEquivalentStressMPa);
             chEndTI.values.push_back(r.endTensionIN);
             chEndTJ.values.push_back(r.endTensionJN);
-            if (rt.line->HasContact()) {
+            if (rt.line->HasContact() || rt.flexibleContact) {
                 const auto& c = r.contact;
                 reaction.values.insert(reaction.values.end(), c.resultantN.begin(), c.resultantN.end());
                 normal.values.push_back(c.normalN);
@@ -1881,7 +1970,7 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
         if (!chMaxS.values.empty()) result.channels.push_back(std::move(chMaxS));
         result.channels.push_back(std::move(chEndTI));
         result.channels.push_back(std::move(chEndTJ));
-        if (rt.line->HasContact()) {
+        if (rt.line->HasContact() || rt.flexibleContact) {
             result.channels.push_back(std::move(reaction));
             result.channels.push_back(std::move(normal));
             result.channels.push_back(std::move(tangent));
@@ -1951,11 +2040,17 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
         chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CableDampingLoss"),QStringLiteral("W"),1,{}});
         chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CableFreeLength"),QStringLiteral("mm"),1,{}});
         chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CableExtensionRate"),QStringLiteral("mm/s"),1,{}});
-        const bool paysOut=!rt.load->winch.empty();
+        const bool byEnd=!rt.load->endWinch.empty();
+        const bool paysOut=!rt.load->winch.empty() || byEnd;
         if (paysOut) {
             chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CablePayout"),QStringLiteral("mm"),1,{}});
             chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CablePayoutRate"),QStringLiteral("mm/s"),1,{}});
             chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("WinchPower"),QStringLiteral("W"),1,{}});
+            if (byEnd) for (const auto& side:{QStringLiteral("I"),QStringLiteral("J")}) {
+                chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,"CablePayout"+side,QStringLiteral("mm"),1,{}});
+                chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,"CablePayoutRate"+side,QStringLiteral("mm/s"),1,{}});
+                chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,"WinchPower"+side,QStringLiteral("W"),1,{}});
+            }
         }
 
         RigidFlexResult meshRes;
@@ -2004,6 +2099,13 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
                 chPulleys[dst++].values.push_back(r.payoutMm);
                 chPulleys[dst++].values.push_back(r.payoutRateMmS);
                 chPulleys[dst++].values.push_back(r.winchPowerW);
+                if (byEnd) for (bool end:{false,true}) {
+                    const auto pay=(end?rt.load->endWinch:rt.load->winch).at(r.timeS);
+                    const double tension=end?r.spanTensionN.back():r.spanTensionN.front();
+                    chPulleys[dst++].values.push_back(pay.payoutMm);
+                    chPulleys[dst++].values.push_back(pay.speedMmS);
+                    chPulleys[dst++].values.push_back(-.001*tension*pay.speedMmS);
+                }
             }
             if (!r.vertexPositions.empty())
                 meshRes.nodePositions.push_back(r.vertexPositions);

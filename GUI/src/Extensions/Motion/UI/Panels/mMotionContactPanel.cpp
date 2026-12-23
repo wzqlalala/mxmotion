@@ -1,5 +1,9 @@
 #include "mMotionContactPanel.h"
 #include "MotionJsonBridge.h"
+#include "MotionBodyCombo.h"
+#include "NativeFlexContact.h"
+#include "../MotionFlexContactFields.h"
+#include <QScopedValueRollback>
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
 #include "MotionVelocityCurveForce.h"
@@ -53,22 +57,6 @@ namespace MechMainWindow
         //获取当前视口的数据
         m_mainLayout = new QVBoxLayout(this);
 
-        auto makePickBtn = [](const QString& iconPath, const QString& tip) {
-            QToolButton* b = new QToolButton();
-            b->setIcon(QIcon(iconPath));
-            b->setToolTip(tip);
-            b->setFixedWidth(30);
-            return b;
-            };
-
-        auto makeSpinBox = [](double min, double max, int decimals) {
-            QDoubleSpinBox* spb = new QDoubleSpinBox();
-            spb->setRange(min, max);
-            spb->setDecimals(decimals);
-            spb->setButtonSymbols(QAbstractSpinBox::NoButtons);
-            return spb;
-            };
-
         // ==================== 1. 基础信息层 ====================
         FoldSection* foldBasic = new FoldSection("基础信息", this);foldBasic->setParent(nullptr);
 
@@ -78,17 +66,27 @@ namespace MechMainWindow
         //m_mainLayout->addWidget(foldBasic);
 
         // ==================== 2. 接触对象层 ====================
-        FoldSection* foldBodies = new FoldSection("接触对象", this);
+        m_foldBodies = new FoldSection("接触对象", this);
 
-        m_cmbActionBody = new QComboBox();
+        m_cmbActionBody = new MxMotionUi::MotionBodyCombo();
         MxMotionExt::makeComboCompactShrinkable(m_cmbActionBody, 4);
-        foldBodies->addRow(new PanelLabel("动作体:"), m_cmbActionBody);
+        m_foldBodies->addRow(new PanelLabel("动作体:"), m_cmbActionBody);
 
-        m_cmbBaseBody = new QComboBox();
+        m_cmbBaseBody = new MxMotionUi::MotionBodyCombo();
         MxMotionExt::makeComboCompactShrinkable(m_cmbBaseBody, 4);
-        foldBodies->addRow(new PanelLabel("基本体:"), m_cmbBaseBody);
+        m_foldBodies->addRow(new PanelLabel("基本体:"), m_cmbBaseBody);
 
-        m_mainLayout->addWidget(foldBodies);
+        m_cmbFlexSampling = new QComboBox(m_foldBodies);
+        MxMotionUi::initSurfaceSampling(m_cmbFlexSampling);
+        MxMotionExt::makeComboCompactShrinkable(m_cmbFlexSampling, 4);
+        m_foldBodies->addRow(QStringLiteral("表面采样:"), m_cmbFlexSampling);
+        m_contactIssue = new QLabel(m_foldBodies);
+        m_contactIssue->setWordWrap(true);
+        m_contactIssue->setTextFormat(Qt::PlainText);
+        m_contactIssue->setObjectName(QStringLiteral("MotionContactIssue"));
+        m_foldBodies->addRow(m_contactIssue);
+        m_foldBodies->setRowVisible(m_contactIssue, false);
+        m_mainLayout->addWidget(m_foldBodies);
 
         // ==================== 3. 基本参数层 ====================
         FoldSection* foldParams = new FoldSection("基本参数", this);
@@ -101,7 +99,6 @@ namespace MechMainWindow
         m_spbForceExponent = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbForceExponent->setExpression("1.5");
         // IMPACT 力律指数：法向力 F = K*δ^指数 - 阻尼项；默认 Hertz 指数 1.5
-        m_spbForceExponent->setToolTip(QStringLiteral("IMPACT 法向力指数：F = K·δ^n，默认 Hertz 接触指数 1.5"));
         foldParams->addRow(new PanelLabel("力指数:"), m_spbForceExponent);
 
         m_spbMaterialDamping = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
@@ -112,27 +109,34 @@ namespace MechMainWindow
         m_spbPenetrationDepth = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbPenetrationDepth->setExpression("0.1");
         m_spbPenetrationDepth->setUnit(QStringLiteral("mm"));
-        m_spbPenetrationDepth->setToolTip(QStringLiteral(
-            "阻尼达到全值的穿透深度（IMPACT 接触阻尼过渡深度），非零力死区；默认 0.1 mm"));
-        foldParams->addRow(new PanelLabel("穿透深度:"), m_spbPenetrationDepth);
+        foldParams->addRow(new PanelLabel("阻尼渐入深度:"), m_spbPenetrationDepth);
 
         m_mainLayout->addWidget(foldParams);
 
-        // ==================== 4. 摩擦参数层（对标 NX/Adams 基本参数流） ====================
-        FoldSection* foldFriction = new FoldSection("库仑摩擦", this);
+        // ==================== 4. 摩擦参数层 ====================
+        m_foldFriction = new FoldSection("库仑摩擦", this);
 
         m_chkFrictionEnabled = new QCheckBox("启用摩擦");
-        foldFriction->addRow(new PanelLabel("摩擦开关:"), m_chkFrictionEnabled);
+        m_foldFriction->addRow(new PanelLabel("摩擦开关:"), m_chkFrictionEnabled);
 
         m_spbStaticFriction = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbStaticFriction->setExpression("0");
-        foldFriction->addRow(new PanelLabel("静摩擦系数:"), m_spbStaticFriction);
+        m_foldFriction->addRow(new PanelLabel("静摩擦系数:"), m_spbStaticFriction);
 
         m_spbDynamicFriction = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbDynamicFriction->setExpression("0");
-        foldFriction->addRow(new PanelLabel("动摩擦系数:"), m_spbDynamicFriction);
+        m_foldFriction->addRow(new PanelLabel("动摩擦系数:"), m_spbDynamicFriction);
 
-        m_mainLayout->addWidget(foldFriction);
+        m_stictionSpeed = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
+        m_slidingSpeed = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
+        for (auto* edit : {m_stictionSpeed, m_slidingSpeed})
+            edit->setUnit(QStringLiteral("mm/s"));
+        m_foldFriction->addRow(QStringLiteral("静摩擦速度:"), m_stictionSpeed);
+        m_foldFriction->addRow(QStringLiteral("动摩擦速度:"), m_slidingSpeed);
+        m_chkFrictionEnabled->setObjectName(QStringLiteral("MotionContactFriction"));
+        MxMotionUi::describeContactLaw(m_spbStiffness, m_spbForceExponent, m_spbPenetrationDepth,
+                                       m_stictionSpeed, m_slidingSpeed);
+        m_mainLayout->addWidget(m_foldFriction);
 
         // ==================== 4.5 前处理支撑刚度/阻尼曲线层（未启用时默认折叠） ====================
         m_foldContactCurve = new FoldSection("前处理支撑刚度/阻尼曲线", this);
@@ -225,11 +229,6 @@ namespace MechMainWindow
         m_cmbGeometryMode->addItem(QStringLiteral("自动匹配"), static_cast<int>(MotionContactGeometryMode::Auto));
         m_cmbGeometryMode->addItem(QStringLiteral("精确曲面网格"), static_cast<int>(MotionContactGeometryMode::ExactMesh));
         m_cmbGeometryMode->addItem(QStringLiteral("仅凸包"), static_cast<int>(MotionContactGeometryMode::ConvexHull));
-        m_cmbGeometryMode->setToolTip(QStringLiteral(
-            "自动（推荐）：固定/接地体自动保留精确非凸表面（BVH），运动体按零件自动判别凸/凹形——"
-            "凸零件直建实心凸包，明显凹零件自动分层凸棱柱或实心凸分解（带缓存），兼顾精度、防卡穿透与速度；\n"
-            "精确曲面网格：双方均按离散三角面片处理（高速深穿透冲击慎用）；\n"
-            "仅凸包（快速近似）：双方均按各零件独立凸包近似。"));
         MxMotionExt::makeComboCompactShrinkable(m_cmbGeometryMode, 4);
         m_foldAdvanced->addRow(new PanelLabel("几何接触模式:"), m_cmbGeometryMode);
 
@@ -305,59 +304,68 @@ namespace MechMainWindow
             if (m_motionContactData) m_motionContactData->setContactType(static_cast<MechMotionData::MotionContactType>(index));
             });
 
-        // 2. 动作体切换
-        connect(m_cmbActionBody, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-            if (!m_motionContactData) return;
-            int bodyId = m_cmbActionBody->itemData(index).toInt();
-            mMotionRefMap::set(Physical_MotionContact, m_motionContactData->getId(), Physical_MotionBody, MapRelation_MotionActionBody, bodyId);
-            highlightBody(bodyId, std::string("contactBodyAction"), mMotionPanelColors::bodyA());
-            // 写数据后刷新树状态，消除"未选择作用体"的过期警告
-            emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionContactSig(false, m_motionContactData->getId());
+        // 更换采样侧不会改变作用与反作用的方向。
+        auto bindBody = [this](QComboBox* box, QComboBox* other, bool action) {
+            connect(box, qOverload<int>(&QComboBox::currentIndexChanged), this, [=](int index) {
+                if (!m_motionContactData || m_readingContact || index < 0) return;
+                const int id = m_motionContactData->getId();
+                const int bodyId = box->itemData(index).toInt();
+                const auto relation = action ? MapRelation_MotionActionBody : MapRelation_MotionBaseBody;
+                if (bodyId >= 0 && bodyId == other->currentData().toInt()) {
+                    const int old = mMotionRefMap::get(Physical_MotionContact, id, Physical_MotionBody, relation);
+                    const QSignalBlocker guard(box);
+                    box->setCurrentIndex(qMax(0, box->findData(old)));
+                    showContactIssue(QStringLiteral("动作体和基本体须为不同的运动体。"));
+                    return;
+                }
+                mMotionRefMap::set(Physical_MotionContact, id, Physical_MotionBody, relation, bodyId);
+                highlightBody(bodyId, action ? "contactBodyAction" : "contactBodyBase",
+                              action ? mMotionPanelColors::bodyA() : mMotionPanelColors::bodyB());
+                notifyContactChange();
             });
+        };
+        bindBody(m_cmbActionBody, m_cmbBaseBody, true);
+        bindBody(m_cmbBaseBody, m_cmbActionBody, false);
+        connect(m_cmbGeometryMode, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+            if (!m_motionContactData || m_readingContact || index < 0) return;
+            m_motionContactData->setGeometryMode(static_cast<MotionContactGeometryMode>(
+                m_cmbGeometryMode->itemData(index).toInt()));
+            notifyContactChange();
+        });
+        connect(m_cmbFlexSampling, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this](int) { saveSurfaceSettings(); });
+        for (auto* edit : {m_stictionSpeed, m_slidingSpeed})
+            connect(edit, &QLineEdit::editingFinished, this, [this] { saveSurfaceSettings(); });
 
-        // 2.5 几何接触模式切换（高级参数：自动 / 精确曲面网格 / 仅凸包）
-        connect(m_cmbGeometryMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-            if (!m_motionContactData) return;
-            const auto mode = static_cast<MechMotionData::MotionContactGeometryMode>(
-                m_cmbGeometryMode->itemData(index).toInt());
-            m_motionContactData->setGeometryMode(mode);
+        auto bindNumber = [this](MxFunctions::mCalcLineEdit* edit, bool positive, auto get, auto set) {
+            connect(edit, &QLineEdit::editingFinished, this, [=] {
+                if (!m_motionContactData || m_readingContact) return;
+                const double old = (m_motionContactData->*get)();
+                double value = 0.;
+                if (!MxMotionExt::evalMotionCalcEdit(edit, value, positive) ||
+                    !std::isfinite(value) || value < 0. || (positive && value == 0.)) {
+                    edit->setExpression(QString::number(old, 'g', 15));
+                    showContactIssue(positive ? QStringLiteral("请输入正数。已恢复原值。")
+                                              : QStringLiteral("请输入非负数。已恢复原值。"));
+                    return;
+                }
+                if (old == value || QString::number(old, 'g', 15) == edit->text()) return;
+                (m_motionContactData->*set)(value);
+                notifyContactChange();
             });
-
-        // 3. 基本体切换
-        connect(m_cmbBaseBody, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-            if (!m_motionContactData) return;
-            int bodyId = m_cmbBaseBody->itemData(index).toInt();
-            mMotionRefMap::set(Physical_MotionContact, m_motionContactData->getId(), Physical_MotionBody, MapRelation_MotionBaseBody, bodyId);
-            highlightBody(bodyId, std::string("contactBodyBase"), mMotionPanelColors::bodyB());
-            // 写数据后刷新树状态，消除"未选择基本体"的过期警告
-            emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionContactSig(false, m_motionContactData->getId());
-            });
-
-        // 4. 基本参数同步
-        connect(m_spbStiffness, &QLineEdit::editingFinished, this, [this]() {
-            if (m_motionContactData) m_motionContactData->setStiffness(MxMotionExt::evalMotionCalcOrDefault(m_spbStiffness, m_motionContactData->getStiffness()));
-            });
-        connect(m_spbForceExponent, &QLineEdit::editingFinished, this, [this]() {
-            if (m_motionContactData) m_motionContactData->setForceExponent(MxMotionExt::evalMotionCalcOrDefault(m_spbForceExponent, m_motionContactData->getForceExponent()));
-            });
-        connect(m_spbMaterialDamping, &QLineEdit::editingFinished, this, [this]() {
-            if (m_motionContactData) m_motionContactData->setMaterialDamping(MxMotionExt::evalMotionCalcOrDefault(m_spbMaterialDamping, m_motionContactData->getMaterialDamping()));
-            });
-        connect(m_spbPenetrationDepth, &QLineEdit::editingFinished, this, [this]() {
-            if (m_motionContactData) m_motionContactData->setPenetrationDepth(MxMotionExt::evalMotionCalcOrDefault(m_spbPenetrationDepth, m_motionContactData->getPenetrationDepth()));
-            });
-
-        // 5. 摩擦参数同步
+        };
+        bindNumber(m_spbStiffness, true, &mMotionContact::getStiffness, &mMotionContact::setStiffness);
+        bindNumber(m_spbForceExponent, true, &mMotionContact::getForceExponent, &mMotionContact::setForceExponent);
+        bindNumber(m_spbMaterialDamping, false, &mMotionContact::getMaterialDamping, &mMotionContact::setMaterialDamping);
+        bindNumber(m_spbPenetrationDepth, true, &mMotionContact::getPenetrationDepth, &mMotionContact::setPenetrationDepth);
+        bindNumber(m_spbStaticFriction, false, &mMotionContact::getStaticFriction, &mMotionContact::setStaticFriction);
+        bindNumber(m_spbDynamicFriction, false, &mMotionContact::getDynamicFriction, &mMotionContact::setDynamicFriction);
         connect(m_chkFrictionEnabled, &QCheckBox::toggled, this, [this](bool checked) {
-            if (m_motionContactData) m_motionContactData->setFrictionEnabled(checked);
-            updateFrictionVisibility();
-            });
-        connect(m_spbStaticFriction, &QLineEdit::editingFinished, this, [this]() {
-            if (m_motionContactData) m_motionContactData->setStaticFriction(MxMotionExt::evalMotionCalcOrDefault(m_spbStaticFriction, m_motionContactData->getStaticFriction()));
-            });
-        connect(m_spbDynamicFriction, &QLineEdit::editingFinished, this, [this]() {
-            if (m_motionContactData) m_motionContactData->setDynamicFriction(MxMotionExt::evalMotionCalcOrDefault(m_spbDynamicFriction, m_motionContactData->getDynamicFriction()));
-            });
+            if (!m_motionContactData || m_readingContact) return;
+            m_motionContactData->setFrictionEnabled(checked);
+            notifyContactChange();
+            if (checked) MxMotionUi::revealContactEditor(m_flexibleSurface ? m_slidingSpeed : m_spbDynamicFriction);
+        });
 
         // 6. 高级参数同步
         connect(m_cmbForceModel, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
@@ -446,11 +454,7 @@ namespace MechMainWindow
         m_motionContactData->setName(MxMotionExt::mxMotionModel(getCVM->getModelData())->createNameByType(Physical_MotionContact, "接触"));
         MxMotionExt::mxMotionModel(getCVM->getModelData())->addPhysicalField<mMotionContact>(m_motionContactData);
 
-        refreshBodyComboBoxes();
         updateUIFromData();
-        updateFrictionVisibility();
-        updateActionFacetVisibility();
-        updateBaseFacetVisibility();
 
         emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionContactSig(true, m_motionContactData->getId());
         connectSig();
@@ -465,11 +469,7 @@ namespace MechMainWindow
         if (!m_motionContactData)
             return;
 
-        refreshBodyComboBoxes();
         updateUIFromData();
-        updateFrictionVisibility();
-        updateActionFacetVisibility();
-        updateBaseFacetVisibility();
 
         connectSig();
     }
@@ -500,6 +500,8 @@ namespace MechMainWindow
         if (!getCVM)
             return;
 
+        const int originalA = m_cmbActionBody->currentData().toInt();
+        const int originalB = m_cmbBaseBody->currentData().toInt();
         const QSignalBlocker bAction(m_cmbActionBody);
         const QSignalBlocker bBase(m_cmbBaseBody);
         m_cmbActionBody->clear();
@@ -514,15 +516,18 @@ namespace MechMainWindow
             auto* body = bodyManager.getData(id);
             if (!body) continue;
             const QString name = body->getName();
-            m_cmbActionBody->addItem(name, id);
-            m_cmbBaseBody->addItem(name, id);
+            MxMotionUi::MotionBodyCombo::addBody(m_cmbActionBody, name, id);
+            MxMotionUi::MotionBodyCombo::addBody(m_cmbBaseBody, name, id);
         }
+        m_cmbActionBody->setCurrentIndex(qMax(0, m_cmbActionBody->findData(originalA)));
+        m_cmbBaseBody->setCurrentIndex(qMax(0, m_cmbBaseBody->findData(originalB)));
     }
 
     void mMotionContactPanel::updateUIFromData()
     {
         if (!m_motionContactData) return;
 
+        QScopedValueRollback<bool> reading(m_readingContact, true);
         refreshBodyComboBoxes();
 
         const QSignalBlocker bType(m_cmbContactType);
@@ -537,14 +542,14 @@ namespace MechMainWindow
         const int gmIdx = m_cmbGeometryMode->findData(static_cast<int>(m_motionContactData->getGeometryMode()));
         m_cmbGeometryMode->setCurrentIndex(gmIdx >= 0 ? gmIdx : 0);
 
-        m_spbStiffness->setExpression(QString::number(m_motionContactData->getStiffness()));
-        m_spbForceExponent->setExpression(QString::number(m_motionContactData->getForceExponent()));
-        m_spbMaterialDamping->setExpression(QString::number(m_motionContactData->getMaterialDamping()));
-        m_spbPenetrationDepth->setExpression(QString::number(m_motionContactData->getPenetrationDepth()));
+        m_spbStiffness->setExpression(QString::number(m_motionContactData->getStiffness(), 'g', 15));
+        m_spbForceExponent->setExpression(QString::number(m_motionContactData->getForceExponent(), 'g', 15));
+        m_spbMaterialDamping->setExpression(QString::number(m_motionContactData->getMaterialDamping(), 'g', 15));
+        m_spbPenetrationDepth->setExpression(QString::number(m_motionContactData->getPenetrationDepth(), 'g', 15));
 
         m_chkFrictionEnabled->setChecked(m_motionContactData->getFrictionEnabled());
-        m_spbStaticFriction->setExpression(QString::number(m_motionContactData->getStaticFriction()));
-        m_spbDynamicFriction->setExpression(QString::number(m_motionContactData->getDynamicFriction()));
+        m_spbStaticFriction->setExpression(QString::number(m_motionContactData->getStaticFriction(), 'g', 15));
+        m_spbDynamicFriction->setExpression(QString::number(m_motionContactData->getDynamicFriction(), 'g', 15));
 
         int fmIdx = m_cmbForceModel->findText(m_motionContactData->getForceModel());
         if (fmIdx >= 0) m_cmbForceModel->setCurrentIndex(fmIdx);
@@ -566,6 +571,7 @@ namespace MechMainWindow
         updateBaseFacetVisibility();
 
         loadContactCurveLawFromRecord();
+        updateContactSurfaces();
 
         // 临时高亮动作体（黄）和基本体（洋红）
         clearBodyHighlights();
@@ -575,9 +581,79 @@ namespace MechMainWindow
 
     void mMotionContactPanel::updateFrictionVisibility()
     {
-        bool enabled = m_chkFrictionEnabled->isChecked();
-        m_spbStaticFriction->setEnabled(enabled);
-        m_spbDynamicFriction->setEnabled(enabled);
+        const bool on = m_chkFrictionEnabled->isChecked();
+        m_foldFriction->setRowVisible(m_spbStaticFriction, on);
+        m_foldFriction->setRowVisible(m_spbDynamicFriction, on);
+        m_foldFriction->setRowVisible(m_stictionSpeed, on && m_flexibleSurface);
+        m_foldFriction->setRowVisible(m_slidingSpeed, on && m_flexibleSurface);
+        m_foldFriction->refreshLayout();
+    }
+
+    void mMotionContactPanel::showContactIssue(const QString& text)
+    {
+        m_contactIssue->setText(text);
+        m_foldBodies->setRowVisible(m_contactIssue, !text.isEmpty());
+        if (!text.isEmpty()) m_foldBodies->setExpanded(true);
+        m_foldBodies->refreshLayout();
+    }
+
+    void mMotionContactPanel::updateContactSurfaces()
+    {
+        if (!m_motionContactData || !getCVM || !getCVM->getModelData()) return;
+        auto* model = getCVM->getModelData();
+        auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+        MxMotionExt::syncRecordToDocument(model, rec);
+        const auto row = rec.extDoc.entity("contacts", m_motionContactData->getId());
+        const bool action = MotionOcc::usesFlexibleBody(rec.extDoc, m_cmbActionBody->currentData().toInt());
+        const bool base = MotionOcc::usesFlexibleBody(rec.extDoc, m_cmbBaseBody->currentData().toInt());
+        m_flexibleSurface = action || base;
+        m_foldBodies->setTitle(MxMotionUi::contactBodiesTitle(action, base));
+        m_foldBodies->setRowVisible(m_cmbFlexSampling, m_flexibleSurface);
+        m_spbStiffness->setUnit(MxMotionUi::contactStiffnessUnit(m_motionContactData->getForceExponent()));
+        m_foldContactCurve->setVisible(!m_flexibleSurface || m_chkEnableContactCurve->isChecked());
+        m_foldActionFacet->setVisible(!action);
+        m_foldBaseFacet->setVisible(!base);
+        if (auto* analytic = findChild<QWidget*>(QStringLiteral("MotionContactAnalytic")))
+            analytic->setVisible(!m_flexibleSurface || row.contains("analyticContact"));
+        MxMotionUi::updateSurfaceMode(m_cmbGeometryMode, m_flexibleSurface);
+        const bool hull = m_motionContactData->getGeometryMode() == MotionContactGeometryMode::ConvexHull;
+        m_foldAdvanced->setVisible(!m_flexibleSurface || hull);
+        if (m_flexibleSurface && hull) m_foldAdvanced->setExpanded(true);
+        updateFrictionVisibility();
+        showContactIssue(m_flexibleSurface ? MotionOcc::flexContactIssue(row) : QString());
+    }
+
+    void mMotionContactPanel::notifyContactChange()
+    {
+        if (!m_motionContactData || m_readingContact) return;
+        updateContactSurfaces();
+        emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionContactSig(false, m_motionContactData->getId());
+    }
+
+    void mMotionContactPanel::saveSurfaceSettings()
+    {
+        if (m_readingContact || !m_flexibleSurface || !m_motionContactData || !getCVM ||
+            !getCVM->getModelData() || m_cmbFlexSampling->currentIndex() < 0) return;
+        auto* model = getCVM->getModelData();
+        auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+        const int id = m_motionContactData->getId();
+        const auto row = rec.extDoc.entity("contacts", id);
+        QJsonObject settings{{"flexSampling", m_cmbFlexSampling->currentData().toString()}};
+        if (m_chkFrictionEnabled->isChecked()) {
+            double vs = 0., vd = 0.;
+            if (!MxMotionExt::evalMotionCalcEdit(m_stictionSpeed, vs, true) ||
+                !MxMotionExt::evalMotionCalcEdit(m_slidingSpeed, vd, true) ||
+                !std::isfinite(vs) || !std::isfinite(vd) || vs <= 0. || vd <= 0.) {
+                m_stictionSpeed->setExpression(QString::number(row.value("stictionVelocity").toDouble(1.), 'g', 15));
+                m_slidingSpeed->setExpression(QString::number(row.value("frictionVelocity").toDouble(10.), 'g', 15));
+                showContactIssue(QStringLiteral("摩擦速度须为正数。已恢复原值。"));
+                return;
+            }
+            settings["stictionVelocity"] = vs;
+            settings["frictionVelocity"] = vd;
+        }
+        MxMotionExt::setRecordExtensionFields(model, rec, "contacts", id, settings);
+        notifyContactChange();
     }
 
     void mMotionContactPanel::updateActionFacetVisibility()
@@ -688,6 +764,7 @@ namespace MechMainWindow
         MxMotionExt::setRecordExtensionFields(
             model, rec, QStringLiteral("contacts"), m_motionContactData->getId(),
             QJsonObject{{QStringLiteral("contactCurve"), law.toJson()}});
+        notifyContactChange();
     }
 
     void mMotionContactPanel::loadContactCurveLawFromRecord()
@@ -702,6 +779,10 @@ namespace MechMainWindow
         auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
         MxMotionExt::syncRecordToDocument(model, rec);
         const QJsonObject entityObj = rec.extDoc.entity(QStringLiteral("contacts"), m_motionContactData->getId());
+        const QSignalBlocker guard(m_cmbFlexSampling);
+        m_cmbFlexSampling->setCurrentIndex(m_cmbFlexSampling->findData(entityObj.value("flexSampling").toString("Balanced")));
+        m_stictionSpeed->setExpression(QString::number(entityObj.value("stictionVelocity").toDouble(1.), 'g', 15));
+        m_slidingSpeed->setExpression(QString::number(entityObj.value("frictionVelocity").toDouble(10.), 'g', 15));
         const MxMotionExt::ContactVelocityCurveLaw law =
             MxMotionExt::ContactVelocityCurveLaw::fromJson(entityObj.value(QStringLiteral("contactCurve")).toObject());
 

@@ -112,7 +112,11 @@ inline void checkProjections() {
     data->unit="N·mm";
     test("夹具力单位冲突",!Study::capture(variant,doc,1,key,tmp,error,0) && error.contains("单位"));
     data->unit="N";data->values[2]=std::numeric_limits<double>::quiet_NaN();
-    test("分量不完整时不导出其他分量",!Study::capture(variant,doc,1,key,tmp,error,0) && error.contains("载荷"));
+    // 请求 X 时同一帧的 Z 缺失，拒绝整组并清空上次捕获的记录。
+    tmp=top;
+    const bool accepted=Study::capture(variant,doc,1,key,tmp,error,0);
+    test("分量不完整时不导出其他分量",!accepted && tmp.trace.frames.empty() &&
+        error==QStringLiteral("第 1 帧的向量分量无效。"),error);
 }
 inline void run() {
     checkProjections();

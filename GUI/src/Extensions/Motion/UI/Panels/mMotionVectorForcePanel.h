@@ -184,6 +184,8 @@ namespace MechMainWindow
 
         // 2. 作用对象层
         FoldSection* m_foldTarget;       ///< 作用对象折叠面板
+        FoldSection* m_foldMounts = nullptr;
+        QComboBox* m_mounts[2] = {};
         QComboBox* m_cmbBody;           ///< 作用体选择
         QToolButton* m_btnPickBody;     ///< 拾取作用体
         mPointPickerWidget* m_actionPointPicker; ///< 作用点通用拾取控件

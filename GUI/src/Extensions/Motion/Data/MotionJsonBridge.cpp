@@ -1,4 +1,6 @@
 #include "MotionJsonBridge.h"
+#include "Engine/NativeMotionFormat.h"
+#include "UI/MotionMigrationVisuals.h"
 #include "mIMotionJsonFile.h"
 #include "mOMotionJsonFile.h"
 #include "mMeshData.h"
@@ -22,7 +24,6 @@
 
 #include <QBuffer>
 #include <QDataStream>
-#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -1269,7 +1270,6 @@ namespace MxMotionExt
         const QJsonObject current = exportTypedManagersToJson(model, rec);
         if (!rec.extDoc.root.contains("formatVersion"))
             rec.extDoc.root.insert("formatVersion", 1);
-        rec.extDoc.root.insert("exportTime", QDateTime::currentDateTime().toString(Qt::ISODate));
 
         QJsonObject data = rec.extDoc.root.value("motionData").toObject();
         for (auto collection = current.begin(); collection != current.end(); ++collection) {
@@ -1479,7 +1479,17 @@ namespace MxMotionExt
             return false;
 
         // 先按值拷贝输入文档，防止调用方直接传入 rec.extDoc 引用时被下方 rec.clearAll() 先行清空
-        const MotionOcc::NativeMotionDocument safeDoc = doc;
+        MotionOcc::NativeMotionDocument safeDoc = doc;
+        // 独立运动数据可能只有参数化外形。有现成 CAD 的工程保持原绑定，不再构造第二套零件。
+        if (!safeDoc.root.value("modelMigration").toObject().value("shapes").toArray().isEmpty() &&
+            model->getMeshData() && model->getMeshData()->getAllPartIds().empty() &&
+            !rec.extDoc.root.contains("modelMigration")) {
+            QString reason;
+            if (!Migration::buildImportedSolids(model,safeDoc,reason)) {
+                if (outWarning) *outWarning=reason;
+                return false;
+            }
+        }
         rec.clearAll();
         rec.extDoc = safeDoc;
 
@@ -1940,6 +1950,7 @@ namespace MxMotionExt
             rows[i] = row;
             data.insert(collection, rows);
             rec.extDoc.root.insert("motionData", data);
+            MotionOcc::promoteMotionVersion(rec.extDoc.root,data);
             return;
         }
     }
@@ -1981,6 +1992,7 @@ namespace MxMotionExt
             rows.append(row);
         data.insert(collection, rows);
         rec.extDoc.root.insert("motionData", data);
+        MotionOcc::promoteMotionVersion(rec.extDoc.root,data);
     }
 
     void removeExtendedEntity(ModelData::mModelData* model,

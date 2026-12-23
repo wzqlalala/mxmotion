@@ -1,0 +1,4 @@
+filter.adm
+sample
+SIMULATE/DYNAMIC,END=0.15,DTOUT=0.0002
+STOP

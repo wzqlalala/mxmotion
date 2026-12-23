@@ -1,0 +1,4 @@
+acceleration.adm
+reference
+SIMULATE/DYNAMIC, END=1.0, DTOUT=0.001
+STOP

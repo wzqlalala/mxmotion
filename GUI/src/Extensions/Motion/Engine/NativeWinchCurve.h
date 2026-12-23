@@ -11,7 +11,7 @@
 
 namespace MotionOcc {
 
-// 首端无应力放绳量，正值放出。输入为全局时刻和相对初始自由长度的累计增量。
+// 单端无应力放绳量，正值放出。输入为全局时刻和相对初始自由长度的累计增量。
 // 端点零速接常值。默认保形，平滑曲线可改用二阶导数连续的三次样条。
 class NativeWinchCurve {
 public:
@@ -24,10 +24,18 @@ public:
     double minimumPayout() const { return minimum; }
     double maximumPayout() const { return maximum; }
 
-    QString configure(const QJsonObject& row) {
-        return read(row.value("winchPayout"),row.value("winchInterpolation").toString()=="CubicSpline");
+    QString configure(const QJsonObject& row,bool end=false) {
+        const auto prefix=end?QStringLiteral("endWinch"):QStringLiteral("winch");
+        return read(row.value(prefix+"Payout"),row.value(prefix+"Interpolation").toString("ShapePreserving"));
     }
     QString read(const QJsonValue& table,bool smooth=false) {
+        return read(table,smooth?QStringLiteral("CubicSpline"):QStringLiteral("ShapePreserving"));
+    }
+    QString read(const QJsonValue& table,const QString& law) {
+        const bool smooth=law=="CubicSpline";
+        const bool rest=law=="CubicRest" || law=="QuinticRest";
+        if (!smooth && !rest && law!="ShapePreserving")
+            return QStringLiteral("请选择有效的卷筒收放插值方式。");
         if (table.isUndefined()) { points.clear(); minimum=maximum=0.; return {}; }
         if (!table.isArray()) return QStringLiteral("收放曲线应为时间与放绳量的两列表格。");
         const auto rows=table.toArray();
@@ -64,6 +72,7 @@ public:
             Point& p=next[i];
             const double a=p.t-next[i-1].t, b=next[i+1].t-p.t;
             const double left=(p.y-next[i-1].y)/a, right=(next[i+1].y-p.y)/b;
+            if (rest) continue;
             if (smooth) {
                 const double l=b/(a+b),r=a/(a+b);
                 const double pivot=2.-l*upper[i-1];
@@ -85,6 +94,7 @@ public:
             if (!range(next[i-1],next[i],low,high))
                 return QStringLiteral("收放曲线第 %1 段超出计算范围。请检查时间与长度。").arg(i);
         }
+        quintic=law=="QuinticRest";
         minimum=low;
         maximum=high;
         points.swap(next);
@@ -98,10 +108,18 @@ public:
             [](double t,const Point& point){return t<point.t;});
         if (p==points.begin() || p==points.end()) return {};
         const auto& a=*(p-1);
-        return interpolate(a,*p,(seconds-a.t)/(p->t-a.t));
+        const double h=p->t-a.t,u=(seconds-a.t)/h;
+        if (quintic) {
+            const double v=1.-u,d=p->y-a.y;
+            // 两端位移、速度和加速度连续。反向求值避免末端多项式相消。
+            const auto fraction=[](double x){return x*x*x*(10.+x*(-15.+6.*x));};
+            return {u<=.5?a.y+d*fraction(u):p->y-d*fraction(v),30.*u*u*v*v*(d/h)};
+        }
+        return interpolate(a,*p,u);
     }
 private:
     struct Point { double t,y,slope; };
+    bool quintic=false;
     double minimum=0.,maximum=0.;
     std::vector<Point> points;
 

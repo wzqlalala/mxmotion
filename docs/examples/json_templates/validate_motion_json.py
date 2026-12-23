@@ -445,13 +445,40 @@ def validate_file(json_path: Path, schema: dict[str, Any] | None) -> tuple[list[
                 if "loadVsGapCurve" in vc:
                     check_curve_1d(vc["loadVsGapCurve"], f"{where}.velocityCurve.loadVsGapCurve", errors)
 
+    flex_targets = set()
+    for source in ("autoFlexBodies", "importedMnfBodies"):
+        for body in md.get(source, []):
+            target = body.get("targetBodyId")
+            if body.get("enabled", True) and type(target) is int:
+                if target in flex_targets:
+                    errors.append(f"运动体 {target} 重复启用了柔性定义")
+                flex_targets.add(target)
+
     for ct in md.get("contacts", []):
         where = f"contacts[{ct.get('id')}]"
         check_ref("bodies", ct.get("actionBodyId"), f"{where}.actionBodyId")
         check_ref("bodies", ct.get("baseBodyId"), f"{where}.baseBodyId")
         if ct.get("actionBodyId") == ct.get("baseBodyId"):
             errors.append(f"{where}: actionBodyId 与 baseBodyId 不能为同一运动体")
-        cc = ct.get("contactCurve")
+        if ct.get("flexSampling", "Balanced") not in ("Balanced", "Action", "Base"):
+            errors.append(f"{where}.flexSampling 请选择 Balanced、Action 或 Base")
+        cc = ct.get("contactCurve", ct.get("contactCurveLaw"))
+        if ct.get("enabled", True) and any(ct.get(k) in flex_targets for k in ("actionBodyId", "baseBodyId")):
+            if "analyticContact" in ct or ct.get("geometryMode", "Auto") not in ("Auto", "ExactMesh"):
+                errors.append(f"{where} 柔性接触请使用实际外表面，选择 Auto 或 ExactMesh")
+            if isinstance(cc, dict) and cc.get("enabled") and any(
+                cc.get(k) != "BaseConstant" for k in ("stiffnessMode", "dampingMode")
+            ):
+                errors.append(f"{where} 柔性接触请使用常数参数，关闭接触曲线")
+            positive = ["stiffness", "forceExponent", "penetrationDepth"]
+            if ct.get("frictionEnabled"):
+                positive.extend(("stictionVelocity", "frictionVelocity"))
+            for key in positive:
+                if key in ct and (not is_num(ct[key]) or ct[key] <= 0):
+                    errors.append(f"{where}.{key} 需要正数")
+            for key in ("materialDamping", "staticFriction", "dynamicFriction"):
+                if key in ct and (not is_num(ct[key]) or ct[key] < 0):
+                    errors.append(f"{where}.{key} 需要非负数")
         if isinstance(cc, dict) and cc.get("enabled"):
             if "stiffnessCurve" in cc:
                 check_curve_1d(cc["stiffnessCurve"], f"{where}.contactCurve.stiffnessCurve", errors)

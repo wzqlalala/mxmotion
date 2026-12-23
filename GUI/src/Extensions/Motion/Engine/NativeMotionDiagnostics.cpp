@@ -1,4 +1,5 @@
 #include "NativeMotionDiagnostics.h"
+#include "NativeAlgebraicBodies.h"
 
 
 #include <Eigen/Eigenvalues>
@@ -546,6 +547,8 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
     }
 
     const QString autoDocConv = detectDocumentAutoInertiaConvention(document);
+    const auto supportError=MxMotionExt::checkAlgebraicInertia(document.collection("bodies"),
+        document.collection("joints"),document.collection("drives"));
     for (const auto& v : document.collection("bodies")) {
         const auto b = v.toObject();
         const int id = b.value("id").toInt(-1);
@@ -556,7 +559,11 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
 
         const bool hasMnf = mnfBackedBodies.contains(id);
         QString inertiaIssue;
-        if (!hasMnf && !checkBodyInertia(b, autoDocConv, inertiaIssue)) {
+        if (!hasMnf && MxMotionExt::hasAlgebraicInertia(b)) {
+            if (!supportError.isEmpty())
+                addItem(report, MotionDiagnosticItem::Severity::Error,
+                    QStringLiteral("导向约束"),QStringLiteral("bodies"),id,name,supportError);
+        } else if (!hasMnf && !checkBodyInertia(b, autoDocConv, inertiaIssue)) {
             addItem(report, MotionDiagnosticItem::Severity::Error,
                     QStringLiteral("质量惯量"), QStringLiteral("bodies"), id, name, inertiaIssue);
         }

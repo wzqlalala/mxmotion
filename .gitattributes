@@ -6,3 +6,12 @@
 # STEP 文件的摘要用于几何绑定，保留导出时的字节序列。
 *.step -text -diff
 *.stp -text -diff
+
+# 迁移工程记录输入文件摘要，保留原始行尾及固定列宽的参考数据。
+/specs/015-adams-model-migration/fixtures/** -text whitespace=cr-at-eol
+/specs/015-adams-model-migration/fixtures/**/*.req -diff
+/specs/015-adams-model-migration/fixtures/**/*.msg -diff
+/specs/015-adams-model-migration/fixtures/**/*.mtx -diff
+/docs/examples/模型迁移/** -text whitespace=cr-at-eol
+/docs/examples/模型迁移/**/*.req -diff
+/docs/examples/模型迁移/**/*.msg -diff

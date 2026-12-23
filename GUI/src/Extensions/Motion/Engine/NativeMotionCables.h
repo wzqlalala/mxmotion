@@ -21,6 +21,7 @@ class MotionBody;
 class MotionLinkMateGeneric;
 namespace fea {
 class MotionCableLine;
+class CableFlexibleContact;
 struct CableLineState;
 class MotionMesh;
 class MotionLinkPointFrame;
@@ -101,6 +102,7 @@ struct NativeFlexibleCableRuntime {
     double bendLimitMm = 0.;
     double inspectionDiameterMm = 0.;
     std::shared_ptr<motion::fea::MotionCableLine> line;
+    std::shared_ptr<motion::fea::CableFlexibleContact> flexibleContact;
     std::shared_ptr<Harness::Runtime> harness;
     std::shared_ptr<const motion::fea::CableLineState> equilibriumStart;
     double installedLengthMm = 0.;

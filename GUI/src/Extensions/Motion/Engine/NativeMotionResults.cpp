@@ -278,7 +278,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
         }
     }
 
-    const std::map<std::string,QString> forceCollections{{"SPRING","springs"},{"TORSION_SPRING","springs"},{"TENSION_CABLE","tensionCables"},{"SOFT_STOP","softStops"},{"SCALAR_FORCE","scalarForces"},{"SCALAR_TORQUE","scalarTorques"},{"THREE_POINT_FORCE","threePointForces"},{"THREE_POINT_TORQUE","threePointTorques"},{"FORCE","vectorForces"},{"TORQUE","vectorForces"}};
+    const std::map<std::string,QString> forceCollections{{"SPRING","springs"},{"TORSION_SPRING","springs"},{"TENSION_CABLE","tensionCables"},{"SOFT_STOP","softStops"},{"SCALAR_FORCE","scalarForces"},{"SCALAR_TORQUE","scalarTorques"},{"THREE_POINT_FORCE","threePointForces"},{"THREE_POINT_TORQUE","threePointTorques"},{"FORCE","vectorForces"},{"TORQUE","vectorForces"},{"FIELD","matrixFields"}};
     struct ForceHistory {
         int id;
         const motion::force_element_history* history;
@@ -295,7 +295,12 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
         const auto collection=forceCollections.find(item.second.type);
         if(collection==forceCollections.end())throw std::runtime_error("未知引擎力元结果类型："+item.second.type);
         const bool torsion=item.second.type=="TORSION_SPRING";
-        forces.push_back({std::stoi(item.second.id),&item.second,collection->second,torsion,torsion||item.second.type.find("TORQUE")!=std::string::npos});
+        // 场力采用独立的文本前缀，重名的弹簧、力及场力不会争用同一段历史。
+        const bool markerBush=item.second.type=="FIELD" && item.second.id.rfind("BUSHFIELD_",0)==0;
+        const auto idText=markerBush?item.second.id.substr(10):
+            item.second.type=="FIELD" && item.second.id.rfind("FIELD_",0)==0
+            ?item.second.id.substr(6):item.second.id;
+        forces.push_back({std::stoi(idText),&item.second,markerBush?QStringLiteral("vectorForces"):collection->second,torsion,torsion||item.second.type.find("TORQUE")!=std::string::npos});
     }
 
     const auto extraFields=bodyLoadSignals(input.document)+jointFrictionSignals(input.document);

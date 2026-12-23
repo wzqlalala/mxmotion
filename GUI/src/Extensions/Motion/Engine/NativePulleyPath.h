@@ -27,6 +27,13 @@ struct Span {
     V gradient{0.,0.,0.};             // 对两端相对平移求导
     V coupleL{0.,0.,0.}, coupleR{0.,0.,0.}; // 偏斜切点沿轮槽移动造成的转角项
     double length=0.;
+    // 直跨微分不含接触圆弧。随轮缘转动的点速中还要扣除切点在轮槽中的迁移。
+    V straightGradient{0.,0.,0.};
+    V straightCoupleL{0.,0.,0.}, straightCoupleR{0.,0.,0.};
+
+    double straightRate(const V& vLeft,const V& vRight,const V& wLeft,const V& wRight) const {
+        return straightGradient.Dot(vRight-vLeft)-straightCoupleL.Dot(wLeft)-straightCoupleR.Dot(wRight);
+    }
 
     double rate(const V& vLeft,const V& vRight,const V& wLeft,const V& wRight) const {
         return gradient.Dot(vRight-vLeft) - coupleL.Dot(wLeft) - coupleR.Dot(wRight);
@@ -147,7 +154,14 @@ inline bool tangent(const Support& a, const Support& b, Span& result)
     result.gradient=u-left*bl-right*br;
     result.coupleL=Vcross(left,p)*bl;
     result.coupleR=Vcross(right,p)*br;
-    return std::isfinite(result.gradient.Length2());
+    // 只求 |p| 的微分时，转角偏导分别为 −R左 t左·u 和 R右 t右·u。
+    // 与总长共用切点正交条件的雅可比，纯轮轴自转不会改变直跨长。
+    const double fl=-a.radius*u.Dot(tL),fr=b.radius*u.Dot(tR);
+    const double dl=(fl*k22-fr*k21)/det,dr=(fr*k11-fl*k12)/det;
+    result.straightGradient=u-left*dl-right*dr;
+    result.straightCoupleL=Vcross(left,p)*dl;
+    result.straightCoupleR=Vcross(right,p)*dr;
+    return std::isfinite(result.gradient.Length2()) && std::isfinite(result.straightGradient.Length2());
 }
 
 inline double arc(const V& entry, const V& exit, const Support& wheel)

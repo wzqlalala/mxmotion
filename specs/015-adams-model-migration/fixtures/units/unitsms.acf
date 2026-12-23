@@ -1,0 +1,4 @@
+unitsms.adm
+sample
+SIMULATE/DYNAMIC,END=100,DTOUT=1
+STOP

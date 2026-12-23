@@ -1,9 +1,16 @@
 #include "NativeJointFriction.h"
+#include "NativeFlexContact.h"
 #include "NativeActionPoint.h"
 #include "NativeMeasurementSignals.h"
 #pragma execution_character_set("utf-8")
 
 #include "NativeMotionDocument.h"
+#include "NativeMnfAssets.h"
+#include "NativeMotionFormat.h"
+#include "NativeMeasuredExpression.h"
+#include "NativeLoadDependencies.h"
+#include "NativeOutputSchedule.h"
+#include "NativeSignalTable.h"
 #include "MotionResultIdentity.h"
 #include "NativeAerodynamics.h"
 #include "NativeMotionCables.h"
@@ -39,6 +46,7 @@ QStringList collectionNames()
 {
     return {QStringLiteral("bodies"), QStringLiteral("joints"), QStringLiteral("drives"), QStringLiteral("bodyDrives"),
         QStringLiteral("markers"), QStringLiteral("springs"), QStringLiteral("couplings"),
+            QStringLiteral("coordinateCouplings"), QStringLiteral("distanceConstraints"), QStringLiteral("matrixFields"), QStringLiteral("markerLoads"), QStringLiteral("plantOutputs"), QStringLiteral("splineTables"),
         QStringLiteral("vectorForces"), QStringLiteral("scalarForces"), QStringLiteral("scalarTorques"),
         QStringLiteral("threePointForces"), QStringLiteral("threePointTorques"), QStringLiteral("contacts"),
         QStringLiteral("sensors"), QStringLiteral("controllers"), QStringLiteral("controlInputs"),
@@ -187,7 +195,7 @@ public:
 
     void basic(const QJsonObject& object, const QString& where)
     {
-        QStringList booleans = {"isFixed", "isCustomMassProps", "isUserRename", "enabled", "visible", "actionOnly", "winchPayoutEnabled",
+        QStringList booleans = {"isFixed", "isCustomMassProps", "isUserRename", "enabled", "visible", "actionOnly", "winchPayoutEnabled", "endWinchPayoutEnabled",
             "allowSliding", "dampingEnabled", "reverse", "applyOffset", "useConvexHullAction", "useConvexHullBase",
             "frictionEnabled", "actionUseFacetFile", "baseUseFacetFile", "actionUseMaxFacetSize", "baseUseMaxFacetSize",
             "usePreset", "solverVerbose", "hasTable", "outputModeShapes", "outputStressStrain", "rigidBodyModeFilter",
@@ -243,6 +251,11 @@ public:
         sources.insert(QStringLiteral("flexStrainGauges"), QStringLiteral("bodies"));
         sources.insert(QStringLiteral("controlInputs"),QStringLiteral("controlInputs"));
         sources.insert(QStringLiteral("actions"),QStringLiteral("actions"));
+        sources.insert(QStringLiteral("matrixFields"),QStringLiteral("matrixFields"));
+        sources.insert(QStringLiteral("markerLoads"),QStringLiteral("markerLoads"));
+        sources.insert(QStringLiteral("plantOutputs"),QStringLiteral("plantOutputs"));
+        sources.insert(QStringLiteral("distanceConstraints"),QStringLiteral("distanceConstraints"));
+        sources.insert(QStringLiteral("coordinateCouplings"),QStringLiteral("coordinateCouplings"));
         sources.insert(QStringLiteral("aircraftStruts"),QStringLiteral("aircraftStruts"));
         sources.insert(QStringLiteral("AircraftStrut"),QStringLiteral("aircraftStruts"));
         enumeration(object, "sourceType", sources.keys(), where, true);
@@ -272,7 +285,128 @@ public:
     {
         const QString where = QStringLiteral("%1[%2] %3").arg(kind).arg(object.value("id").toInt(-1)).arg(object.value("name").toString());
         basic(object, where);
-        if (kind == "bodies") {
+        const auto checkTable=[&](const QJsonObject& owner) {
+            if (!owner.contains("tableFunction")) return;
+            auto function=owner["tableFunction"].toObject();
+            if (kind=="markerLoads") function["abscissa"]="x";
+            const auto error=validateTableFunction(doc,function);
+            if (!error.isEmpty()) issue(where,error);
+        };
+        if (kind=="splineTables") {
+            const auto error=validateSignalTable(object);
+            if (!error.isEmpty()) issue(where,error);
+        } else if (kind=="plantOutputs") {
+            const auto q=object["quantity"].toString();
+            const bool angular=q=="AX" || q=="AY" || q=="AZ" || q=="THETA";
+            const bool state=q=="DIF" || q=="DIF1";
+            const bool load=q=="Force" || q=="Torque";
+            enumeration(object,"quantity",{"DX","DY","DZ","DM","VX","VY","VZ","VM","VR","ACCX","ACCY","ACCZ",
+                "WX","WY","WZ","WDTX","WDTY","WDTZ","AX","AY","AZ","THETA","DIF","DIF1","Force","Torque","Time"},where,true);
+            const bool forceState=state && doc.entity("springs",object["targetId"].toInt(-1))["axialState"].toObject()["quantity"]=="Force";
+            const QString unit=forceState?(q=="DIF"?"N":"N/s"):angular?"rad":q=="Force"?"N":q=="Torque"?"N·mm":q.startsWith("ACC")?"mm/s²":
+                q.startsWith("WDT")?"rad/s²":q.startsWith("W")?"rad/s":
+                (q.startsWith("V") || q=="DIF1")?"mm/s":"mm";
+            if (object.contains("tableFunction")) {
+                checkTable(object);
+                if (object["unit"].toString().trimmed().isEmpty() || state || load) issue(where,"曲线输出的单位或输入类型无效");
+            } else if (q=="Time" || object["unit"]!=unit) issue(where,QStringLiteral("系统输出应采用 %1").arg(unit));
+            if (state) {
+                ref(object,"targetId","springs",where,false,true);
+                if (!doc.entity("springs",object["targetId"].toInt(-1))["axialState"].isObject())
+                    issue(where,"状态输出缺少对应的反馈方程");
+            } else if (load) {
+                const auto target=object["targetType"].toString();
+                if (!QStringList{"markerLoads","springs","contacts","joints"}.contains(target) ||
+                    (target=="springs" && q=="Torque")) issue(where,"受力来源或分量无效");
+                else ref(object,"targetId",target.toLatin1().constData(),where,false,true);
+                enumeration(object,"end",{"I","J"},where,true);
+                if (!integer(object["component"],0) || object["component"].toInt()>2) issue(where,"请选择力的分量");
+                ref(object,"axisMarkerId","markers",where,true,true);
+            } else if (q!="Time") {
+                ref(object,"markerIId","markers",where,false,true);
+                for (const auto* key:{"markerJId","axisMarkerId","frameMarkerId"}) ref(object,key,"markers",where,true,true);
+                if (angular && object["axisMarkerId"].toInt(-1)>=0) issue(where,"角位移只使用两端标记点");
+            }
+        } else if (kind=="markerLoads") {
+            ref(object,"markerIId","markers",where,false,true);
+            ref(object,"axisMarkerId","markers",where,true,true);
+            ref(object,"baseBodyId","bodies",where,true,true);
+            if (doc.entity("markers",object["markerIId"].toInt(-1))["bodyId"]==object["baseBodyId"])
+                issue(where,QStringLiteral("六分量载荷作用端与反力端不能属于同一运动体"));
+            if (object["singleForce"].toBool()) {
+                ref(object,"markerJId","markers",where,false,true);
+                const auto j=doc.entity("markers",object["markerJId"].toInt(-1));
+                if (j["bodyId"]!=object["baseBodyId"] || object["axisMarkerId"]!=object["markerJId"] ||
+                    !object["actionOnly"].isBool() || !object["hasForce"].toBool() || object["hasTorque"].toBool())
+                    issue(where,"单分量力方向、作用方式与参考端不一致");
+            } else if (object["actionOnly"].toBool()) issue(where,"单端施力需要定义参考标记点");
+            const auto components=object["components"].toArray();
+            if (components.size()!=6) issue(where,QStringLiteral("请完整定义三向力和三向力矩"));
+            for (int index=0;index<components.size();++index) {
+                const auto c=components.at(index).toObject();
+                if (object["singleForce"].toBool() && index!=2 &&
+                    (c["expression"]!="0" || c.contains("tableFunction") || !c["inputs"].toArray().isEmpty()))
+                    issue(where,"单分量力只能定义沿指定方向的标量值");
+                const auto text=c["expression"].toString().trimmed();
+                checkTable(c);
+                const auto formula=c.contains("tableFunction")?c["tableFunction"].toObject()["abscissa"].toString():text;
+                if (text.isEmpty()!=c.contains("tableFunction") || !c["inputs"].isArray() ||
+                    !NativeMeasuredExpression::valid(formula,c["inputs"].toArray().size()))
+                    issue(where,QStringLiteral("载荷分量表达式或测量定义不完整"));
+                for (const auto& v:c["inputs"].toArray()) {
+                    const auto binding=v.toObject();
+                    if (NativeLoadDependencies::isLoad(binding["variable"].toString())) {
+                        ref(binding,"sourceId","markerLoads",where,false,true);
+                        ref(binding,"axisMarkerId","markers",where,true,true);
+                        continue;
+                    }
+                    enumeration(binding,"variable",{"DX","DY","DZ","DM","VX","VY","VZ","VM","VR","WX","WY","WZ","AX","AY","AZ"},where,true);
+                    ref(binding,"markerIId","markers",where,false,true);
+                    for (const auto* key:{"markerJId","axisMarkerId","frameMarkerId"})
+                        ref(binding,key,"markers",where,true,true);
+                }
+            }
+        } else if (kind=="coordinateCouplings") {
+            const auto terms=object["terms"].toArray();
+            if (terms.size()!=2 && terms.size()!=3) issue(where,"行程关联需要两个或三个运动副");
+            QSet<int> visited;
+            double smallest=std::numeric_limits<double>::infinity(),largest=0;
+            for (const auto& value:terms) {
+                const auto term=value.toObject();
+                const int id=term["jointId"].toInt(-1);
+                const auto joint=doc.entity("joints",id);
+                if (visited.contains(id) || joint.isEmpty() || (object["enabled"].toBool(true) && !joint["enabled"].toBool(true)))
+                    issue(where,"行程关联引用了重复、缺失或未启用的运动副");
+                visited.insert(id);
+                const auto coord=term["coordinate"].toString(),type=joint["jointType"].toString();
+                if ((coord!="Translation" && coord!="Rotation") ||
+                    (type!="Cylindrical" && type!=(coord=="Rotation"?"Revolute":"Translational")))
+                    issue(where,"传动自由度与运动副不相符");
+                number(term,"initial",where);
+                const double weight=std::abs(term["weight"].toDouble());
+                if (!std::isfinite(weight) || weight==0.) issue(where,"传动系数须为有限的非零数");
+                largest=std::max(largest,weight);smallest=std::min(smallest,weight);
+            }
+            if (smallest<largest*1.e-12) issue(where,"传动系数相差过大，请核对量纲");
+        } else if (kind == "distanceConstraints" || kind == "matrixFields") {
+            ref(object, "markerIId", "markers", where, false, true);
+            ref(object, "markerJId", "markers", where, false, true);
+            const auto a=doc.entity("markers", object["markerIId"].toInt(-1));
+            const auto b=doc.entity("markers", object["markerJId"].toInt(-1));
+            if (a["bodyId"].toInt(-1)==b["bodyId"].toInt(-1))
+                issue(where,QStringLiteral("两个标记点应位于不同刚体上"));
+            if (kind=="distanceConstraints") positive(object,"length",where,true);
+            else {
+                for (const auto* key:{"stiffnessMatrix","reference","preload"}) {
+                    if (!object.contains(key)) issue(where,QStringLiteral("缺少场力参数 %1").arg(key));
+                    numericArray(object,key,where,QString::fromLatin1(key)=="stiffnessMatrix"?36:6);
+                }
+                if (object.contains("dampingMatrix")==object.contains("dampingRatioTime"))
+                    issue(where,QStringLiteral("请仅选用一种方式定义阻尼"));
+                numericArray(object,"dampingMatrix",where,36);
+                number(object,"dampingRatioTime",where,0);
+            }
+        } else if (kind == "bodies") {
             idArray(object, "geoEntityIds", where);
             if (object.contains("geoEntityNames")) {
                 const auto names = object.value("geoEntityNames").toArray();
@@ -367,6 +501,31 @@ public:
             quaternion(object, "localRotI", where); quaternion(object, "localRotJ", where);
             for (const auto* key : {"stiffness", "damping", "freeValue", "installValue"}) number(object, key, where, 0);
             number(object, "preload", where);
+            if (object.contains("tableFunction")) {
+                checkTable(object);
+                if (object["springType"]!="BodyPoint" || object.contains("axialState") ||
+                    object["stiffness"].toDouble()!=0 || object["damping"].toDouble()!=0 || object["preload"].toDouble()!=0 ||
+                    !object["forceFunction"].toString().trimmed().isEmpty() || !object["dampingFunction"].toString().trimmed().isEmpty() ||
+                    !object["tableX"].toArray().isEmpty() || !object["tableY"].toArray().isEmpty() ||
+                    !object["velocityCurve"].toObject().isEmpty())
+                    issue(where,"两点曲线力不能与其他轴向力、预载或反馈方程叠加");
+            }
+            if (object.contains("axialState")) {
+                const auto s=object["axialState"].toObject();
+                const auto label=where+QStringLiteral(" 反馈状态");
+                const bool force=s["quantity"]=="Force";
+                if (s.contains("quantity") && !force && s["quantity"]!="Length") issue(label,"反馈量必须为力或长度");
+                if (force && (s.contains("direction") || (s["sign"]!=1 && s["sign"]!=-1) || s["ratePerS"].toDouble()<=0))
+                    issue(label,"力反馈需要明确的正负方向与正回归速率");
+                number(s,force?"initialN":"initialMm",label,-std::numeric_limits<double>::infinity(),true);
+                number(s,"ratePerS",label,0,true);
+                number(s,force?"equilibriumN":"equilibriumMm",label,-std::numeric_limits<double>::infinity(),true);
+                nonzeroVector(s,"direction",label);
+                if (object["springType"]!="BodyPoint" || !object["forceFunction"].toString().trimmed().isEmpty() ||
+                    !object["dampingFunction"].toString().trimmed().isEmpty() || !object["tableX"].toArray().isEmpty() ||
+                    !object["tableY"].toArray().isEmpty() || !object["velocityCurve"].toObject().isEmpty())
+                    issue(label,QStringLiteral("仅支持两点间线性拉压弹簧，不能同时使用其他力函数或曲线"));
+            }
             for (const auto* key : {"springDirectionMode", "dampingDirectionMode"})
                 enumeration(object, key, {"Bidirectional", "PositiveOnly", "NegativeOnly"}, where);
             table(object, "tableX", "tableY", where);
@@ -384,6 +543,21 @@ public:
             enumeration(object, "loadType", {"Force", "Torque", "UniForce", "UniTorque", "TriForce", "TriTorque", "GeneralForce",
                 "Gravity", "ForceField", "LinearSpringDamper", "TireForce", "Bushing", "Aerodynamic"}, where);
             ref(object, "bodyId", "bodies", where, true); ref(object, "baseBodyId", "bodies", where, true);
+            if (object["loadType"]=="Bushing" && (object.contains("markerIId") || object.contains("markerJId"))) {
+                ref(object,"markerIId","markers",where,false,true);
+                ref(object,"markerJId","markers",where,false,true);
+                const auto a=doc.entity("markers",object["markerIId"].toInt(-1));
+                const auto b=doc.entity("markers",object["markerJId"].toInt(-1));
+                if (a["bodyId"].toInt(-1)!=object["bodyId"].toInt(-1) ||
+                    b["bodyId"].toInt(-1)!=object["baseBodyId"].toInt(-1) || a["bodyId"]==b["bodyId"])
+                    issue(where,QStringLiteral("衬套的两个安装标记与所属运动体不一致"));
+                for (const auto* key:{"stiffness","damping","preloadForce","preloadTorque"}) {
+                    if (!object.contains(key)) issue(where,QStringLiteral("衬套缺少六向参数"));
+                    numericArray(object,key,where,QString::fromLatin1(key).startsWith("preload")?3:6);
+                }
+                if (object["applyOffset"].toBool())
+                    issue(where,QStringLiteral("两端标记已定义实际安装位置，请在标记点中调整偏置"));
+            }
             vector(object, "actionPoint", where); vector(object, "direction", where); vector(object, "offset", where);
             number(object, "magnitude", where);
             enumeration(object, "magnitudeMode", {"Constant", "Expression"}, where);
@@ -427,7 +601,13 @@ public:
             number(object, "magnitude", where);
         } else if (kind == "contacts") {
             enumeration(object, "contactType", {"CADContact", "FacetContact"}, where);
+            if (object.value("frictionLaw")=="SmoothCoulomb") {
+                const double vs=object.value("stictionVelocity").toDouble(),vd=object.value("frictionVelocity").toDouble();
+                if (!(vs>0. && vd>vs && std::isfinite(vd)) || object.value("normalLaw")!="PowerStep")
+                    issue(where,QStringLiteral("接触摩擦过渡速度或法向模型无效"));
+            }
             enumeration(object, "geometryMode", {"Auto", "ExactMesh", "ConvexHull"}, where);
+            enumeration(object, "flexSampling", {"Balanced", "Action", "Base"}, where);
             ref(object, "actionBodyId", "bodies", where, false, true); ref(object, "baseBodyId", "bodies", where, false, true);
             for (const auto* key : {"stiffness", "forceExponent", "materialDamping", "penetrationDepth", "staticFriction", "dynamicFriction",
                 "forceModelTolerance", "actionDistanceTolerance", "angleTolerance", "actionMaxFacetSize", "baseDistanceTolerance", "baseMaxFacetSize"}) number(object, key, where, 0);
@@ -602,6 +782,10 @@ public:
                 "TRAPEZOIDAL", "TRAPEZOIDAL_LINEARIZED", "HHT", "HEUN", "RUNGEKUTTA45", "EULER_EXPLICIT", "LEAPFROG", "NEWMARK", "CUSTOM_INTEGRATOR"}, where);
             enumeration(object, "mnfIntegratorType", {"HHT", "EULER_IMPLICIT_LINEARIZED", "RADAU_IIA5"}, where);
             positive(object, "mnfMaxInternalStep", where);
+            NativeOutputSchedule schedule;
+            QString scheduleError;
+            if (!schedule.read(object,object["endTime"].toDouble(),object["stepSize"].toDouble(),scheduleError,false))
+                issue(where,scheduleError);
             enumeration(object, "independentPositionProjection", {"MASS", "MASS_STIFFNESS"}, where);
             if (object.contains("positionAssemblyIterations")
                 && (!integer(object.value("positionAssemblyIterations"), 1) || object.value("positionAssemblyIterations").toInt() > 50))
@@ -751,12 +935,14 @@ public:
                 if (object.contains("contactBodyIds")) idArray(object, "contactBodyIds", where, "bodies");
             }
         } else if (kind == "pulleyCables") {
-            NativeWinchCurve curve;
-            enumeration(object,"winchInterpolation",{"ShapePreserving","CubicSpline"},where);
-            const auto error=curve.configure(object);
-            if (!error.isEmpty()) issue(where+QStringLiteral(".winchPayout"),error);
-            else if (object.value("winchPayoutEnabled").toBool(false) && curve.empty())
-                issue(where+QStringLiteral(".winchPayout"),QStringLiteral("请填写收放曲线或取消按时间收放。"));
+            for (const auto& prefix:{QStringLiteral("winch"),QStringLiteral("endWinch")}) {
+                NativeWinchCurve curve;
+                enumeration(object,(prefix+"Interpolation").toLatin1().constData(),{"ShapePreserving","CubicSpline","CubicRest","QuinticRest"},where);
+                const auto error=curve.configure(object,prefix=="endWinch");
+                if (!error.isEmpty()) issue(where+"."+prefix+"Payout",error);
+                else if (object.value(prefix+"PayoutEnabled").toBool(false) && curve.empty())
+                    issue(where+"."+prefix+"Payout",QStringLiteral("请填写收放曲线或取消按时间收放。"));
+            }
             number(object, "stressArea", where, 0.0);
             ref(object, "bodyIId", "bodies", where, true, true);
             ref(object, "bodyJId", "bodies", where, true, true);
@@ -780,11 +966,13 @@ public:
                     if (p.contains("wrapSide") && (!integer(p.value("wrapSide"), -1) || std::abs(p.value("wrapSide").toInt()) != 1))
                         issue(pWhere + QStringLiteral(".wrapSide"), QStringLiteral("绕向 wrapSide 必须为 1 或 -1"));
                     number(p, "frictionCoeff", pWhere, 0.0);
+                    number(p, "slipTransitionMmS", pWhere, 0.0);
                     if (p.contains("keepWrap") && !p.value("keepWrap").isBool())
                         issue(pWhere, QStringLiteral("保持包绕须为开关值"));
                 }
             }
             enumeration(object, "tensionMode", {"EqualTension", "CapstanFriction"}, where);
+                enumeration(object, "axialLaw", {"Linear", "CurrentSpan"}, where);
             enumeration(object, "preloadMode", {"PreloadForce", "FreeLength"}, where);
             if (object.value("preloadMode").toString("PreloadForce") == "PreloadForce") {
                 number(object, "preloadForce", where, 0.0, true);
@@ -1076,11 +1264,14 @@ public:
         for (const auto& entry : doc.collection("contacts")) {
             const auto contact = entry.toObject();
             if (!contact.value("enabled").toBool(true)) continue;
+            if (isFlexContact(doc,contact)) {
+                const auto problem=flexContactIssue(contact);
+                if (!problem.isEmpty())
+                    issue("contacts",QStringLiteral("接触 %1 %2").arg(contact.value("id").toInt()).arg(problem));
+                continue;
+            }
             if (contact.contains("analyticContact")) hasAnalyticContact=true;
             else hasMeshContact=true;
-            if (importedByBody.contains(contact.value("actionBodyId").toInt(-1))
-                || importedByBody.contains(contact.value("baseBodyId").toInt(-1)))
-                issue("contacts", QStringLiteral("接触 %1 暂不支持直接作用于外部 MNF 柔性体").arg(contact.value("id").toInt()));
         }
         if (hasAnalyticContact && hasMeshContact)
             issue("contacts", QStringLiteral("解析形状与 CAD 或面片接触采用不同的接触力模型，当前求解方案不能同时启用。"));
@@ -1090,8 +1281,12 @@ public:
     {
         errors.clear();
         if (!doc.root.value("motionData").isObject()) { issue("motionData", QStringLiteral("缺少原始 Motion 设置对象")); return; }
-        if (doc.root.contains("formatVersion") && (!integer(doc.root.value("formatVersion"), 1) || doc.root.value("formatVersion").toInt() != 1))
-            issue("formatVersion", QStringLiteral("仅支持原始格式版本 1"));
+        const int version=doc.root.value("formatVersion").toInt(1);
+        const int required=requiredMotionVersion(doc.root.value("motionData").toObject(),doc.root.value("modelMigration").toObject());
+        if (doc.root.contains("formatVersion") && (!integer(doc.root.value("formatVersion"),1) || version>nativeMotionVersion))
+            issue("formatVersion",QStringLiteral("无法读取该运动数据格式版本"));
+        else if (version<required)
+            issue("formatVersion",QStringLiteral("该模型含较新的求解设置或对象，请使用版本 %1 或更高的运动数据").arg(required));
         const auto data = doc.root.value("motionData").toObject();
         int total = 0;
         QSet<int> forceIds;
@@ -1122,6 +1317,11 @@ public:
         }
         for (const auto& name : collectionNames())
             for (const auto& item : doc.collection(name)) if (item.isObject()) record(name, item.toObject());
+        try {
+            const auto list=doc.collection("markerLoads");
+            const NativeLoadDependencies network(list);
+            for (const auto& v:list) network.program(v.toObject()["id"].toInt(-1));
+        } catch (const std::exception& ex) {issue("markerLoads",QString::fromUtf8(ex.what()));}
         const auto harness=Harness::issue(doc.collection("flexibleCables"),doc.collection("bodies"));
         if (!harness.isEmpty()) issue("flexibleCables",harness);
         if (data.contains("hydraulicFluid")) {
@@ -1621,6 +1821,7 @@ bool parseNativeMotionDocument(const QByteArray& bytes, NativeMotionDocument& ou
     }
 
     migrateActionCurveReferences(document);
+    if (!NativeMnfAssets::restore(document,error)) return false;
     if (!validateNativeMotionDocument(document, error)) return false;
     out = std::move(document);
     return true;
@@ -1652,6 +1853,7 @@ bool writeNativeMotionDocument(const QString& path, const NativeMotionDocument& 
             for (int row = 0; row < definitions.size(); ++row) {
                 auto definition = definitions.at(row).toObject();
                 const auto reference = definition.value(field).toString();
+                if (collection == "importedMnfBodies" && NativeMnfAssets::contains(root,reference)) continue;
                 const bool packed = collection == "importedMnfBodies" && document.projectAssetNames.contains(reference);
                 if (reference.isEmpty() || (!packed && !copyExchangeAssets)) continue;
                 const QFileInfo input(document.assetPath(reference));

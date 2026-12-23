@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionVelocityCurveForce.h"
+#include "NativeFlexContact.h"
 
 #include "../UI/MotionUiHelpers.h"
 #include "../UI/MotionCurveTable.h"
@@ -2710,6 +2711,9 @@ namespace MxMotionExt
                 double effectiveMassKg = 1.0;
                 const motion::MotionBody* rawBodyA = nullptr;
                 const motion::MotionBody* rawBodyB = nullptr;
+                bool smoothCoulomb = false;
+                double staticMu = 0., kineticMu = 0.;
+                double peakSlipMmS = 0., dynamicSlipMmS = 0.;
                 mutable BounceLatchState state;
             };
 
@@ -2842,6 +2846,19 @@ namespace MxMotionExt
                 const double relvel_t_mag = relvel_t.Length();
 
                 motion::MotionVector<> force = forceN * normal_dir;
+                if (entry.smoothCoulomb) {
+                    // 以两个速度为分界。低速区为过零的奇三次函数，随后平滑过渡到动摩擦平台。
+                    if (relvel_t_mag<=1.e-15 || forceN<=0.) return force;
+                    double mu=entry.kineticMu;
+                    if (relvel_t_mag<entry.peakSlipMmS) {
+                        const double q=relvel_t_mag/entry.peakSlipMmS;
+                        mu=entry.staticMu*q*(1.5-.5*q*q);
+                    } else if (relvel_t_mag<entry.dynamicSlipMmS) {
+                        const double q=(relvel_t_mag-entry.peakSlipMmS)/(entry.dynamicSlipMmS-entry.peakSlipMmS);
+                        mu=entry.staticMu+(entry.kineticMu-entry.staticMu)*q*q*(3.-2.*q);
+                    }
+                    return force-(mu*forceN/relvel_t_mag)*relvel_t;
+                }
                 if (forceN > 0.0 && (mat.mu_eff > 0.0f || mat.mu_k_eff > 0.0f)
                     && relvel_t_mag >= sys.GetSlipVelocityThreshold() && relvel_t_mag > 1e-15)
                 {
@@ -3019,10 +3036,10 @@ namespace MxMotionExt
         for (const auto& val : contacts)
         {
             const QJsonObject o = val.toObject();
-            if (!isEntityEnabled(o))
+            if (!isEntityEnabled(o) || MotionOcc::isFlexContact(input.document,o))
                 continue;
             const ContactVelocityCurveLaw law = ContactVelocityCurveLaw::fromJson(o.value(QStringLiteral("contactCurve")).toObject());
-            if (law.hasActiveCurve())
+            if (law.hasActiveCurve() || o.value("normalLaw")=="PowerStep")
             {
                 anyActive = true;
                 break;
@@ -3035,10 +3052,11 @@ namespace MxMotionExt
         for (const auto& val : contacts)
         {
             const QJsonObject o = val.toObject();
-            if (!isEntityEnabled(o))
+            if (!isEntityEnabled(o) || MotionOcc::isFlexContact(input.document,o))
                 continue;
             const ContactVelocityCurveLaw law = ContactVelocityCurveLaw::fromJson(o.value(QStringLiteral("contactCurve")).toObject());
-            if (!law.hasActiveCurve())
+            const bool powerStep=o.value("normalLaw")=="PowerStep";
+            if (!law.hasActiveCurve() && !powerStep)
                 continue;
 
             QString err;
@@ -3057,10 +3075,12 @@ namespace MxMotionExt
                 continue;
 
             const int slot = static_cast<int>(algo->slotEntries.size());
-            if (slot >= 9998)
-                break;
-            if (!tagSharedContactMaterial(system, bodyA, bodyB, slot))
+            if (slot >= 9998 || !tagSharedContactMaterial(system, bodyA, bodyB, slot)) {
+                if (powerStep)
+                    throw std::runtime_error("接触材料没有绑定到指定的运动体对，请核对形体和配对关系。");
+                if (slot>=9998) break;
                 continue;
+            }
 
             const double kRaw = o.value(QStringLiteral("stiffness")).toDouble(100000.0);
             const double eRaw = o.value(QStringLiteral("forceExponent")).toDouble(1.5);
@@ -3077,6 +3097,21 @@ namespace MxMotionExt
             NativeCurveContactForceSMC::ContactSlotEntry entry;
             entry.contactId = cid;
             entry.law = law;
+            if (powerStep && !law.hasActiveCurve()) {
+                entry.law.stiffnessMode=ContactVelocityCurveLaw::StiffnessMode::BaseConstant;
+                entry.law.dampingMode=ContactVelocityCurveLaw::DampingMode::BaseConstant;
+                entry.law.latchImpactSpeedPerBounce=false;
+            }
+            if (o.value("frictionEnabled").toBool() && o.value("frictionLaw")=="SmoothCoulomb") {
+                entry.staticMu=o.value("staticFriction").toDouble(-1.);
+                entry.kineticMu=o.value("dynamicFriction").toDouble(-1.);
+                entry.peakSlipMmS=o.value("stictionVelocity").toDouble();
+                entry.dynamicSlipMmS=o.value("frictionVelocity").toDouble();
+                if (!(entry.staticMu>=0. && entry.kineticMu>=0. && entry.peakSlipMmS>0. &&
+                    entry.dynamicSlipMmS>entry.peakSlipMmS && std::isfinite(entry.staticMu+entry.kineticMu+entry.dynamicSlipMmS)))
+                    throw std::runtime_error("接触的动静摩擦系数或过渡速度无效。");
+                entry.smoothCoulomb=true;
+            }
             entry.baseStiffnessNPerMm = (kRaw > 0.0) ? kRaw : 100000.0;
             entry.baseDampingNsPerMm = std::max(0.0, o.value(QStringLiteral("materialDamping")).toDouble(0.05));
             entry.baseExponent = (eRaw > 0.0) ? eRaw : 1.5;

@@ -1,6 +1,9 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionPanelHub.h"
+#include "MotionImportDialog.h"
+#include "MotionMigrationVisuals.h"
+#include <QScopedValueRollback>
 #include "MotionExtentFit.h"
 #include <QActionGroup>
 #include "MotionTrialGuide.h"
@@ -16,6 +19,7 @@
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "NativeMnfPreview.h"
+#include "NativeMnfSelection.h"
 #include "mMotionFlexBridge.h"
 #include "mMotionRefMap.h"
 
@@ -79,6 +83,7 @@
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QEventLoop>
 #include <QFile>
@@ -1550,6 +1555,7 @@ namespace MxMotionExt
             QString error;
             MotionOcc::NativeMotionDocument imported;
             QJsonArray mxParts;
+            std::shared_ptr<Migration::PreparedSolids> migratedGeometry;
             QString candidateStep;
             bool sourceJustImported = false;
             std::shared_ptr<QTemporaryDir> tmpBrepDir;
@@ -1596,6 +1602,22 @@ namespace MxMotionExt
                     out.imported.root.insert(QStringLiteral("_mxmotionPartMeta"), partMeta);
                 }
 
+                // 仅对独立迁移文件使用随文档保存的几何。原生部件、明确的 CAD 引用仍优先。
+                // 在后台完成校验，禁止误取恰巧同名的外部 STEP。
+                const auto meta=out.imported.root.value("modelMigration").toObject();
+                if (out.mxParts.isEmpty() && !meta.isEmpty() && meta.contains("shapes") &&
+                    out.imported.root.value("geometryExchange").toObject().isEmpty() &&
+                    out.imported.root.value("generatorNotes").toObject().isEmpty()) {
+                    if (!meta.value("shapes").isArray() || meta.value("version").toInt()>2 ||
+                        meta.value("files").toArray().isEmpty()) {
+                        out.readOk=false;
+                        out.error=QStringLiteral("迁移信息不完整或版本超出支持范围，请重新导出模型");
+                        return;
+                    }
+                    out.migratedGeometry=std::make_shared<Migration::PreparedSolids>();
+                    out.readOk=Migration::prepareImportedSolids(out.imported,*out.migratedGeometry,out.error);
+                    return;
+                }
                 const auto tryResolveStepRef = [&](const QString& stepRef) -> QString {
                     if (stepRef.trimmed().isEmpty())
                         return {};
@@ -1748,7 +1770,7 @@ namespace MxMotionExt
                         continue;
                     MotionOcc::RigidFlexResult preview;
                     QString pErr;
-                    if (!MotionOcc::readMnfModePreview(mnfPath, preview, pErr))
+                    if (!MotionOcc::readMnfSelection(mnfPath, mObj, preview, pErr))
                         continue;
                     std::vector<int> srcTris = std::move(preview.surfaceTriangles);
                     if (srcTris.empty() && mObj.contains(QStringLiteral("fallbackSurfaceTriangles")))
@@ -1770,6 +1792,24 @@ namespace MxMotionExt
             std::shared_ptr<ParsedMotionImportPayload> m_payload;
         };
     } // namespace
+
+    void MotionPanelHub::editImportedDesignInteractive()
+    {
+        if (m_importingMotionJson) return;
+        QScopedValueRollback<bool> guard(m_importingMotionJson,true);
+        Migration::editImportedDesign(motionDialogParent(findMainWindowWidget()));
+    }
+
+    void MotionPanelHub::importExternalModelInteractive()
+    {
+        if (m_importingMotionJson) {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,
+                QStringLiteral("请等待当前模型导入完成。"),true);
+            return;
+        }
+        QScopedValueRollback<bool> guard(m_importingMotionJson,true);
+        Migration::importExternalModel(motionDialogParent(findMainWindowWidget()));
+    }
 
     void MotionPanelHub::importMotionJsonInteractive(const QString& filePath)
     {
@@ -2126,6 +2166,21 @@ namespace MxMotionExt
                 return;
             }
 
+            if (payload->migratedGeometry) {
+                if (curMd!=md || curMd!=activeModelData() || curMd->getModelDataID()!=modelId)
+                    *importError=QStringLiteral("当前模型已切换，请重新打开文件");
+                else
+                    *importError=Migration::reopenMigratedModel(curMd,payload->imported,path,*payload->migratedGeometry);
+                releaseBusy(true);
+                if (!importError->isEmpty()) {
+                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,*importError,true);
+                    if (!silentUi)
+                        MechMainWindow::mFramelessMessageBox::warning(
+                            findMainWindowWidget(),QStringLiteral("打开运动模型失败"),*importError);
+                }
+                return;
+            }
+
             if (curMd->getMeshData() && curMd->getMeshData()->getAllPartIds().empty() && curMd->getGeoManager())
             {
                 auto launchStepImportAndFinalize = [=](const QString& stepToLoad) {
@@ -2329,6 +2384,8 @@ namespace MxMotionExt
             return;
         }
         MotionOcc::NativeMotionDocument savedDocBackup = rec.extDoc;
+        // 仅在导出时标记时间。同步模型、预检或打开其他文件不应改动当前工程。
+        rec.extDoc.root.insert("exportTime",QDateTime::currentDateTime().toString(Qt::ISODate));
         MotionModelStore::prepareCompanionCadReference(md, rec, path, /*portableCopyOrExport=*/true);
 
         QString error;

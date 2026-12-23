@@ -1,0 +1,2849 @@
+{
+    "description": "linkage",
+    "formatVersion": 1,
+    "modelMigration": {
+        "assisted": false,
+        "baseline": {
+            "bodies": [
+                {
+                    "centerOfMass": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 0,
+                    "inertia": [
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": true,
+                    "mass": 0,
+                    "name": "地面"
+                },
+                {
+                    "centerOfMass": {
+                        "x": 24,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 1,
+                    "inertia": [
+                        4.965888337884953,
+                        38.04741285631985,
+                        41.95021205369995,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": false,
+                    "mass": 0.09966460692233048,
+                    "name": "crank"
+                },
+                {
+                    "centerOfMass": {
+                        "x": 139,
+                        "y": 62.5,
+                        "z": 10
+                    },
+                    "enabled": true,
+                    "id": 2,
+                    "inertia": [
+                        474.10462788621544,
+                        992.2871095952645,
+                        1462.1512492795755,
+                        -673.6757219773053,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": false,
+                    "mass": 0.3141102371781177,
+                    "name": "rod"
+                },
+                {
+                    "centerOfMass": {
+                        "x": 230,
+                        "y": 62.5,
+                        "z": 0
+                    },
+                    "enabled": true,
+                    "id": 3,
+                    "inertia": [
+                        371.9238506581668,
+                        11.116820817884951,
+                        380.7473958395469,
+                        0,
+                        0,
+                        0
+                    ],
+                    "inertiaConvention": "tensor",
+                    "isCustomMassProps": true,
+                    "isFixed": false,
+                    "mass": 0.21499459092233048,
+                    "name": "rocker"
+                }
+            ],
+            "drives": [
+                {
+                    "controlMode": "Position",
+                    "driveType": "JointDrive",
+                    "enabled": true,
+                    "expression": "(6.283185307179586*t/((1)))*(57.29577951308232)",
+                    "id": 0,
+                    "motionType": "Rotation",
+                    "name": "motor",
+                    "targetJointId": 0
+                }
+            ],
+            "joints": [
+                {
+                    "actionBodyId": 1,
+                    "axis": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 1
+                    },
+                    "baseBodyId": 0,
+                    "enabled": true,
+                    "id": 0,
+                    "jointType": "Revolute",
+                    "name": "input",
+                    "origin": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    }
+                },
+                {
+                    "actionBodyId": 2,
+                    "axis": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 1
+                    },
+                    "baseBodyId": 1,
+                    "enabled": true,
+                    "id": 1,
+                    "jointType": "Revolute",
+                    "name": "wrist",
+                    "origin": {
+                        "x": 48,
+                        "y": 0,
+                        "z": 0
+                    }
+                },
+                {
+                    "actionBodyId": 2,
+                    "axis": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 1
+                    },
+                    "baseBodyId": 3,
+                    "enabled": true,
+                    "id": 2,
+                    "jointType": "Revolute",
+                    "name": "knuckle",
+                    "origin": {
+                        "x": 230,
+                        "y": 125,
+                        "z": 0
+                    }
+                },
+                {
+                    "actionBodyId": 3,
+                    "axis": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 1
+                    },
+                    "baseBodyId": 0,
+                    "enabled": true,
+                    "id": 3,
+                    "jointType": "Revolute",
+                    "name": "output",
+                    "origin": {
+                        "x": 230,
+                        "y": 0,
+                        "z": 0
+                    }
+                }
+            ],
+            "markers": [
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 0,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "O",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 1,
+                    "localPosition": {
+                        "x": 230,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "D",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 2,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": -11
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "left",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 0,
+                    "enabled": true,
+                    "id": 3,
+                    "localPosition": {
+                        "x": 230,
+                        "y": 0,
+                        "z": -11
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "right",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 4,
+                    "localPosition": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "O",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 5,
+                    "localPosition": {
+                        "x": 48,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "A",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 1,
+                    "enabled": true,
+                    "id": 6,
+                    "localPosition": {
+                        "x": 24,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "mid_eye",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 7,
+                    "localPosition": {
+                        "x": 48,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "A",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 8,
+                    "localPosition": {
+                        "x": 230,
+                        "y": 125,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "B",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 9,
+                    "localPosition": {
+                        "x": 48,
+                        "y": 0,
+                        "z": 10
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "eye_A",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 2,
+                    "enabled": true,
+                    "id": 10,
+                    "localPosition": {
+                        "x": 230,
+                        "y": 125,
+                        "z": 10
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "eye_B",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 3,
+                    "enabled": true,
+                    "id": 11,
+                    "localPosition": {
+                        "x": 230,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "D",
+                    "size": 6,
+                    "visible": false
+                },
+                {
+                    "bodyId": 3,
+                    "enabled": true,
+                    "id": 12,
+                    "localPosition": {
+                        "x": 230,
+                        "y": 125,
+                        "z": 0
+                    },
+                    "localRotation": {
+                        "w": 1,
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "name": "B",
+                    "size": 6,
+                    "visible": false
+                }
+            ],
+            "scenarios": [
+                {
+                    "analysisType": "Dynamic",
+                    "curveRequests": [
+                        {
+                            "component": 0,
+                            "id": 0,
+                            "name": "orbit · 位置 X",
+                            "sourceId": 6,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 1,
+                            "name": "orbit · 位置 Y",
+                            "sourceId": 6,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 2,
+                            "name": "orbit · 位置 Z",
+                            "sourceId": 6,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 0,
+                            "id": 3,
+                            "name": "path_B · 位置 X",
+                            "sourceId": 8,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 1,
+                            "id": 4,
+                            "name": "path_B · 位置 Y",
+                            "sourceId": 8,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        },
+                        {
+                            "component": 2,
+                            "id": 5,
+                            "name": "path_B · 位置 Z",
+                            "sourceId": 8,
+                            "sourceType": "markers",
+                            "variable": "Position",
+                            "visible": true
+                        }
+                    ],
+                    "enabled": true,
+                    "endTime": 1,
+                    "gravity": {
+                        "x": 0,
+                        "y": -9810,
+                        "z": 0
+                    },
+                    "id": 0,
+                    "name": "导入工况",
+                    "stepSize": 0.001
+                }
+            ]
+        },
+        "bindings": [
+            {
+                "file": 0,
+                "kind": "UNITS",
+                "line": 2,
+                "source": "",
+                "targets": [
+                    "units/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "UNITS",
+                "line": 3,
+                "source": "",
+                "targets": [
+                    "units/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "DESIGN",
+                "line": 6,
+                "source": ".linkage.crank_length",
+                "targets": [
+                    "designValues/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "DESIGN",
+                "line": 7,
+                "source": ".linkage.rpm",
+                "targets": [
+                    "designValues/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "DESIGN",
+                "line": 8,
+                "source": ".linkage.period",
+                "targets": [
+                    "designValues/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "DESIGN",
+                "line": 9,
+                "source": ".linkage.reach",
+                "targets": [
+                    "designValues/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 10,
+                "source": ".linkage.ground.O",
+                "targets": [
+                    "markers/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 11,
+                "source": ".linkage.ground.D",
+                "targets": [
+                    "markers/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 12,
+                "source": ".linkage.ground.left",
+                "targets": [
+                    "markers/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 13,
+                "source": ".linkage.ground.right",
+                "targets": [
+                    "markers/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 14,
+                "source": ".linkage.ground.frame",
+                "targets": [
+                    "shapes/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 15,
+                "source": ".linkage.ground.pin_O",
+                "targets": [
+                    "shapes/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 16,
+                "source": ".linkage.ground.pin_D",
+                "targets": [
+                    "shapes/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "PART",
+                "line": 18,
+                "source": ".linkage.crank",
+                "targets": [
+                    "bodies/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 20,
+                "source": ".linkage.crank.O",
+                "targets": [
+                    "markers/4"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 21,
+                "source": ".linkage.crank.A",
+                "targets": [
+                    "markers/5"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 22,
+                "source": ".linkage.crank.mid_eye",
+                "targets": [
+                    "markers/6"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 23,
+                "source": ".linkage.crank.arm",
+                "targets": [
+                    "shapes/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MASS",
+                "line": 24,
+                "source": ".linkage.crank",
+                "targets": [
+                    "bodies/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "PART",
+                "line": 27,
+                "source": ".linkage.rod",
+                "targets": [
+                    "bodies/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 29,
+                "source": ".linkage.rod.A",
+                "targets": [
+                    "markers/7"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 30,
+                "source": ".linkage.rod.B",
+                "targets": [
+                    "markers/8"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 31,
+                "source": ".linkage.rod.eye_A",
+                "targets": [
+                    "markers/9"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 32,
+                "source": ".linkage.rod.eye_B",
+                "targets": [
+                    "markers/10"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 33,
+                "source": ".linkage.rod.arm",
+                "targets": [
+                    "shapes/4"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MASS",
+                "line": 34,
+                "source": ".linkage.rod",
+                "targets": [
+                    "bodies/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "PART",
+                "line": 37,
+                "source": ".linkage.rocker",
+                "targets": [
+                    "bodies/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 39,
+                "source": ".linkage.rocker.D",
+                "targets": [
+                    "markers/11"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MARKER",
+                "line": 40,
+                "source": ".linkage.rocker.B",
+                "targets": [
+                    "markers/12"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "GRAPHICS",
+                "line": 41,
+                "source": ".linkage.rocker.arm",
+                "targets": [
+                    "shapes/5"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MASS",
+                "line": 42,
+                "source": ".linkage.rocker",
+                "targets": [
+                    "bodies/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "JOINT",
+                "line": 45,
+                "source": ".linkage.input",
+                "targets": [
+                    "joints/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "JOINT",
+                "line": 46,
+                "source": ".linkage.wrist",
+                "targets": [
+                    "joints/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "JOINT",
+                "line": 47,
+                "source": ".linkage.knuckle",
+                "targets": [
+                    "joints/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "JOINT",
+                "line": 48,
+                "source": ".linkage.output",
+                "targets": [
+                    "joints/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "MOTION",
+                "line": 49,
+                "source": ".linkage.motor",
+                "targets": [
+                    "drives/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "ACCGRAV",
+                "line": 50,
+                "source": ".linkage.gravity",
+                "targets": [
+                    "scenarios/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "REQUEST",
+                "line": 51,
+                "source": ".linkage.orbit",
+                "targets": [
+                    "curveRequests/0",
+                    "curveRequests/1",
+                    "curveRequests/2",
+                    "sourceRequests/0"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "REQUEST",
+                "line": 52,
+                "source": ".linkage.path_B",
+                "targets": [
+                    "curveRequests/3",
+                    "curveRequests/4",
+                    "curveRequests/5",
+                    "sourceRequests/1"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "REQUEST",
+                "line": 53,
+                "source": ".linkage.bearing",
+                "targets": [
+                    "sourceRequests/2"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "REQUEST",
+                "line": 54,
+                "source": ".linkage.torque",
+                "targets": [
+                    "sourceRequests/3"
+                ],
+                "useSourceName": false
+            },
+            {
+                "file": 0,
+                "kind": "SIMULATE",
+                "line": 55,
+                "source": ".linkage",
+                "targets": [
+                    "scenarios/0"
+                ],
+                "useSourceName": false
+            }
+        ],
+        "cableApproximation": false,
+        "cableDamping": 0,
+        "cableRoutes": [
+        ],
+        "designValues": [
+            {
+                "choices": [
+                ],
+                "dependsOn": [
+                ],
+                "derived": false,
+                "expression": "48",
+                "initial": 48,
+                "integer": false,
+                "name": ".linkage.crank_length",
+                "range": [
+                    32,
+                    60
+                ],
+                "unit": "length",
+                "value": 48
+            },
+            {
+                "choices": [
+                ],
+                "dependsOn": [
+                ],
+                "derived": false,
+                "expression": "60",
+                "initial": 60,
+                "integer": false,
+                "name": ".linkage.rpm",
+                "range": [
+                    15,
+                    120
+                ],
+                "unit": "",
+                "value": 60
+            },
+            {
+                "choices": [
+                ],
+                "dependsOn": [
+                    ".linkage.rpm"
+                ],
+                "derived": true,
+                "expression": "(60.0/.linkage.rpm)",
+                "initial": 1,
+                "integer": false,
+                "name": ".linkage.period",
+                "range": [
+                ],
+                "unit": "",
+                "value": 1
+            },
+            {
+                "choices": [
+                ],
+                "dependsOn": [
+                    ".linkage.crank_length"
+                ],
+                "derived": true,
+                "expression": "(230.0-.linkage.crank_length)",
+                "initial": 182,
+                "integer": false,
+                "name": ".linkage.reach",
+                "range": [
+                ],
+                "unit": "",
+                "value": 182
+            }
+        ],
+        "differences": 5,
+        "files": [
+            {
+                "digest": "8e12345c98891e3f1ac01913b0a39ca697a9bb1e3fe76b7ca293936cef36229d",
+                "name": "linkage.cmd",
+                "version": ""
+            }
+        ],
+        "format": "CMD",
+        "hasSourceScenario": true,
+        "hingeFrames": [
+            {
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "i": 1,
+                "j": 0,
+                "joint": 0,
+                "key": ".linkage.input",
+                "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "x": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                },
+                "y": {
+                    "x": 0,
+                    "y": 1,
+                    "z": 0
+                }
+            },
+            {
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "i": 2,
+                "j": 1,
+                "joint": 1,
+                "key": ".linkage.wrist",
+                "origin": {
+                    "x": 48,
+                    "y": 0,
+                    "z": 0
+                },
+                "x": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                },
+                "y": {
+                    "x": 0,
+                    "y": 1,
+                    "z": 0
+                }
+            },
+            {
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "i": 2,
+                "j": 3,
+                "joint": 2,
+                "key": ".linkage.knuckle",
+                "origin": {
+                    "x": 230,
+                    "y": 125,
+                    "z": 0
+                },
+                "x": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                },
+                "y": {
+                    "x": 0,
+                    "y": 1,
+                    "z": 0
+                }
+            },
+            {
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "i": 3,
+                "j": 0,
+                "joint": 3,
+                "key": ".linkage.output",
+                "origin": {
+                    "x": 230,
+                    "y": 0,
+                    "z": 0
+                },
+                "x": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                },
+                "y": {
+                    "x": 0,
+                    "y": 1,
+                    "z": 0
+                }
+            }
+        ],
+        "model": "linkage",
+        "origin": "linkage.cmd",
+        "recipe": [
+            {
+                "context": "",
+                "fields": {
+                    "ANGLE": "deg",
+                    "FORCE": "newton",
+                    "LENGTH": "mm",
+                    "MASS": "kg",
+                    "TIME": "sec"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "UNITS",
+                "last": 2,
+                "line": 2,
+                "options": [
+                ],
+                "owner": "",
+                "variant": ""
+            },
+            {
+                "context": "",
+                "fields": {
+                    "COORDINATE_SYSTEM_TYPE": "cartesian",
+                    "ORIENTATION_TYPE": "body313"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "UNITS",
+                "last": 3,
+                "line": 3,
+                "options": [
+                ],
+                "owner": "",
+                "variant": ""
+            },
+            {
+                "context": "",
+                "fields": {
+                    "MODEL_NAME": "linkage"
+                },
+                "file": 0,
+                "id": ".linkage",
+                "kind": "MODEL",
+                "last": 4,
+                "line": 4,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "DEFAULT_COORDINATE_SYSTEM": ".linkage.ground"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "DEFAULTS",
+                "last": 5,
+                "line": 5,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "RANGE": "32,60",
+                    "REAL_VALUE": "48",
+                    "UNITS": "length",
+                    "USE_RANGE": "yes",
+                    "VARIABLE_NAME": ".linkage.crank_length"
+                },
+                "file": 0,
+                "id": ".linkage.crank_length",
+                "kind": "DESIGN",
+                "last": 6,
+                "line": 6,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "RANGE": "15,120",
+                    "REAL_VALUE": "60",
+                    "USE_RANGE": "yes",
+                    "VARIABLE_NAME": ".linkage.rpm"
+                },
+                "file": 0,
+                "id": ".linkage.rpm",
+                "kind": "DESIGN",
+                "last": 7,
+                "line": 7,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "REAL_VALUE": "(60.0/.linkage.rpm)",
+                    "VARIABLE_NAME": ".linkage.period"
+                },
+                "file": 0,
+                "id": ".linkage.period",
+                "kind": "DESIGN",
+                "last": 8,
+                "line": 8,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "REAL_VALUE": "(230.0-.linkage.crank_length)",
+                    "VARIABLE_NAME": ".linkage.reach"
+                },
+                "file": 0,
+                "id": ".linkage.reach",
+                "kind": "DESIGN",
+                "last": 9,
+                "line": 9,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "LOCATION": "0,0,0",
+                    "MARKER_NAME": ".linkage.ground.O"
+                },
+                "file": 0,
+                "id": ".linkage.ground.O",
+                "kind": "MARKER",
+                "last": 10,
+                "line": 10,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "LOCATION": "230,0,0",
+                    "MARKER_NAME": ".linkage.ground.D"
+                },
+                "file": 0,
+                "id": ".linkage.ground.D",
+                "kind": "MARKER",
+                "last": 11,
+                "line": 11,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "LOCATION": "0,0,-11",
+                    "MARKER_NAME": ".linkage.ground.left"
+                },
+                "file": 0,
+                "id": ".linkage.ground.left",
+                "kind": "MARKER",
+                "last": 12,
+                "line": 12,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "LOCATION": "230,0,-11",
+                    "MARKER_NAME": ".linkage.ground.right"
+                },
+                "file": 0,
+                "id": ".linkage.ground.right",
+                "kind": "MARKER",
+                "last": 13,
+                "line": 13,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "DEPTH": "10",
+                    "I_MARKER": ".linkage.ground.left",
+                    "J_MARKER": ".linkage.ground.right",
+                    "LINK_NAME": ".linkage.ground.frame",
+                    "WIDTH": "35"
+                },
+                "file": 0,
+                "id": ".linkage.ground.frame",
+                "kind": "GRAPHICS",
+                "last": 14,
+                "line": 14,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "LINK"
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "CENTER_MARKER": ".linkage.ground.left",
+                    "CYLINDER_NAME": ".linkage.ground.pin_O",
+                    "LENGTH": "21",
+                    "RADIUS": "6"
+                },
+                "file": 0,
+                "id": ".linkage.ground.pin_O",
+                "kind": "GRAPHICS",
+                "last": 15,
+                "line": 15,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "CYLINDER"
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "CENTER_MARKER": ".linkage.ground.right",
+                    "CYLINDER_NAME": ".linkage.ground.pin_D",
+                    "LENGTH": "21",
+                    "RADIUS": "6"
+                },
+                "file": 0,
+                "id": ".linkage.ground.pin_D",
+                "kind": "GRAPHICS",
+                "last": 16,
+                "line": 16,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "CYLINDER"
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "LOCATION": "0,0,0",
+                    "PART_NAME": ".linkage.crank"
+                },
+                "file": 0,
+                "id": ".linkage.crank",
+                "kind": "PART",
+                "last": 18,
+                "line": 18,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "DEFAULT_COORDINATE_SYSTEM": ".linkage.crank"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "DEFAULTS",
+                "last": 19,
+                "line": 19,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.crank",
+                "fields": {
+                    "LOCATION": "0,0,0",
+                    "MARKER_NAME": ".linkage.crank.O"
+                },
+                "file": 0,
+                "id": ".linkage.crank.O",
+                "kind": "MARKER",
+                "last": 20,
+                "line": 20,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.crank",
+                "fields": {
+                    "LOCATION": "(.linkage.crank_length),0,0",
+                    "MARKER_NAME": ".linkage.crank.A"
+                },
+                "file": 0,
+                "id": ".linkage.crank.A",
+                "kind": "MARKER",
+                "last": 21,
+                "line": 21,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.crank",
+                "fields": {
+                    "LOCATION": "(.linkage.crank_length/2),0,0",
+                    "MARKER_NAME": ".linkage.crank.mid_eye"
+                },
+                "file": 0,
+                "id": ".linkage.crank.mid_eye",
+                "kind": "MARKER",
+                "last": 22,
+                "line": 22,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.crank",
+                "fields": {
+                    "DEPTH": "8",
+                    "I_MARKER": ".linkage.crank.O",
+                    "J_MARKER": ".linkage.crank.A",
+                    "LINK_NAME": ".linkage.crank.arm",
+                    "WIDTH": "24"
+                },
+                "file": 0,
+                "id": ".linkage.crank.arm",
+                "kind": "GRAPHICS",
+                "last": 23,
+                "line": 23,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "LINK"
+            },
+            {
+                "context": ".linkage.crank",
+                "fields": {
+                    "DENSITY": "7.801E-6",
+                    "PART_NAME": ".linkage.crank"
+                },
+                "file": 0,
+                "id": ".linkage.crank",
+                "kind": "MASS",
+                "last": 24,
+                "line": 24,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.crank",
+                "fields": {
+                    "DEFAULT_COORDINATE_SYSTEM": ".linkage.ground"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "DEFAULTS",
+                "last": 26,
+                "line": 26,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "LOCATION": "(.linkage.crank_length),0,0",
+                    "PART_NAME": ".linkage.rod"
+                },
+                "file": 0,
+                "id": ".linkage.rod",
+                "kind": "PART",
+                "last": 27,
+                "line": 27,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "DEFAULT_COORDINATE_SYSTEM": ".linkage.rod"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "DEFAULTS",
+                "last": 28,
+                "line": 28,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rod",
+                "fields": {
+                    "LOCATION": "0,0,0",
+                    "MARKER_NAME": ".linkage.rod.A"
+                },
+                "file": 0,
+                "id": ".linkage.rod.A",
+                "kind": "MARKER",
+                "last": 29,
+                "line": 29,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rod",
+                "fields": {
+                    "LOCATION": "(.linkage.reach),125,0",
+                    "MARKER_NAME": ".linkage.rod.B"
+                },
+                "file": 0,
+                "id": ".linkage.rod.B",
+                "kind": "MARKER",
+                "last": 30,
+                "line": 30,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rod",
+                "fields": {
+                    "LOCATION": "0,0,10",
+                    "MARKER_NAME": ".linkage.rod.eye_A"
+                },
+                "file": 0,
+                "id": ".linkage.rod.eye_A",
+                "kind": "MARKER",
+                "last": 31,
+                "line": 31,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rod",
+                "fields": {
+                    "LOCATION": "(.linkage.reach),125,10",
+                    "MARKER_NAME": ".linkage.rod.eye_B"
+                },
+                "file": 0,
+                "id": ".linkage.rod.eye_B",
+                "kind": "MARKER",
+                "last": 32,
+                "line": 32,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rod",
+                "fields": {
+                    "DEPTH": "9",
+                    "I_MARKER": ".linkage.rod.eye_A",
+                    "J_MARKER": ".linkage.rod.eye_B",
+                    "LINK_NAME": ".linkage.rod.arm",
+                    "WIDTH": "19"
+                },
+                "file": 0,
+                "id": ".linkage.rod.arm",
+                "kind": "GRAPHICS",
+                "last": 33,
+                "line": 33,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "LINK"
+            },
+            {
+                "context": ".linkage.rod",
+                "fields": {
+                    "DENSITY": "7.801E-6",
+                    "PART_NAME": ".linkage.rod"
+                },
+                "file": 0,
+                "id": ".linkage.rod",
+                "kind": "MASS",
+                "last": 34,
+                "line": 34,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rod",
+                "fields": {
+                    "DEFAULT_COORDINATE_SYSTEM": ".linkage.ground"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "DEFAULTS",
+                "last": 36,
+                "line": 36,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "LOCATION": "230,0,0",
+                    "PART_NAME": ".linkage.rocker"
+                },
+                "file": 0,
+                "id": ".linkage.rocker",
+                "kind": "PART",
+                "last": 37,
+                "line": 37,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "DEFAULT_COORDINATE_SYSTEM": ".linkage.rocker"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "DEFAULTS",
+                "last": 38,
+                "line": 38,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rocker",
+                "fields": {
+                    "LOCATION": "0,0,0",
+                    "MARKER_NAME": ".linkage.rocker.D"
+                },
+                "file": 0,
+                "id": ".linkage.rocker.D",
+                "kind": "MARKER",
+                "last": 39,
+                "line": 39,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rocker",
+                "fields": {
+                    "LOCATION": "0,125,0",
+                    "MARKER_NAME": ".linkage.rocker.B"
+                },
+                "file": 0,
+                "id": ".linkage.rocker.B",
+                "kind": "MARKER",
+                "last": 40,
+                "line": 40,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rocker",
+                "fields": {
+                    "DEPTH": "8",
+                    "I_MARKER": ".linkage.rocker.D",
+                    "J_MARKER": ".linkage.rocker.B",
+                    "LINK_NAME": ".linkage.rocker.arm",
+                    "WIDTH": "24"
+                },
+                "file": 0,
+                "id": ".linkage.rocker.arm",
+                "kind": "GRAPHICS",
+                "last": 41,
+                "line": 41,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "LINK"
+            },
+            {
+                "context": ".linkage.rocker",
+                "fields": {
+                    "DENSITY": "7.801E-6",
+                    "PART_NAME": ".linkage.rocker"
+                },
+                "file": 0,
+                "id": ".linkage.rocker",
+                "kind": "MASS",
+                "last": 42,
+                "line": 42,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.rocker",
+                "fields": {
+                    "DEFAULT_COORDINATE_SYSTEM": ".linkage.ground"
+                },
+                "file": 0,
+                "id": "",
+                "kind": "DEFAULTS",
+                "last": 44,
+                "line": 44,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "I_MARKER_NAME": ".linkage.crank.O",
+                    "JOINT_NAME": ".linkage.input",
+                    "J_MARKER_NAME": ".linkage.ground.O"
+                },
+                "file": 0,
+                "id": ".linkage.input",
+                "kind": "JOINT",
+                "last": 45,
+                "line": 45,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "REVOLUTE"
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "I_MARKER_NAME": ".linkage.rod.A",
+                    "JOINT_NAME": ".linkage.wrist",
+                    "J_MARKER_NAME": ".linkage.crank.A"
+                },
+                "file": 0,
+                "id": ".linkage.wrist",
+                "kind": "JOINT",
+                "last": 46,
+                "line": 46,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "REVOLUTE"
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "I_MARKER_NAME": ".linkage.rod.B",
+                    "JOINT_NAME": ".linkage.knuckle",
+                    "J_MARKER_NAME": ".linkage.rocker.B"
+                },
+                "file": 0,
+                "id": ".linkage.knuckle",
+                "kind": "JOINT",
+                "last": 47,
+                "line": 47,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "REVOLUTE"
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "I_MARKER_NAME": ".linkage.rocker.D",
+                    "JOINT_NAME": ".linkage.output",
+                    "J_MARKER_NAME": ".linkage.ground.D"
+                },
+                "file": 0,
+                "id": ".linkage.output",
+                "kind": "JOINT",
+                "last": 48,
+                "line": 48,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "REVOLUTE"
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "FUNCTION": "\"360d*time/(.linkage.period)\"",
+                    "JOINT_NAME": ".linkage.input",
+                    "MOTION_NAME": ".linkage.motor",
+                    "TYPE_OF_FREEDOM": "rotational"
+                },
+                "file": 0,
+                "id": ".linkage.motor",
+                "kind": "MOTION",
+                "last": 49,
+                "line": 49,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "GRAVITY_FIELD_NAME": ".linkage.gravity",
+                    "X_COMPONENT_GRAVITY": "0",
+                    "Y_COMPONENT_GRAVITY": "-9810",
+                    "Z_COMPONENT_GRAVITY": "0"
+                },
+                "file": 0,
+                "id": ".linkage.gravity",
+                "kind": "ACCGRAV",
+                "last": 50,
+                "line": 50,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "ADAMS_ID": "1",
+                    "I_MARKER_NAME": ".linkage.crank.mid_eye",
+                    "J_MARKER_NAME": ".linkage.ground.O",
+                    "OUTPUT_TYPE": "displacement",
+                    "REQUEST_NAME": ".linkage.orbit"
+                },
+                "file": 0,
+                "id": ".linkage.orbit",
+                "kind": "REQUEST",
+                "last": 51,
+                "line": 51,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "ADAMS_ID": "2",
+                    "I_MARKER_NAME": ".linkage.rod.B",
+                    "J_MARKER_NAME": ".linkage.ground.O",
+                    "OUTPUT_TYPE": "displacement",
+                    "REQUEST_NAME": ".linkage.path_B"
+                },
+                "file": 0,
+                "id": ".linkage.path_B",
+                "kind": "REQUEST",
+                "last": 52,
+                "line": 52,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "ADAMS_ID": "3",
+                    "F2": "\"JOINT(.linkage.input,0,2,0)\"",
+                    "F3": "\"JOINT(.linkage.input,0,3,0)\"",
+                    "F4": "\"JOINT(.linkage.input,0,4,0)\"",
+                    "F6": "\"JOINT(.linkage.input,0,6,0)\"",
+                    "F7": "\"JOINT(.linkage.input,0,7,0)\"",
+                    "F8": "\"JOINT(.linkage.input,0,8,0)\"",
+                    "REQUEST_NAME": ".linkage.bearing"
+                },
+                "file": 0,
+                "id": ".linkage.bearing",
+                "kind": "REQUEST",
+                "last": 53,
+                "line": 53,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "ADAMS_ID": "4",
+                    "F2": "\"MOTION(.linkage.motor,0,8,0)\"",
+                    "REQUEST_NAME": ".linkage.torque"
+                },
+                "file": 0,
+                "id": ".linkage.torque",
+                "kind": "REQUEST",
+                "last": 54,
+                "line": 54,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": ""
+            },
+            {
+                "context": ".linkage.ground",
+                "fields": {
+                    "END_TIME": "(.linkage.period)",
+                    "INITIAL_STATIC": "no",
+                    "MODEL_NAME": ".linkage",
+                    "NUMBER_OF_STEPS": "1000"
+                },
+                "file": 0,
+                "id": ".linkage",
+                "kind": "SIMULATE",
+                "last": 55,
+                "line": 55,
+                "options": [
+                ],
+                "owner": ".linkage",
+                "variant": "TRANSIENT"
+            }
+        ],
+        "separatePulleys": true,
+        "shapes": [
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 115,
+                    "y": 0,
+                    "z": -11
+                },
+                "dimensions": [
+                    230,
+                    35,
+                    10
+                ],
+                "id": 0,
+                "kind": "LINK",
+                "name": "frame",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -0.5
+                },
+                "dimensions": [
+                    6,
+                    6,
+                    21
+                ],
+                "id": 1,
+                "kind": "CYLINDER",
+                "name": "pin_O",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 0,
+                "center": {
+                    "x": 230,
+                    "y": 0,
+                    "z": -0.5
+                },
+                "dimensions": [
+                    6,
+                    6,
+                    21
+                ],
+                "id": 2,
+                "kind": "CYLINDER",
+                "name": "pin_D",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 1,
+                "center": {
+                    "x": 24,
+                    "y": 0,
+                    "z": 0
+                },
+                "dimensions": [
+                    48,
+                    24,
+                    8
+                ],
+                "id": 3,
+                "kind": "LINK",
+                "name": "arm",
+                "rotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "bodyId": 2,
+                "center": {
+                    "x": 139,
+                    "y": 62.5,
+                    "z": 10
+                },
+                "dimensions": [
+                    220.79175709251467,
+                    19,
+                    9
+                ],
+                "id": 4,
+                "kind": "LINK",
+                "name": "arm",
+                "rotation": {
+                    "w": 0.9550670487778653,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.2963898317060465
+                }
+            },
+            {
+                "bodyId": 3,
+                "center": {
+                    "x": 230,
+                    "y": 62.5,
+                    "z": 0
+                },
+                "dimensions": [
+                    125,
+                    24,
+                    8
+                ],
+                "id": 5,
+                "kind": "LINK",
+                "name": "arm",
+                "rotation": {
+                    "w": 0.7071067811865476,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.7071067811865475
+                }
+            }
+        ],
+        "sourceRequests": [
+            {
+                "axes": "",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "orbit · 位置 X",
+                        "slot": 2,
+                        "sourceId": 6,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "orbit · 位置 Y",
+                        "slot": 3,
+                        "sourceId": 6,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "orbit · 位置 Z",
+                        "slot": 4,
+                        "sourceId": 6,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    }
+                ],
+                "created": 3,
+                "fields": [
+                ],
+                "i": ".linkage.crank.mid_eye",
+                "j": ".linkage.ground.o",
+                "key": ".linkage.orbit",
+                "name": "orbit",
+                "requestId": 1,
+                "type": "DISPLACEMENT"
+            },
+            {
+                "axes": "",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "path_B · 位置 X",
+                        "slot": 2,
+                        "sourceId": 8,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "path_B · 位置 Y",
+                        "slot": 3,
+                        "sourceId": 8,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": 1,
+                        "frame": "world",
+                        "label": "path_B · 位置 Z",
+                        "slot": 4,
+                        "sourceId": 8,
+                        "sourceType": "markers",
+                        "unit": "mm",
+                        "variable": "Position"
+                    }
+                ],
+                "created": 3,
+                "fields": [
+                ],
+                "i": ".linkage.rod.b",
+                "j": ".linkage.ground.o",
+                "key": ".linkage.path_B",
+                "name": "path_B",
+                "requestId": 2,
+                "type": "DISPLACEMENT"
+            },
+            {
+                "axes": "",
+                "columns": [
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": -1,
+                        "frame": "world",
+                        "label": "bearing · 约束力 I X",
+                        "slot": 2,
+                        "sourceId": 0,
+                        "sourceType": "joints",
+                        "unit": "N",
+                        "variable": "ReactionForce"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": -1,
+                        "frame": "world",
+                        "label": "bearing · 约束力 I Y",
+                        "slot": 3,
+                        "sourceId": 0,
+                        "sourceType": "joints",
+                        "unit": "N",
+                        "variable": "ReactionForce"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": -1,
+                        "frame": "world",
+                        "label": "bearing · 约束力 I Z",
+                        "slot": 4,
+                        "sourceId": 0,
+                        "sourceType": "joints",
+                        "unit": "N",
+                        "variable": "ReactionForce"
+                    },
+                    {
+                        "component": 0,
+                        "end": "I",
+                        "factor": -1,
+                        "frame": "world",
+                        "label": "bearing · 约束力矩 I X",
+                        "slot": 6,
+                        "sourceId": 0,
+                        "sourceType": "joints",
+                        "unit": "N·mm",
+                        "variable": "ReactionTorque"
+                    },
+                    {
+                        "component": 1,
+                        "end": "I",
+                        "factor": -1,
+                        "frame": "world",
+                        "label": "bearing · 约束力矩 I Y",
+                        "slot": 7,
+                        "sourceId": 0,
+                        "sourceType": "joints",
+                        "unit": "N·mm",
+                        "variable": "ReactionTorque"
+                    },
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": -1,
+                        "frame": "world",
+                        "label": "bearing · 约束力矩 I Z",
+                        "slot": 8,
+                        "sourceId": 0,
+                        "sourceType": "joints",
+                        "unit": "N·mm",
+                        "variable": "ReactionTorque"
+                    }
+                ],
+                "created": 0,
+                "fields": [
+                    {
+                        "expression": "\"JOINT(.linkage.input,0,2,0)\"",
+                        "field": "F2"
+                    },
+                    {
+                        "expression": "\"JOINT(.linkage.input,0,3,0)\"",
+                        "field": "F3"
+                    },
+                    {
+                        "expression": "\"JOINT(.linkage.input,0,4,0)\"",
+                        "field": "F4"
+                    },
+                    {
+                        "expression": "\"JOINT(.linkage.input,0,6,0)\"",
+                        "field": "F6"
+                    },
+                    {
+                        "expression": "\"JOINT(.linkage.input,0,7,0)\"",
+                        "field": "F7"
+                    },
+                    {
+                        "expression": "\"JOINT(.linkage.input,0,8,0)\"",
+                        "field": "F8"
+                    }
+                ],
+                "i": "",
+                "j": "",
+                "key": ".linkage.bearing",
+                "name": "bearing",
+                "requestId": 3,
+                "type": ""
+            },
+            {
+                "axes": "",
+                "columns": [
+                    {
+                        "component": 2,
+                        "end": "I",
+                        "factor": -1,
+                        "frame": "world",
+                        "label": "torque · 驱动力矩 I Z",
+                        "slot": 2,
+                        "sourceId": 0,
+                        "sourceType": "drives",
+                        "unit": "N·mm",
+                        "variable": "ActuationTorque"
+                    }
+                ],
+                "created": 0,
+                "fields": [
+                    {
+                        "expression": "\"MOTION(.linkage.motor,0,8,0)\"",
+                        "field": "F2"
+                    }
+                ],
+                "i": "",
+                "j": "",
+                "key": ".linkage.torque",
+                "name": "torque",
+                "requestId": 4,
+                "type": ""
+            }
+        ],
+        "units": {
+            "angleToRad": 0.017453292519943295,
+            "forceToN": 1,
+            "lengthToMm": 1,
+            "massToKg": 1,
+            "timeToSeconds": 1
+        },
+        "version": 2,
+        "warnings": [
+        ]
+    },
+    "motionData": {
+        "bodies": [
+            {
+                "centerOfMass": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 0,
+                "inertia": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": true,
+                "mass": 0,
+                "name": "地面"
+            },
+            {
+                "centerOfMass": {
+                    "x": 24,
+                    "y": 0,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 1,
+                "inertia": [
+                    4.965888337884953,
+                    38.04741285631985,
+                    41.95021205369995,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": false,
+                "mass": 0.09966460692233048,
+                "name": "crank"
+            },
+            {
+                "centerOfMass": {
+                    "x": 139,
+                    "y": 62.5,
+                    "z": 10
+                },
+                "enabled": true,
+                "id": 2,
+                "inertia": [
+                    474.10462788621544,
+                    992.2871095952645,
+                    1462.1512492795755,
+                    -673.6757219773053,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": false,
+                "mass": 0.3141102371781177,
+                "name": "rod"
+            },
+            {
+                "centerOfMass": {
+                    "x": 230,
+                    "y": 62.5,
+                    "z": 0
+                },
+                "enabled": true,
+                "id": 3,
+                "inertia": [
+                    371.9238506581668,
+                    11.116820817884951,
+                    380.7473958395469,
+                    0,
+                    0,
+                    0
+                ],
+                "inertiaConvention": "tensor",
+                "isCustomMassProps": true,
+                "isFixed": false,
+                "mass": 0.21499459092233048,
+                "name": "rocker"
+            }
+        ],
+        "drives": [
+            {
+                "controlMode": "Position",
+                "driveType": "JointDrive",
+                "enabled": true,
+                "expression": "(6.283185307179586*t/((1)))*(57.29577951308232)",
+                "id": 0,
+                "motionType": "Rotation",
+                "name": "motor",
+                "targetJointId": 0
+            }
+        ],
+        "joints": [
+            {
+                "actionBodyId": 1,
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "baseBodyId": 0,
+                "enabled": true,
+                "id": 0,
+                "jointType": "Revolute",
+                "name": "input",
+                "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "actionBodyId": 2,
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "baseBodyId": 1,
+                "enabled": true,
+                "id": 1,
+                "jointType": "Revolute",
+                "name": "wrist",
+                "origin": {
+                    "x": 48,
+                    "y": 0,
+                    "z": 0
+                }
+            },
+            {
+                "actionBodyId": 2,
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "baseBodyId": 3,
+                "enabled": true,
+                "id": 2,
+                "jointType": "Revolute",
+                "name": "knuckle",
+                "origin": {
+                    "x": 230,
+                    "y": 125,
+                    "z": 0
+                }
+            },
+            {
+                "actionBodyId": 3,
+                "axis": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 1
+                },
+                "baseBodyId": 0,
+                "enabled": true,
+                "id": 3,
+                "jointType": "Revolute",
+                "name": "output",
+                "origin": {
+                    "x": 230,
+                    "y": 0,
+                    "z": 0
+                }
+            }
+        ],
+        "markers": [
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 0,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "O",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 1,
+                "localPosition": {
+                    "x": 230,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "D",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 2,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -11
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "left",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 0,
+                "enabled": true,
+                "id": 3,
+                "localPosition": {
+                    "x": 230,
+                    "y": 0,
+                    "z": -11
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "right",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 4,
+                "localPosition": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "O",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 5,
+                "localPosition": {
+                    "x": 48,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "A",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 1,
+                "enabled": true,
+                "id": 6,
+                "localPosition": {
+                    "x": 24,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "mid_eye",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 7,
+                "localPosition": {
+                    "x": 48,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "A",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 8,
+                "localPosition": {
+                    "x": 230,
+                    "y": 125,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "B",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 9,
+                "localPosition": {
+                    "x": 48,
+                    "y": 0,
+                    "z": 10
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "eye_A",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 2,
+                "enabled": true,
+                "id": 10,
+                "localPosition": {
+                    "x": 230,
+                    "y": 125,
+                    "z": 10
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "eye_B",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 3,
+                "enabled": true,
+                "id": 11,
+                "localPosition": {
+                    "x": 230,
+                    "y": 0,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "D",
+                "size": 6,
+                "visible": false
+            },
+            {
+                "bodyId": 3,
+                "enabled": true,
+                "id": 12,
+                "localPosition": {
+                    "x": 230,
+                    "y": 125,
+                    "z": 0
+                },
+                "localRotation": {
+                    "w": 1,
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "name": "B",
+                "size": 6,
+                "visible": false
+            }
+        ],
+        "scenarios": [
+            {
+                "analysisType": "Dynamic",
+                "curveRequests": [
+                    {
+                        "component": 0,
+                        "id": 0,
+                        "name": "orbit · 位置 X",
+                        "sourceId": 6,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 1,
+                        "name": "orbit · 位置 Y",
+                        "sourceId": 6,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 2,
+                        "name": "orbit · 位置 Z",
+                        "sourceId": 6,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 0,
+                        "id": 3,
+                        "name": "path_B · 位置 X",
+                        "sourceId": 8,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 1,
+                        "id": 4,
+                        "name": "path_B · 位置 Y",
+                        "sourceId": 8,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    },
+                    {
+                        "component": 2,
+                        "id": 5,
+                        "name": "path_B · 位置 Z",
+                        "sourceId": 8,
+                        "sourceType": "markers",
+                        "variable": "Position",
+                        "visible": true
+                    }
+                ],
+                "enabled": true,
+                "endTime": 1,
+                "gravity": {
+                    "x": 0,
+                    "y": -9810,
+                    "z": 0
+                },
+                "id": 0,
+                "name": "导入工况",
+                "stepSize": 0.001
+            }
+        ]
+    }
+}

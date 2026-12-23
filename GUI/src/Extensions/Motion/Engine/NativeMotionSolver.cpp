@@ -1,4 +1,6 @@
 #include "NativeJointFriction.h"
+#include "NativeAlgebraicBodies.h"
+#include "NativeFlexContact.h"
 #include "NativeAircraftStruts.h"
 #include "NativeActionPoint.h"
 #include <QUuid>
@@ -15,6 +17,9 @@
 #include "NativeModalRadau.h"
 #include "NativeMotionKinematics.h"
 #include "NativeMotionRuntime.h"
+#include "NativeMarkerRelations.h"
+#include "NativePlantOutputs.h"
+#include "NativeOutputSchedule.h"
 #include "motion/modal/LinearizedModalDamping.h"
 #ifdef MX_COMPENSATE_IMPLICIT_LINK_DAMPING
 #include "NativeLinkDamping.h"
@@ -28,6 +33,7 @@
 #include "MotionLinearizationEngine.h"
 #include "MotionVelocityCurveForce.h"
 #include "NativeMnfPreview.h"
+#include "NativeMnfSelection.h"
 
 #include "motion/fea/NodeFEAxyzD.h"
 #include "motion/fea/NodeFEAxyzrot.h"
@@ -140,6 +146,9 @@ class AnalyticContactHistory final : public motion::MotionContactContainer::Repo
         std::vector<double> frictionHistory;
         std::vector<double> penetrationHistory;
         std::vector<double> forceHistory;
+        bool resultants = false;
+        Vec torqueI{0.,0.,0.},torqueJ{0.,0.,0.};
+        std::array<std::vector<double>,4> endWrenches;
     };
     using Model=motion::collision::MotionCollisionModel;
     std::map<const Model*, int> bodies;
@@ -153,6 +162,7 @@ class AnalyticContactHistory final : public motion::MotionContactContainer::Repo
             pair.friction = 0.0;
             pair.penetration = 0.0;
             pair.worldForce = Vec(0.0, 0.0, 0.0);
+            pair.torqueI = pair.torqueJ = Vec(0.,0.,0.);
         }
     }
 
@@ -179,7 +189,7 @@ public:
         return pairs.find(std::minmax(itA->second, itB->second)) != pairs.end();
     }
 
-    bool OnReportContact(const Vec&, const Vec&, const motion::MotionMatrix33<>& plane_coord,
+    bool OnReportContact(const Vec& posA, const Vec& posB, const motion::MotionMatrix33<>& plane_coord,
             const double& distance, const double&, const Vec& force, const Vec&,
             motion::MotionContactable* a, motion::MotionContactable* b) override
     {
@@ -210,6 +220,14 @@ public:
                     p.worldForce -= fWorld;
                 else
                     p.worldForce += fWorld;
+                if (p.resultants) {
+                    // 对照请求用当前时刻的有符号合力。力矩按作用端接触点移至两体各自质心。
+                    const bool aIsI=idA==p.actionBodyId;
+                    const Vec fi=aIsI?-fWorld:fWorld;
+                    const Vec at=aIsI?posA:posB;
+                    p.torqueI+=Vcross(at-(aIsI?bodyA:bodyB)->GetPos(),fi);
+                    p.torqueJ-=Vcross(at-(aIsI?bodyB:bodyA)->GetPos(),fi);
+                }
             }
         }
         return true;
@@ -231,7 +249,7 @@ public:
         const auto contacts=document.collection("contacts");
         for (const auto& value:contacts) {
             const auto row=value.toObject();
-            if (!row.value("enabled").toBool(true)) continue;
+            if (!row.value("enabled").toBool(true) || isFlexContact(document,row)) continue;
             const int cid = row.value("id").toInt();
             const bool isExplicit = row.contains("analyticContact");
             const bool isUpgradedCad = !isExplicit && upgradedCadContactIds.count(cid) != 0;
@@ -246,6 +264,7 @@ public:
                         meshPair.actionBodyId = a;
                         meshPair.baseBodyId = b;
                         meshPair.analytic = false;
+                        meshPair.resultants=row.value("outputResultants").toBool();
                         if (pairs.emplace(std::minmax(a, b), std::move(meshPair)).second) {
                             allContactBodies.emplace(bodyA.get(), a);
                             allContactBodies.emplace(bodyB.get(), b);
@@ -260,6 +279,7 @@ public:
             analyticPair.actionBodyId = a;
             analyticPair.baseBodyId = b;
             analyticPair.analytic = true;
+            analyticPair.resultants=row.value("outputResultants").toBool();
             if (a==b || !pairs.emplace(std::minmax(a,b), std::move(analyticPair)).second)
                 fail(QStringLiteral("解析接触需要两个不同的运动体，且同一对运动体只能配置一次。"));
             hasAnyAnalytic = true;
@@ -438,6 +458,14 @@ public:
             pair.forceHistory.push_back(outForce.x());
             pair.forceHistory.push_back(outForce.y());
             pair.forceHistory.push_back(outForce.z());
+            if (pair.resultants) {
+                const std::array<Vec,4> endpoints{pair.worldForce,-pair.worldForce,pair.torqueI,pair.torqueJ};
+                for (size_t i=0;i<endpoints.size();++i) {
+                    const auto& v=endpoints[i];
+                    auto& values=pair.endWrenches[i];
+                    values.insert(values.end(),{v.x(),v.y(),v.z()});
+                }
+            }
             pair.subStepPeak = 0.0;
             pair.subStepFrictionPeak = 0.0;
             pair.subStepPenPeak = 0.0;
@@ -483,6 +511,15 @@ public:
             result.channels.push_back({"contacts", pair->id, "FrictionForce", "N", 1, std::move(pair->frictionHistory)});
             result.channels.push_back({"contacts", pair->id, "ContactForce", "N", 3, std::move(pair->forceHistory)});
             result.channels.push_back({"contacts", pair->id, "Penetration", "mm", 1, std::move(pair->penetrationHistory)});
+            if (pair->resultants) {
+                const std::array<QString,4> keys{"ForceI","ForceJ","TorqueI","TorqueJ"};
+                for (size_t i=0;i<keys.size();++i) {
+                    auto& values=pair->endWrenches[i];
+                    if (rejectedSample && values.size()==3*(result.frames.size()+1)) values.resize(3*result.frames.size());
+                    if (values.size()!=3*result.frames.size()) fail(QStringLiteral("接触端点时程与结果帧不一致。"));
+                    result.channels.push_back({"contacts",pair->id,keys[i],i<2?"N":"N·mm",3,std::move(values)});
+                }
+            }
         }
     }
 };
@@ -1144,6 +1181,7 @@ public:
         readImportedDefinitions();
         rigidBodies();
         joints(); couplings(); drives(); markers(); springs(); forces(); contacts(); unilateral();
+        prepareMarkerFields(s,in.document);
         prepareAircraftStruts(s,in.document);
         bodyDriveHubs();
         cableHubs();
@@ -1286,7 +1324,7 @@ private:
             cat.initOmegaRad = vector(srcBody.value("initialAngularVelocity")) * d2r;
 
             QString previewErr;
-            if (!readMnfModePreview(path, cat.preview, previewErr))
+            if (!readMnfSelection(path, definition, cat.preview, previewErr))
                 fail(QStringLiteral("读取 MNF 柔性体 %1 失败：%2").arg(id).arg(previewErr));
             for (const auto& grp : cat.preview.modalBasis.attachmentGroups)
                 cat.flaggedRows.insert(grp.begin(), grp.end());
@@ -1381,6 +1419,8 @@ private:
         auto catIt = importedCatalogs.find(body);
         if (catIt != importedCatalogs.end()) {
             auto& cat = catIt->second;
+            if (mnfNode>=0 && !cat.allNodeIds.count(mnfNode) && cat.definition.contains("sourceModalDigest"))
+                fail(QStringLiteral("指定附着节点已不存在，请重新选择原始模态附件"));
             if (mnfNode < 0 || !cat.allNodeIds.count(mnfNode))
                 mnfNode = cat.resolveNode(point, /*preferInterface=*/false);
             else
@@ -1410,7 +1450,7 @@ private:
                 const auto mDef = in.document.entity("markers", mid);
                 const int mBody = mDef.value("bodyId").toInt(-1);
                 if (importedCatalogs.count(mBody))
-                    return marker(mBody, vector(mDef.value("localPosition")), motion::VECT_Z, {}, -1, /*requireRigidHub=*/true);
+                    return marker(mBody, vector(mDef.value("localPosition")), motion::VECT_Z, {}, mDef.value("mnfNodeId").toInt(-1), /*requireRigidHub=*/true);
                 return mKey;
             };
             return {resolveRefMarker(o.value("markerIId").toInt(-1)),
@@ -1545,6 +1585,8 @@ private:
                     return marker(body, origin, axis);
                 auto& cat = catIt->second;
                 int node = cat.definition.value("jointBindings").toObject().value(QString::number(id)).toInt(-1);
+                if (node>=0 && !cat.allNodeIds.count(node) && cat.definition.contains("sourceModalDigest"))
+                    fail(QStringLiteral("运动副原始附着节点已不存在，请核对接口"));
                 if (node < 0 || !cat.allNodeIds.count(node))
                     node = cat.resolveNode(origin, /*preferInterface=*/true);
                 else
@@ -1648,7 +1690,7 @@ private:
             QQuaternion rotation(q.value("w").toDouble(1),q.value("x").toDouble(),q.value("y").toDouble(),q.value("z").toDouble());
             if(rotation.lengthSquared()<1e-20)fail("Marker 四元数不能为零。");
             const auto z=rotation.normalized().rotatedVector(QVector3D(0,0,1));
-            marker(o.value("bodyId").toInt(-1),vector(o.value("localPosition")),Vec(z.x(),z.y(),z.z()),"UM_"+key(o.value("id").toInt()));
+            marker(o.value("bodyId").toInt(-1),vector(o.value("localPosition")),Vec(z.x(),z.y(),z.z()),"UM_"+key(o.value("id").toInt()),o.value("mnfNodeId").toInt(-1));
         }
     }
     void springs()
@@ -1739,6 +1781,8 @@ private:
                 fail(QString("平面压力 #%1 的受压面或输入已改变，请重新准备装配几何后再求解。").arg(fid));
             // 气动力在每次位置、速度试算时重新计算，不能重复施加普通矢量力。
             if(type=="Aerodynamic")continue;
+            // 独立双标记的衬套由 prepareMarkerFields 统一装配，禁止重复施力。
+            if(type=="Bushing" && (o.contains("markerIId") || o.contains("markerJId")))continue;
             const int body=o.value("bodyId").toInt(-1);const auto point=vector(o.value("actionPoint")),axis=unit(o.value("direction"));
             std::string hostPart;
             const auto m=marker(body,point,axis,{},-1,/*requireRigidHub=*/true,&hostPart);const auto id=key(fid);
@@ -1771,7 +1815,7 @@ private:
 
         for (const auto& value : in.document.collection("contacts")) {
             const auto o = value.toObject();
-            if (!active(o)) continue;
+            if (!active(o) || isFlexContact(in.document,o)) continue;
             if (o.contains("analyticContact")) {
                 hasExplicitAnalytic = true;
                 const auto opt = o.value("analyticContact").toObject();
@@ -1811,7 +1855,7 @@ private:
                     {"f", o.value("frictionEnabled").toBool(false)},
                     {"s", o.value("staticFriction").toDouble(0.3)},
                     {"dk", o.value("dynamicFriction").toDouble(0.2)},
-                    {"curveTag", curveLaw.hasActiveCurve() ? cid : -1}};
+                    {"curveTag", curveLaw.hasActiveCurve() || o.value("normalLaw")=="PowerStep" ? cid : -1}};
                 bool matCompat = true;
                 for (int bid : {a, b}) {
                     auto it = primBodyMat.find(bid);
@@ -1842,10 +1886,9 @@ private:
 
         for(const auto& value:in.document.collection("contacts")){
             const auto o=value.toObject();
-            if(!active(o)||o.contains("analyticContact")||m_upgradedContactIds.count(o.value("id").toInt()))continue;
+            if(!active(o)||isFlexContact(in.document,o)||o.contains("analyticContact")||m_upgradedContactIds.count(o.value("id").toInt()))continue;
             motion::adams_contact_struct c;
             const int a=o.value("actionBodyId").toInt(-1),b=o.value("baseBodyId").toInt(-1);
-            if (importedDefinitions.count(a) || importedDefinitions.count(b)) fail("导入的 MNF 柔性体暂不支持接触。");
             c.id=key(o.value("id").toInt());c.body_I=bodyKey(a);c.body_J=bodyKey(b);
             c.is_static_I=s.parts_map.at(c.body_I).fixed;c.is_static_J=s.parts_map.at(c.body_J).fixed;
             const QString geomMode = resolveContactGeometryMode(o);
@@ -2301,6 +2344,13 @@ GuardedDynamicsOutcome runGuardedDynamicsLoop(
     // 不再固定切成 4 或 8 份；仍保留大转角、接触及失败回退保护。
     const auto scenario = input.document.entity("scenarios", input.scenario.id);
     // 保留未指定细分数的老方案。显式细分便于用相同积分步长比较不同模型的时程。
+    NativeOutputSchedule schedule;
+    QString scheduleError;
+    if (!schedule.read(scenario,totalTime,outputStep,scheduleError)) fail(scheduleError);
+    const bool segmented=!schedule.frames.empty();
+    const double cap=schedule.maxInternalStep;
+    double largestStep=0.;
+    quint64 acceptedSteps=0;
     const auto subdivision=scenario.value("linearizedSubsteps");
     const int requestedSubsteps=subdivision.isUndefined()?0:subdivision.toInt(-1);
     if (requestedSubsteps<0 || requestedSubsteps>64)
@@ -2324,19 +2374,25 @@ GuardedDynamicsOutcome runGuardedDynamicsLoop(
             break;
         }
 
-        do { ++frameIndex; } while(frameIndex*outputStep<=tFrameStart+endTol);
-        const double gridTarget=std::min(totalTime,frameIndex*outputStep);
+        double gridTarget=totalTime;
+        if (segmented) {
+            while (frameIndex+1<schedule.frames.size() && schedule.frames[frameIndex]<=tFrameStart+endTol) ++frameIndex;
+            gridTarget=schedule.frames[frameIndex];
+        } else {
+            do { ++frameIndex; } while(frameIndex*outputStep<=tFrameStart+endTol);
+            gridTarget=std::min(totalTime,frameIndex*outputStep);
+        }
         const double tFrameTarget=nextActionStep(sequence,system,tFrameStart,gridTarget);
-        if(sequence) {
+        if(sequence || segmented) {
             system.scheduledFrameTime=tFrameTarget;
-            if(tFrameTarget+endTol<gridTarget) --frameIndex;
+            if(!segmented && tFrameTarget+endTol<gridTarget) --frameIndex;
         }
         const double frameDt = tFrameTarget - tFrameStart;
         if (frameDt <= endTol)
             break;
 
-        const double subTimeTol = std::max(1e-12, 1e-6 * frameDt);
-        const double minH = std::max(1e-8, frameDt / 64.0);
+        const double subTimeTol = cap>0.?std::max(endTol,std::min(cap*1.e-8,frameDt*1.e-6)):std::max(1e-12,1e-6*frameDt);
+        const double minH = cap>0.?std::max(1.e-12,std::min(cap,frameDt)/64.):std::max(1e-8,frameDt/64.);
         const NativeStateSnapshot frameStartSnap = captureNativeStateSnapshot(system, flex, rsdaLinks);
 
         const bool isLinEuler = system.GetTimestepper() &&
@@ -2355,6 +2411,12 @@ GuardedDynamicsOutcome runGuardedDynamicsLoop(
         if (initSubsteps > 1) {
             out.proactiveSubstepFrames++;
             out.maxProactiveSubsteps = std::max(out.maxProactiveSubsteps, initSubsteps);
+        }
+        if (cap>0.) {
+            // 各段按本帧真实间隔细分。遇到动作事件或短末帧时不能沿用上一帧的步数。
+            const double ratio=frameDt/cap;
+            const double roundoff=std::max(1.e-12,32.*std::numeric_limits<double>::epsilon()*std::max(1.,ratio));
+            minFrameSubsteps=std::max(minFrameSubsteps,int(std::ceil(ratio-roundoff)));
         }
         initSubsteps = std::max(initSubsteps, minFrameSubsteps);
         const double maxHThisFrame = frameDt / static_cast<double>(minFrameSubsteps);
@@ -2589,6 +2651,8 @@ GuardedDynamicsOutcome runGuardedDynamicsLoop(
             QString stepErr;
             const NativeStateSnapshot* reusableSnap = (tCur == tFrameStart) ? &frameStartSnap : nullptr;
             if (attemptSingleSubstep(dtTry, isFinal, reusableSnap, stepErr, true)) {
+                largestStep=std::max(largestStep,dtTry);
+                ++acceptedSteps;
                 tCur = system.GetMotionTime();
                 if (isFinal) break;
                 if (!refinedForLargeRotThisFrame)
@@ -2611,14 +2675,17 @@ GuardedDynamicsOutcome runGuardedDynamicsLoop(
             }
 
             // Tier 3: 步长折半触底或重试达上限，使用稳健隐式欧拉 + 平衡稀疏 QR 局部桥接越过奇异/冲击子区间
-            const double bridgeTarget = std::min(tFrameTarget, tCur + std::max(dtTry, frameDt / 4.0));
+            const double bridgeSpan=std::max(dtTry,frameDt/4.);
+            const double bridgeTarget=std::min(tFrameTarget,tCur+(cap>0.?std::min(bridgeSpan,cap):bridgeSpan));
             const bool bridgeReachesEnd = (tFrameTarget - bridgeTarget) <= subTimeTol;
             const double actualBridgeEnd = bridgeReachesEnd ? tFrameTarget : bridgeTarget;
             QString bridgeErr;
             if (attemptLocalBridge(actualBridgeEnd, bridgeReachesEnd, bridgeErr)) {
+                largestStep=std::max(largestStep,actualBridgeEnd-tCur);
+                ++acceptedSteps;
                 tCur = system.GetMotionTime();
                 if (bridgeReachesEnd) break;
-                h = std::max(minH, std::min(frameDt, h * 1.25));
+                h=std::max(minH,std::min(cap>0.?maxHThisFrame:frameDt,h*1.25));
                 continue;
             }
             if (out.stopped) {
@@ -2648,6 +2715,9 @@ GuardedDynamicsOutcome runGuardedDynamicsLoop(
         if(!acceptActionFrame(sequence,system)) break;
     }
 
+    if (segmented) out.diagnostics.append(QStringLiteral("分段输出采用连续状态和全局时间，共 %1 段。").arg(schedule.segments));
+    if (cap>0.) out.diagnostics.append(QStringLiteral("动力学步长上限 %1 s，完成 %2 个积分区间，最大实际间隔 %3 s。")
+        .arg(cap,0,'g',12).arg(acceptedSteps).arg(largestStep,0,'g',12));
     if (out.proactiveSubstepFrames > 0) {
         out.diagnostics.append(
             QStringLiteral("自适应转角步长保护：共在 %1 个输出帧内自动细分内部子步（最大 %2 子步/帧），避免大转角引起机构构型翻转。")
@@ -2783,7 +2853,7 @@ void installSafeLoadContainers(motion::MotionSystem& system)
 class NativeSafeEquilibratedQr final : public motion::MotionSolverEquilibratedQR {
 public:
     explicit NativeSafeEquilibratedQr(const NativeMotionSystem* sys, bool enableSchur)
-        : motion::MotionSolverEquilibratedQR(sys, enableSchur) {}
+        : motion::MotionSolverEquilibratedQR(sys, enableSchur), m_owner(sys), m_allowSchur(enableSchur) {}
 
 protected:
     bool FactorizeMatrix() override
@@ -2820,6 +2890,9 @@ protected:
             m_smallDenseActive = true;
             return true;
         }
+        // 初加速度含长力臂和不同量纲的约束。直接平衡完整方程，避免消元放大反力和约束残差。
+        m_initial=m_owner && m_owner->GetInitialAccelerationStatus()==motion::MotionSystem::InitialAccelerationStatus::COMPUTING;
+        SetEnableSchur(m_allowSchur && !m_initial);
         return motion::MotionSolverEquilibratedQR::FactorizeMatrix();
     }
 
@@ -2860,12 +2933,13 @@ protected:
         }
         if (!motion::MotionSolverEquilibratedQR::SolveSystem())
             return false;
+        // 受力行的量级可能远大于约束行。初始化时也按绝对残差触发精化，最终仍由引擎逐行复核平衡。
         // 对大维稀疏或舒尔补解执行一步轻量残差精化，消除跨多个数量级刚柔耦合项相消噪声
         if (A().rows() == b().size() && x().size() == b().size() && x().allFinite()) {
             const Eigen::VectorXd origB = b();
             const double res0 = (origB - A() * x()).norm();
             const double bNorm = std::max(1.0, origB.norm());
-            if (std::isfinite(res0) && res0 > 1e-11 * bNorm) {
+            if (std::isfinite(res0) && (res0 > 1e-11 * bNorm || (m_initial && res0 > 1e-10))) {
                 const Eigen::VectorXd savedX = x();
                 b() = origB - A() * savedX;
                 if (b().allFinite() && motion::MotionSolverEquilibratedQR::SolveSystem() && x().allFinite()) {
@@ -2883,6 +2957,9 @@ protected:
     }
 
 private:
+    const NativeMotionSystem* m_owner = nullptr;
+    const bool m_allowSchur;
+    bool m_initial = false;
     bool m_smallDenseActive = false;
     Eigen::VectorXd m_smallScale;
     Eigen::VectorXd m_smallFactors;
@@ -2940,10 +3017,11 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         bool hasExplicitAnalyticContactsPre = false;
         for (const auto& cv : input.document.collection("contacts")) {
             const auto co = cv.toObject();
-            if (active(co) && co.contains("analyticContact")) { hasExplicitAnalyticContactsPre = true; break; }
+            if (active(co) && !isFlexContact(input.document,co) && co.contains("analyticContact")) { hasExplicitAnalyticContactsPre = true; break; }
         }
         const bool hasAnalytic3DContactPre = !assembly.upgradedContactIds().empty() || hasExplicitAnalyticContactsPre;
-        const bool hasAny3DContactPre = !system.contacts_map.empty() || hasAnalytic3DContactPre;
+        const bool hasFlexibleContact = hasFlexContact(input.document);
+        const bool hasAny3DContactPre = !system.contacts_map.empty() || hasAnalytic3DContactPre || hasFlexibleContact;
         bool hasCurveOnCurvePre = false;
         for (const auto& kv : system.joints_map) {
             if (kv.second && kv.second->type == "CURVEONCURVE") { hasCurveOnCurvePre = true; break; }
@@ -3134,6 +3212,35 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         system.linearizedMnf = hasMnf && (hasOrigAutoFlex ? (effMnfInt != QLatin1String("HHT"))
                                                           : (effMnfInt == QLatin1String("EULER_IMPLICIT_LINEARIZED") || hasNonSmoothMnfConstraint));
         const auto analysisType=scenario.value("analysisType").toString("Dynamic");
+        // 双边刚体上的两点力与力矩按平均加速度推进，避免速度正确而行程带有一阶步长偏差。
+        const auto smoothPointLoads=[&] {
+            if (analysisType!="Dynamic" || !input.document.root.contains("modelMigration") ||
+                (!hasEnabledInput(input,"scalarForces") && !hasEnabledInput(input,"scalarTorques"))) return false;
+            static const QSet<QString> allowed{"bodies","markers","joints","drives","scalarForces","scalarTorques",
+                                               "scenarios","plantOutputs","splineTables"};
+            const auto data=input.document.root.value("motionData").toObject();
+            for (auto it=data.constBegin();it!=data.constEnd();++it)
+                if (!allowed.contains(it.key()) && !it.value().toArray().isEmpty()) return false;
+            for (const auto& item:system.joints_map)
+                if (item.second && (item.second->has_friction || item.second->has_limit)) return false;
+            return true;
+        };
+        bool hasAxialFeedback=false;
+        bool hasMarkerFeedback=false;
+        for (const auto& value:input.document.collection("markerLoads")) {
+            const auto row=value.toObject();
+            if (!row["enabled"].toBool(true)) continue;
+            for (const auto& c:row["components"].toArray()) hasMarkerFeedback|=!c.toObject()["inputs"].toArray().isEmpty() || c.toObject().contains("tableFunction");
+        }
+        for (const auto& value:input.document.collection("springs")) {
+            const auto row=value.toObject();
+            if (!row["enabled"].toBool(true)) continue;
+            hasMarkerFeedback|=row.contains("tableFunction");
+            if (!row.contains("axialState")) continue;
+            hasAxialFeedback=true;
+            if (analysisType!="Dynamic")
+                fail("带独立反馈状态的拉压弹簧需要动力学分析，请核对初值和分析类型。");
+        }
         if (radauMnf && analysisType != "Static" &&
             (!hasMnf || hasAutoFlex || analysisType != "Dynamic" || !supportsModalTangentReuse(input, system)))
             fail(QStringLiteral("Radau IIA 五阶适用于独立接口降阶柔体或导入 MNF 的光滑双边约束动力学。请为当前模型选择其他柔体积分器。"));
@@ -3148,6 +3255,27 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         }
         parser.Parse(system);
 #endif
+        int algebraicBodies=0;
+        const auto supportError=MxMotionExt::checkAlgebraicInertia(input.document.collection("bodies"),
+            input.document.collection("joints"),input.document.collection("drives"),&algebraicBodies);
+        if (!supportError.isEmpty()) fail(supportError);
+        if (algebraicBodies) {
+            if (analysisType!="Dynamic") fail(QStringLiteral("无惯量导向部件暂限于动力学分析，请检查求解方案"));
+            // 引擎的常规刚体装配会为省略的属性设置默认值。明确恢复原质量矩阵的零块，
+            // 交给完整的鞍点系统求解。零转动惯量不调用矩阵求逆。
+            for (const auto& model:input.document.collection("bodies")) {
+                const auto source=model.toObject();
+                if (!active(source) || !MxMotionExt::hasAlgebraicInertia(source)) continue;
+                const auto b=std::dynamic_pointer_cast<motion::MotionBody>(
+                    system.SearchBody(bodyKey(source.value("id").toInt(-1)).c_str()));
+                if (!b) fail(QStringLiteral("无惯量运动体未在当前装配中找到"));
+                if (source.value("mass").toDouble()==0.) b->SetMass(0.);
+                auto& variables=static_cast<motion::MotionVariablesBodyOwnMass&>(b->Variables());
+                variables.GetBodyInertia().setZero();
+                variables.GetBodyInvInertia().setZero();
+            }
+        }
+        installDistanceConstraints(system,input.document);
         installSafeLoadContainers(system);
         // 自动（推荐）与多零件凸包接触碰撞体构建（委托 motionengine::collision::BuildSmartContactCollisionShapes）
         auto buildSmartContactCollisionShapes = [&](QStringList* diagLog) {
@@ -3263,7 +3391,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         bool hasExplicitAnalyticContacts = false;
         for (const auto& cv : input.document.collection("contacts")) {
             const auto co = cv.toObject();
-            if (active(co) && co.contains("analyticContact")) { hasExplicitAnalyticContacts = true; break; }
+            if (active(co) && !isFlexContact(input.document,co) && co.contains("analyticContact")) { hasExplicitAnalyticContacts = true; break; }
         }
         const bool hasAnalytic3DContact = !assembly.upgradedContactIds().empty()
                                        || hasExplicitAnalyticContacts;
@@ -3274,7 +3402,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         }
         const bool hasAny3DContact = !system.contacts_map.empty()
                                   || hasAnalytic3DContact
-                                  || hasCable3DContact;
+                                  || hasFlexibleContact || hasCable3DContact;
 
         const bool hasIndependentFlex = hasAutoFlex &&
             std::any_of(input.geometry->flexBodies.begin(), input.geometry->flexBodies.end(),
@@ -3444,6 +3572,16 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
                 config.integrator.max_iters = 20;
                 config.integrator.tol = 1e-4;
                 routeDiagnostics.append(QStringLiteral("自动推荐策略：检测到三维接触，已选用刚性接触切线 + 隐式欧拉迭代 + 平衡缩放稀疏 QR。"));
+            } else if ((hasAxialFeedback || hasMarkerFeedback || smoothPointLoads()) && !hasActiveJointLimit && !hasCurveOnCurvePre && !hasMnf && !hasAutoFlex) {
+                // 平滑的一阶状态与刚体一起迭代，避免单次线性化的相位误差污染反馈力和功率。
+                config.integrator.type=motion::MotionTimestepper::Type::NEWMARK;
+                config.integrator.gamma=.5;
+                config.integrator.beta=.25;
+                config.integrator.max_iters=30;
+                config.integrator.tol=1.e-7;
+                routeDiagnostics.append(hasAxialFeedback || hasMarkerFeedback?
+                    QStringLiteral("反馈力元与刚体采用 Newmark 平均加速度法同步积分。"):
+                    QStringLiteral("两点载荷与刚体采用 Newmark 平均加速度法同步积分。"));
             } else if (hasStiffForcePre && !hasActiveJointLimit && !hasCurveOnCurvePre &&
                        !hasMnf && !hasAutoFlex && analysisType=="Dynamic" &&
                        isRigidPositionDriven(input,system,true)) {
@@ -3474,6 +3612,15 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
             config.integrator.tol = 1e-6;
             if (hasAny3DContact) system.SetStiffContact(true);
             config.solver.type = motion::MotionSolver::Type::SPARSE_QR;
+        }
+        if (algebraicBodies) {
+            config.use_preset=false;
+            config.solver.type=motion::MotionSolver::Type::SPARSE_QR;
+            using Step=motion::MotionTimestepper::Type;
+            if (config.integrator.type!=Step::EULER_IMPLICIT_LINEARIZED && config.integrator.type!=Step::EULER_IMPLICIT &&
+                config.integrator.type!=Step::HHT && config.integrator.type!=Step::NEWMARK)
+                config.integrator.type=Step::EULER_IMPLICIT_LINEARIZED;
+            routeDiagnostics<<QStringLiteral("已复核 %1 个无转动惯量部件的定位约束，保留原质量，使用稀疏 QR 联立求解。").arg(algebraicBodies);
         }
         system.InitSolver(config);
 #ifdef MX_COMPENSATE_IMPLICIT_LINK_DAMPING
@@ -3564,6 +3711,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         }
         auto flex=buildNativeFlex(system,input,callbacks);
         for (auto& imported : importedFlex) flex.push_back(std::move(imported));
+        buildFlexContacts(system,input,flex);
         buildNativeCables(system, input, assembly.cableBodyOverrides(), callbacks.stopRequested);
         installSafeLoadContainers(system);
         for (const auto& body : flex) {
@@ -3619,6 +3767,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         GuardedDynamicsOutcome guardedOutcome;
         bool stopped = false;
         NativeMeasurementRecorder recorder(input.document);
+        MarkerRelationHistory relationHistory(system,input.document);
         const NativeJointReference jointReference(system);
         QString sampleFailure,sampleSource;
         int sampleId=-1;
@@ -3626,10 +3775,16 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         auto recordAccepted=[&]() {
             const double t=system.GetMotionTime();
             try {
+                // 首帧在通道采样前完成初始加速度计算。它会按实际装配状态建立接触，
+                // 否则在 RecordStepResults 内才检测碰撞，已有压入量会被记录为零。
+                if (recordContacts && !recorder.size() &&
+                    system.GetInitialAccelerationStatus()==motion::MotionSystem::InitialAccelerationStatus::PENDING)
+                    system.InitializeInitialAcceleration();
                 if (recordContacts) contactHistory->sample(contactHistory,system);
                 system.RecordStepResults();
                 jointReference.update(system);
                 recordNestedBodies(system);
+                relationHistory.sample();
                 recorder.append(system);
             } catch(const std::bad_alloc&) {throw;}
               catch(const std::exception& e) {
@@ -3784,15 +3939,18 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         recorder.channels.insert(recorder.channels.end(),std::make_move_iterator(recorder.rulers.begin()),
                                  std::make_move_iterator(recorder.rulers.end()));
         RigidResult next;extractNativeResults(input,system,flex,next,recorder.size(),recorder.channels);
+        relationHistory.finish(next);
         next.runId=QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (recordContacts) contactHistory->transfer(next,!sampleFailure.isEmpty());
+        if (hasFlexibleContact) appendFlexContactResults(system,input,next);
         if (callbacks.cosimHooks && callbacks.cosimHooks->appendResultChannels)
             callbacks.cosimHooks->appendResultChannels(next);
+        appendPlantOutputs(system,input.document,next);
         next.diagnostics=input.geometry->diagnostics;
         next.diagnostics.append(routeDiagnostics);
         next.diagnostics.append(contactHullDiagnostics);
         next.diagnostics.append(guardedOutcome.diagnostics);
-        if (equilibratedQr) next.diagnostics.append(QStringLiteral("双边位置驱动使用平衡缩放稀疏 QR。"));
+        if (equilibratedQr) next.diagnostics.append(QStringLiteral("动力学方程使用平衡缩放稀疏 QR。"));
         if (system.usedFullRankPositionProjection)
             next.diagnostics.append(QStringLiteral("全约束刚体使用稀疏雅可比位置投影，按全部原约束验收。"));
         if(system.usedBilateralProjectionSolver)
@@ -3889,7 +4047,7 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& source,
         const auto scenario = input.document.entity("scenarios", input.scenario.id);
         auto config = configuration(scenario);
         Assembly assembly(system, input, config);
-        assembly.build();
+        auto importedFlex=assembly.build();
         motion::utils::MotionParserAdams parser;
         parser.SetVisualizationType(motion::utils::MotionParserAdams::NONE);
 #if defined(MX_HAS_BODY_DRIVES)
@@ -3898,6 +4056,10 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& source,
 #else
         parser.Parse(system);
 #endif
+        for (const auto& item:input.document.collection("bodies"))
+            if (active(item.toObject()) && MxMotionExt::hasAlgebraicInertia(item.toObject()))
+                fail(QStringLiteral("当前求解方式不支持无转动惯量部件，请选择动力学分析"));
+        installDistanceConstraints(system,input.document);
         installSafeLoadContainers(system);
         createNativeEffortMotors(system, input);
         for (const auto& joint : system.joints_map) {
@@ -3909,7 +4071,8 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& source,
             }
         }
         SolverCallbacks silent;
-        buildNativeFlex(system, input, silent, true);
+        auto flex=buildNativeFlex(system,input,silent,true);
+        for (auto& imported:importedFlex) flex.push_back(std::move(imported));
         for (const auto& body : input.bodies) {
             const auto name = key(body.body.id);
             if (const auto native = system.importedMnfBodyIds.count(body.body.id) ? system.SearchFlex(name.c_str()) : system.SearchBody(name.c_str()))
@@ -3917,6 +4080,7 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& source,
         }
         // 约束检查与实际求解必须使用相同工况重力初始化线缆。
         system.Set_G_acc(Vec(input.scenario.gravityMS2[0]*1000,input.scenario.gravityMS2[1]*1000,input.scenario.gravityMS2[2]*1000));
+        buildFlexContacts(system,input,flex);
         buildNativeCables(system, input, assembly.cableBodyOverrides());
         installSafeLoadContainers(system);
         system.InitSolver(config);
@@ -4007,6 +4171,10 @@ bool instantiateNativeMotionRuntime(const NativeMotionInput& source,
 #else
         parser.Parse(system);
 #endif
+        for (const auto& item:input.document.collection("bodies"))
+            if (active(item.toObject()) && MxMotionExt::hasAlgebraicInertia(item.toObject()))
+                fail(QStringLiteral("当前求解方式不支持无转动惯量部件，请选择动力学分析"));
+        installDistanceConstraints(system,input.document);
         installSafeLoadContainers(system);
         // 电气或液压元件初始化时就可能求指令值，先建立引擎的只读运动体映射。
         for (const auto& body : input.bodies) {
@@ -4069,6 +4237,7 @@ bool instantiateNativeMotionRuntime(const NativeMotionInput& source,
             if (fb.reducedDynamics && fb.result.assembly && fb.result.interface_bodies.size() == 1)
                 system.rigidInterfaceFlex.push_back(fb.result.assembly.get());
         }
+        buildFlexContacts(system,input,*flexVec);
         buildNativeCables(system, input, assembly.cableBodyOverrides(), callbacks.stopRequested);
         installSafeLoadContainers(system);
 

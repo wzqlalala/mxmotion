@@ -1,0 +1,2717 @@
+{
+  "description": "Independent revolute and translational acceleration drives",
+  "formatVersion": 3,
+  "modelMigration": {
+    "assisted": false,
+    "baseline": {
+      "bodies": [
+        {
+          "centerOfMass": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "enabled": true,
+          "id": 0,
+          "inertia": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "inertiaConvention": "tensor",
+          "isCustomMassProps": true,
+          "isFixed": true,
+          "mass": 0,
+          "name": "地面"
+        },
+        {
+          "centerOfMass": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "enabled": true,
+          "id": 1,
+          "inertia": [
+            200,
+            200,
+            200,
+            -7.105427357601002e-15,
+            0,
+            0
+          ],
+          "inertiaConvention": "tensor",
+          "initialAngularVelocity": {
+            "x": 0,
+            "y": 0,
+            "z": 6
+          },
+          "initialVelocity": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "isCustomMassProps": true,
+          "isFixed": false,
+          "mass": 1,
+          "name": "rocker"
+        },
+        {
+          "centerOfMass": {
+            "x": 100,
+            "y": 0,
+            "z": 8
+          },
+          "enabled": true,
+          "id": 2,
+          "inertia": [
+            20,
+            20,
+            20,
+            0,
+            0,
+            0
+          ],
+          "inertiaConvention": "tensor",
+          "initialAngularVelocity": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "initialVelocity": {
+            "x": 0,
+            "y": 0,
+            "z": -12
+          },
+          "isCustomMassProps": true,
+          "isFixed": false,
+          "mass": 2,
+          "name": "部件 2"
+        }
+      ],
+      "drives": [
+        {
+          "controlMode": "Position",
+          "driveType": "JointDrive",
+          "enabled": true,
+          "expression": "t*((6)+t*((0)+t*(0.11666666666666665)))",
+          "id": 0,
+          "motionType": "Rotation",
+          "name": "驱动 1",
+          "targetJointId": 0
+        },
+        {
+          "controlMode": "Position",
+          "driveType": "JointDrive",
+          "enabled": true,
+          "expression": "t*((-12)+t*((12)+t*((-3)+t*(2.5))))",
+          "id": 1,
+          "motionType": "Translation",
+          "name": "驱动 2",
+          "targetJointId": 1
+        }
+      ],
+      "joints": [
+        {
+          "actionBodyId": 1,
+          "axis": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          },
+          "baseBodyId": 0,
+          "enabled": true,
+          "id": 0,
+          "jointType": "Revolute",
+          "name": "旋转副 1",
+          "origin": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "actionBodyId": 2,
+          "axis": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          },
+          "baseBodyId": 0,
+          "enabled": true,
+          "id": 1,
+          "jointType": "Translational",
+          "name": "移动副 2",
+          "origin": {
+            "x": 100,
+            "y": 0,
+            "z": 8
+          }
+        }
+      ],
+      "markerLoads": [
+        {
+          "axisMarkerId": 10,
+          "baseBodyId": 0,
+          "components": [
+            {
+              "expression": "10+2*t",
+              "inputs": []
+            },
+            {
+              "expression": "-7",
+              "inputs": []
+            },
+            {
+              "expression": "1",
+              "inputs": []
+            },
+            {
+              "expression": "0",
+              "inputs": []
+            },
+            {
+              "expression": "0",
+              "inputs": []
+            },
+            {
+              "expression": "80",
+              "inputs": []
+            }
+          ],
+          "enabled": true,
+          "floatingName": "6",
+          "hasForce": true,
+          "hasTorque": true,
+          "id": 0,
+          "markerIId": 11,
+          "name": "tip_load"
+        }
+      ],
+      "markers": [
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 0,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "标记点 1",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 1,
+          "localPosition": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "标记点 2",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 2,
+          "localPosition": {
+            "x": -15,
+            "y": -18,
+            "z": -15
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "plate_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 3,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": -10
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "pivot_bearing_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 4,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": -4
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "spindle_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 5,
+          "localPosition": {
+            "x": 100,
+            "y": 0,
+            "z": -10
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "socket_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 6,
+          "localPosition": {
+            "x": 100,
+            "y": 0,
+            "z": -6
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "housing_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 7,
+          "localPosition": {
+            "x": 100,
+            "y": 0,
+            "z": 2
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "flange_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 8,
+          "localPosition": {
+            "x": -9,
+            "y": -12,
+            "z": -10
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "mount_L_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 0,
+          "enabled": true,
+          "id": 9,
+          "localPosition": {
+            "x": 111,
+            "y": 18,
+            "z": -10
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "mount_R_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 10,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 0.9914448613738104,
+            "x": 0,
+            "y": 0,
+            "z": 0.1305261922200516
+          },
+          "name": "标记点 11",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 11,
+          "localPosition": {
+            "x": 38.63703305156273,
+            "y": 10.35276180410083,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 0.9914448613738104,
+            "x": 0,
+            "y": 0,
+            "z": 0.1305261922200516
+          },
+          "name": "probe_tip",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 12,
+          "localPosition": {
+            "x": 5.864905311855424,
+            "y": -2.5696080796436696,
+            "z": -2
+          },
+          "localRotation": {
+            "w": 0.9914448613738104,
+            "x": 0,
+            "y": 0,
+            "z": 0.1305261922200516
+          },
+          "name": "arm_web_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 13,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": -3
+          },
+          "localRotation": {
+            "w": 0.9914448613738104,
+            "x": 0,
+            "y": 0,
+            "z": 0.1305261922200516
+          },
+          "name": "arm_hub_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 14,
+          "localPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 3
+          },
+          "localRotation": {
+            "w": 0.9914448613738104,
+            "x": 0,
+            "y": 0,
+            "z": 0.1305261922200516
+          },
+          "name": "pivot_cap_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 15,
+          "localPosition": {
+            "x": 38.63703305156273,
+            "y": 10.35276180410083,
+            "z": -3
+          },
+          "localRotation": {
+            "w": 0.9914448613738104,
+            "x": 0,
+            "y": 0,
+            "z": 0.1305261922200516
+          },
+          "name": "pin_boss_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 1,
+          "enabled": true,
+          "id": 16,
+          "localPosition": {
+            "x": 38.63703305156273,
+            "y": 10.35276180410083,
+            "z": 3
+          },
+          "localRotation": {
+            "w": 0.9914448613738104,
+            "x": 0,
+            "y": 0,
+            "z": 0.1305261922200516
+          },
+          "name": "drive_pin_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 2,
+          "enabled": true,
+          "id": 17,
+          "localPosition": {
+            "x": 100,
+            "y": 0,
+            "z": 8
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "标记点 18",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 2,
+          "enabled": true,
+          "id": 18,
+          "localPosition": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "shaft_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 2,
+          "enabled": true,
+          "id": 19,
+          "localPosition": {
+            "x": 100,
+            "y": 0,
+            "z": 22
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "ram_top_base",
+          "size": 6,
+          "visible": false
+        },
+        {
+          "bodyId": 2,
+          "enabled": true,
+          "id": 20,
+          "localPosition": {
+            "x": 100,
+            "y": 0,
+            "z": 25
+          },
+          "localRotation": {
+            "w": 1,
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "name": "tip_base",
+          "size": 6,
+          "visible": false
+        }
+      ],
+      "plantOutputs": [
+        {
+          "axisMarkerId": 0,
+          "enabled": true,
+          "frameMarkerId": -1,
+          "id": 0,
+          "markerIId": 11,
+          "markerJId": 0,
+          "name": "测量 2 · 测量 2",
+          "quantity": "DX",
+          "source": "1",
+          "unit": "mm"
+        },
+        {
+          "axisMarkerId": 0,
+          "enabled": true,
+          "frameMarkerId": -1,
+          "id": 1,
+          "markerIId": 11,
+          "markerJId": 0,
+          "name": "测量 2 · 测量 3",
+          "quantity": "DY",
+          "source": "1",
+          "unit": "mm"
+        },
+        {
+          "axisMarkerId": 0,
+          "enabled": true,
+          "frameMarkerId": -1,
+          "id": 2,
+          "markerIId": 10,
+          "markerJId": 0,
+          "name": "测量 2 · 测量 4",
+          "quantity": "WZ",
+          "source": "1",
+          "unit": "rad/s"
+        },
+        {
+          "axisMarkerId": 1,
+          "enabled": true,
+          "frameMarkerId": -1,
+          "id": 3,
+          "markerIId": 17,
+          "markerJId": 1,
+          "name": "测量 2 · 测量 6",
+          "quantity": "DZ",
+          "source": "1",
+          "unit": "mm"
+        },
+        {
+          "axisMarkerId": 1,
+          "enabled": true,
+          "frameMarkerId": -1,
+          "id": 4,
+          "markerIId": 17,
+          "markerJId": 1,
+          "name": "测量 2 · 测量 7",
+          "quantity": "VZ",
+          "source": "1",
+          "unit": "mm/s"
+        },
+        {
+          "axisMarkerId": 1,
+          "enabled": true,
+          "frameMarkerId": -1,
+          "id": 5,
+          "markerIId": 17,
+          "markerJId": 1,
+          "name": "测量 2 · 测量 8",
+          "quantity": "ACCZ",
+          "source": "1",
+          "unit": "mm/s²"
+        }
+      ],
+      "scenarios": [
+        {
+          "analysisType": "Dynamic",
+          "curveRequests": [
+            {
+              "component": 0,
+              "id": 0,
+              "name": "测量 1 · tip_load · 载荷坐标系 · 力 I X",
+              "sourceId": 0,
+              "sourceType": "markerLoads",
+              "variable": "ReferenceForce",
+              "visible": true
+            },
+            {
+              "component": 2,
+              "id": 1,
+              "name": "测量 1 · tip_load · 载荷坐标系 · 力矩 I Z",
+              "sourceId": 0,
+              "sourceType": "markerLoads",
+              "variable": "ReferenceTorque",
+              "visible": true
+            },
+            {
+              "component": 0,
+              "id": 2,
+              "name": "测量 1 · tip_load · 力 I X",
+              "sourceId": 0,
+              "sourceType": "markerLoads",
+              "variable": "ForceI",
+              "visible": true
+            },
+            {
+              "component": 1,
+              "id": 3,
+              "name": "测量 1 · tip_load · 力 J Y",
+              "sourceId": 0,
+              "sourceType": "markerLoads",
+              "variable": "ForceJ",
+              "visible": true
+            },
+            {
+              "component": 2,
+              "id": 4,
+              "name": "测量 1 · tip_load · 力矩 J Z",
+              "sourceId": 0,
+              "sourceType": "markerLoads",
+              "variable": "TorqueJ",
+              "visible": true
+            },
+            {
+              "component": 0,
+              "id": 5,
+              "name": "测量 2 · 测量 2",
+              "sourceId": 0,
+              "sourceType": "plantOutputs",
+              "variable": "Value",
+              "visible": true
+            },
+            {
+              "component": 0,
+              "id": 6,
+              "name": "测量 2 · 测量 3",
+              "sourceId": 1,
+              "sourceType": "plantOutputs",
+              "variable": "Value",
+              "visible": true
+            },
+            {
+              "component": 0,
+              "id": 7,
+              "name": "测量 2 · 测量 4",
+              "sourceId": 2,
+              "sourceType": "plantOutputs",
+              "variable": "Value",
+              "visible": true
+            },
+            {
+              "component": 0,
+              "id": 8,
+              "name": "测量 2 · 测量 6",
+              "sourceId": 3,
+              "sourceType": "plantOutputs",
+              "variable": "Value",
+              "visible": true
+            },
+            {
+              "component": 0,
+              "id": 9,
+              "name": "测量 2 · 测量 7",
+              "sourceId": 4,
+              "sourceType": "plantOutputs",
+              "variable": "Value",
+              "visible": true
+            },
+            {
+              "component": 0,
+              "id": 10,
+              "name": "测量 2 · 测量 8",
+              "sourceId": 5,
+              "sourceType": "plantOutputs",
+              "variable": "Value",
+              "visible": true
+            }
+          ],
+          "enabled": true,
+          "endTime": 1,
+          "gravity": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "id": 0,
+          "name": "导入工况",
+          "stepSize": 0.001
+        }
+      ]
+    },
+    "bindings": [
+      {
+        "file": 0,
+        "kind": "SIMULATE",
+        "line": 3,
+        "source": "",
+        "targets": [
+          "scenarios/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "UNITS",
+        "line": 2,
+        "source": "",
+        "targets": [
+          "units/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "PART",
+        "line": 3,
+        "source": "1",
+        "targets": [
+          "bodies/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 4,
+        "source": "1",
+        "targets": [
+          "markers/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 5,
+        "source": "2",
+        "targets": [
+          "markers/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 6,
+        "source": "6",
+        "targets": [
+          "markerLoads/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 8,
+        "source": "101",
+        "targets": [
+          "markers/2"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 10,
+        "source": "102",
+        "targets": [
+          "markers/3"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 12,
+        "source": "103",
+        "targets": [
+          "markers/4"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 14,
+        "source": "104",
+        "targets": [
+          "markers/5"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 16,
+        "source": "105",
+        "targets": [
+          "markers/6"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 18,
+        "source": "106",
+        "targets": [
+          "markers/7"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 20,
+        "source": "107",
+        "targets": [
+          "markers/8"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 22,
+        "source": "108",
+        "targets": [
+          "markers/9"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "PART",
+        "line": 24,
+        "source": "2",
+        "targets": [
+          "bodies/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 25,
+        "source": "3",
+        "targets": [
+          "markers/10"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 27,
+        "source": "4",
+        "targets": [
+          "markers/11"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 29,
+        "source": "109",
+        "targets": [
+          "markers/12"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 31,
+        "source": "110",
+        "targets": [
+          "markers/13"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 33,
+        "source": "111",
+        "targets": [
+          "markers/14"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 35,
+        "source": "112",
+        "targets": [
+          "markers/15"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 37,
+        "source": "113",
+        "targets": [
+          "markers/16"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "PART",
+        "line": 38,
+        "source": "3",
+        "targets": [
+          "bodies/2"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 39,
+        "source": "5",
+        "targets": [
+          "markers/17"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 41,
+        "source": "114",
+        "targets": [
+          "markers/18"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 43,
+        "source": "115",
+        "targets": [
+          "markers/19"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MARKER",
+        "line": 45,
+        "source": "116",
+        "targets": [
+          "markers/20"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 47,
+        "source": "1",
+        "targets": [
+          "shapes/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 49,
+        "source": "2",
+        "targets": [
+          "shapes/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 51,
+        "source": "3",
+        "targets": [
+          "shapes/2"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 53,
+        "source": "4",
+        "targets": [
+          "shapes/3"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 55,
+        "source": "5",
+        "targets": [
+          "shapes/4"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 57,
+        "source": "6",
+        "targets": [
+          "shapes/5"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 59,
+        "source": "7",
+        "targets": [
+          "shapes/6"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 61,
+        "source": "8",
+        "targets": [
+          "shapes/7"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 63,
+        "source": "9",
+        "targets": [
+          "shapes/8"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 65,
+        "source": "10",
+        "targets": [
+          "shapes/9"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 67,
+        "source": "11",
+        "targets": [
+          "shapes/10"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 69,
+        "source": "12",
+        "targets": [
+          "shapes/11"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 71,
+        "source": "13",
+        "targets": [
+          "shapes/12"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 73,
+        "source": "14",
+        "targets": [
+          "shapes/13"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 75,
+        "source": "15",
+        "targets": [
+          "shapes/14"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GRAPHICS",
+        "line": 77,
+        "source": "16",
+        "targets": [
+          "shapes/15"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "JOINT",
+        "line": 78,
+        "source": "1",
+        "targets": [
+          "joints/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "JOINT",
+        "line": 79,
+        "source": "2",
+        "targets": [
+          "joints/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MOTION",
+        "line": 80,
+        "source": "1",
+        "targets": [
+          "drives/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "MOTION",
+        "line": 81,
+        "source": "2",
+        "targets": [
+          "drives/1"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "GFORCE",
+        "line": 83,
+        "source": "1",
+        "targets": [
+          "markerLoads/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "REQUEST",
+        "line": 91,
+        "source": "2",
+        "targets": [
+          "curveRequests/0",
+          "curveRequests/1",
+          "curveRequests/2",
+          "curveRequests/3",
+          "curveRequests/4",
+          "sourceRequests/0"
+        ],
+        "useSourceName": false
+      },
+      {
+        "file": 1,
+        "kind": "REQUEST",
+        "line": 98,
+        "source": "1",
+        "targets": [
+          "plantOutputs/0",
+          "plantOutputs/1",
+          "plantOutputs/2",
+          "plantOutputs/3",
+          "plantOutputs/4",
+          "plantOutputs/5",
+          "sourceRequests/1"
+        ],
+        "useSourceName": false
+      }
+    ],
+    "cableRoutes": [],
+    "designValues": [],
+    "differences": 1,
+    "files": [
+      {
+        "digest": "c51709d76cc34e15e1f806e070e69b24aff0c3375188af4eae207434653abcbd",
+        "name": "acceleration.acf",
+        "version": ""
+      },
+      {
+        "digest": "c3502c94528876687c7dd5708c95b887f64a18de8525f25bc082ba5c373015ef",
+        "name": "acceleration.adm",
+        "version": ""
+      }
+    ],
+    "format": "ACF",
+    "hasSourceScenario": true,
+    "hingeFrames": [
+      {
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "i": 1,
+        "j": 0,
+        "joint": 0,
+        "key": "1",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "x": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "y": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      }
+    ],
+    "model": "Independent revolute and translational acceleration drives",
+    "origin": "acceleration.acf",
+    "shapes": [
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 51,
+          "y": 6,
+          "z": -12.5
+        },
+        "dimensions": [
+          132,
+          48,
+          5
+        ],
+        "id": 0,
+        "kind": "BOX",
+        "name": "plate",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": -7
+        },
+        "dimensions": [
+          11,
+          11,
+          6
+        ],
+        "id": 1,
+        "kind": "CYLINDER",
+        "name": "pivot_bearing",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": 2
+        },
+        "dimensions": [
+          4,
+          4,
+          12
+        ],
+        "id": 2,
+        "kind": "CYLINDER",
+        "name": "spindle",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 100,
+          "y": 0,
+          "z": -8
+        },
+        "dimensions": [
+          15,
+          15,
+          4
+        ],
+        "id": 3,
+        "kind": "CYLINDER",
+        "name": "socket",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 100,
+          "y": 0,
+          "z": -2
+        },
+        "dimensions": [
+          11,
+          11,
+          8
+        ],
+        "id": 4,
+        "kind": "CYLINDER",
+        "name": "housing",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 100,
+          "y": 0,
+          "z": 3.5
+        },
+        "dimensions": [
+          13,
+          13,
+          3
+        ],
+        "id": 5,
+        "kind": "CYLINDER",
+        "name": "flange",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": -9,
+          "y": -12,
+          "z": -9
+        },
+        "dimensions": [
+          2.5,
+          2.5,
+          2
+        ],
+        "id": 6,
+        "kind": "CYLINDER",
+        "name": "mount_L",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 0,
+        "center": {
+          "x": 111,
+          "y": 18,
+          "z": -9
+        },
+        "dimensions": [
+          2.5,
+          2.5,
+          2
+        ],
+        "id": 7,
+        "kind": "CYLINDER",
+        "name": "mount_R",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": 20.284442352070435,
+          "y": 5.435199947152935,
+          "z": 0
+        },
+        "dimensions": [
+          32,
+          8,
+          4
+        ],
+        "id": 8,
+        "kind": "BOX",
+        "name": "arm_web",
+        "rotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "dimensions": [
+          8,
+          8,
+          6
+        ],
+        "id": 9,
+        "kind": "CYLINDER",
+        "name": "arm_hub",
+        "rotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": 0,
+          "y": 0,
+          "z": 4
+        },
+        "dimensions": [
+          5,
+          5,
+          2
+        ],
+        "id": 10,
+        "kind": "CYLINDER",
+        "name": "pivot_cap",
+        "rotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": 38.63703305156273,
+          "y": 10.35276180410083,
+          "z": 0
+        },
+        "dimensions": [
+          6,
+          6,
+          6
+        ],
+        "id": 11,
+        "kind": "CYLINDER",
+        "name": "pin_boss",
+        "rotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        }
+      },
+      {
+        "bodyId": 1,
+        "center": {
+          "x": 38.63703305156273,
+          "y": 10.35276180410083,
+          "z": 7
+        },
+        "dimensions": [
+          3,
+          3,
+          8
+        ],
+        "id": 12,
+        "kind": "CYLINDER",
+        "name": "drive_pin",
+        "rotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        }
+      },
+      {
+        "bodyId": 2,
+        "center": {
+          "x": 100,
+          "y": 0,
+          "z": 11
+        },
+        "dimensions": [
+          6,
+          6,
+          22
+        ],
+        "id": 13,
+        "kind": "CYLINDER",
+        "name": "shaft",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 2,
+        "center": {
+          "x": 100,
+          "y": 0,
+          "z": 23.5
+        },
+        "dimensions": [
+          10,
+          10,
+          3
+        ],
+        "id": 14,
+        "kind": "CYLINDER",
+        "name": "ram_top",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "bodyId": 2,
+        "center": {
+          "x": 100,
+          "y": 0,
+          "z": 27.5
+        },
+        "dimensions": [
+          4,
+          4,
+          5
+        ],
+        "id": 15,
+        "kind": "CYLINDER",
+        "name": "tip",
+        "rotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "sourceRequests": [
+      {
+        "axes": "",
+        "columns": [
+          {
+            "axisMarkerId": 10,
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "load",
+            "label": "测量 1 · tip_load · 载荷坐标系 · 力 I X",
+            "slot": 2,
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "unit": "N",
+            "variable": "ReferenceForce"
+          },
+          {
+            "axisMarkerId": 10,
+            "component": 1,
+            "end": "J",
+            "factor": -1,
+            "frame": "load",
+            "label": "测量 1 · tip_load · 载荷坐标系 · 力 J Y",
+            "slot": 3,
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "unit": "N",
+            "variable": "ReferenceForce"
+          },
+          {
+            "axisMarkerId": 10,
+            "component": 2,
+            "end": "I",
+            "factor": 1,
+            "frame": "load",
+            "label": "测量 1 · tip_load · 载荷坐标系 · 力矩 I Z",
+            "slot": 4,
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "unit": "N·mm",
+            "variable": "ReferenceTorque"
+          },
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 1 · tip_load · 力 I X",
+            "slot": 6,
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "unit": "N",
+            "variable": "ForceI"
+          },
+          {
+            "component": 1,
+            "end": "J",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 1 · tip_load · 力 J Y",
+            "slot": 7,
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "unit": "N",
+            "variable": "ForceJ"
+          },
+          {
+            "component": 2,
+            "end": "J",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 1 · tip_load · 力矩 J Z",
+            "slot": 8,
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "unit": "N·mm",
+            "variable": "TorqueJ"
+          }
+        ],
+        "created": 5,
+        "fields": [
+          {
+            "expression": "GFORCE(1,0,2,3)",
+            "field": "F2"
+          },
+          {
+            "expression": "GFORCE(1,1,3,3)",
+            "field": "F3"
+          },
+          {
+            "expression": "GFORCE(1,0,8,3)",
+            "field": "F4"
+          },
+          {
+            "expression": "GFORCE(1,0,2,0)",
+            "field": "F6"
+          },
+          {
+            "expression": "GFORCE(1,1,3,0)",
+            "field": "F7"
+          },
+          {
+            "expression": "GFORCE(1,1,8,0)",
+            "field": "F8"
+          }
+        ],
+        "i": "",
+        "j": "",
+        "key": "2",
+        "name": "结果请求 1",
+        "requestId": 2,
+        "type": ""
+      },
+      {
+        "axes": "",
+        "columns": [
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 2 · 测量 2",
+            "slot": 2,
+            "sourceId": 0,
+            "sourceType": "plantOutputs",
+            "unit": "mm",
+            "variable": "Value"
+          },
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 2 · 测量 3",
+            "slot": 3,
+            "sourceId": 1,
+            "sourceType": "plantOutputs",
+            "unit": "mm",
+            "variable": "Value"
+          },
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 2 · 测量 4",
+            "slot": 4,
+            "sourceId": 2,
+            "sourceType": "plantOutputs",
+            "unit": "rad/s",
+            "variable": "Value"
+          },
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 2 · 测量 6",
+            "slot": 6,
+            "sourceId": 3,
+            "sourceType": "plantOutputs",
+            "unit": "mm",
+            "variable": "Value"
+          },
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 2 · 测量 7",
+            "slot": 7,
+            "sourceId": 4,
+            "sourceType": "plantOutputs",
+            "unit": "mm/s",
+            "variable": "Value"
+          },
+          {
+            "component": 0,
+            "end": "I",
+            "factor": 1,
+            "frame": "world",
+            "label": "测量 2 · 测量 8",
+            "slot": 8,
+            "sourceId": 5,
+            "sourceType": "plantOutputs",
+            "unit": "mm/s²",
+            "variable": "Value"
+          }
+        ],
+        "created": 6,
+        "fields": [
+          {
+            "expression": "DX(4,1,1)",
+            "field": "F2"
+          },
+          {
+            "expression": "DY(4,1,1)",
+            "field": "F3"
+          },
+          {
+            "expression": "WZ(3,1,1)",
+            "field": "F4"
+          },
+          {
+            "expression": "DZ(5,2,2)",
+            "field": "F6"
+          },
+          {
+            "expression": "VZ(5,2,2)",
+            "field": "F7"
+          },
+          {
+            "expression": "ACCZ(5,2,2)",
+            "field": "F8"
+          }
+        ],
+        "i": "",
+        "j": "",
+        "key": "1",
+        "name": "结果请求 2",
+        "requestId": 1,
+        "type": ""
+      }
+    ],
+    "units": {
+      "angleToRad": 1,
+      "forceToN": 1,
+      "lengthToMm": 1,
+      "massToKg": 1,
+      "timeToSeconds": 1
+    },
+    "version": 2,
+    "warnings": [
+      "未定义重力，本地方案不施加重力"
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 0,
+        "inertia": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": true,
+        "mass": 0,
+        "name": "地面"
+      },
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 1,
+        "inertia": [
+          200,
+          200,
+          200,
+          -7.105427357601002e-15,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "initialAngularVelocity": {
+          "x": 0,
+          "y": 0,
+          "z": 6
+        },
+        "initialVelocity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 1,
+        "name": "rocker"
+      },
+      {
+        "centerOfMass": {
+          "x": 100,
+          "y": 0,
+          "z": 8
+        },
+        "enabled": true,
+        "id": 2,
+        "inertia": [
+          20,
+          20,
+          20,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "initialAngularVelocity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "initialVelocity": {
+          "x": 0,
+          "y": 0,
+          "z": -12
+        },
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 2,
+        "name": "部件 2"
+      }
+    ],
+    "drives": [
+      {
+        "controlMode": "Position",
+        "driveType": "JointDrive",
+        "enabled": true,
+        "expression": "t*((6)+t*((0)+t*(0.11666666666666665)))",
+        "id": 0,
+        "motionType": "Rotation",
+        "name": "驱动 1",
+        "targetJointId": 0
+      },
+      {
+        "controlMode": "Position",
+        "driveType": "JointDrive",
+        "enabled": true,
+        "expression": "t*((-12)+t*((12)+t*((-3)+t*(2.5))))",
+        "id": 1,
+        "motionType": "Translation",
+        "name": "驱动 2",
+        "targetJointId": 1
+      }
+    ],
+    "joints": [
+      {
+        "actionBodyId": 1,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "id": 0,
+        "jointType": "Revolute",
+        "name": "旋转副 1",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "actionBodyId": 2,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "id": 1,
+        "jointType": "Translational",
+        "name": "移动副 2",
+        "origin": {
+          "x": 100,
+          "y": 0,
+          "z": 8
+        }
+      }
+    ],
+    "markerLoads": [
+      {
+        "axisMarkerId": 10,
+        "baseBodyId": 0,
+        "components": [
+          {
+            "expression": "10+2*t",
+            "inputs": []
+          },
+          {
+            "expression": "-7",
+            "inputs": []
+          },
+          {
+            "expression": "1",
+            "inputs": []
+          },
+          {
+            "expression": "0",
+            "inputs": []
+          },
+          {
+            "expression": "0",
+            "inputs": []
+          },
+          {
+            "expression": "80",
+            "inputs": []
+          }
+        ],
+        "enabled": true,
+        "floatingName": "6",
+        "hasForce": true,
+        "hasTorque": true,
+        "id": 0,
+        "markerIId": 11,
+        "name": "tip_load"
+      }
+    ],
+    "markers": [
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 0,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "标记点 1",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 1,
+        "localPosition": {
+          "x": 100,
+          "y": 0,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "标记点 2",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 2,
+        "localPosition": {
+          "x": -15,
+          "y": -18,
+          "z": -15
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "plate_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 3,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": -10
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "pivot_bearing_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 4,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": -4
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "spindle_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 5,
+        "localPosition": {
+          "x": 100,
+          "y": 0,
+          "z": -10
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "socket_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 6,
+        "localPosition": {
+          "x": 100,
+          "y": 0,
+          "z": -6
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "housing_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 7,
+        "localPosition": {
+          "x": 100,
+          "y": 0,
+          "z": 2
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "flange_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 8,
+        "localPosition": {
+          "x": -9,
+          "y": -12,
+          "z": -10
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "mount_L_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 0,
+        "enabled": true,
+        "id": 9,
+        "localPosition": {
+          "x": 111,
+          "y": 18,
+          "z": -10
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "mount_R_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 10,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        },
+        "name": "标记点 11",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 11,
+        "localPosition": {
+          "x": 38.63703305156273,
+          "y": 10.35276180410083,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        },
+        "name": "probe_tip",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 12,
+        "localPosition": {
+          "x": 5.864905311855424,
+          "y": -2.5696080796436696,
+          "z": -2
+        },
+        "localRotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        },
+        "name": "arm_web_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 13,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": -3
+        },
+        "localRotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        },
+        "name": "arm_hub_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 14,
+        "localPosition": {
+          "x": 0,
+          "y": 0,
+          "z": 3
+        },
+        "localRotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        },
+        "name": "pivot_cap_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 15,
+        "localPosition": {
+          "x": 38.63703305156273,
+          "y": 10.35276180410083,
+          "z": -3
+        },
+        "localRotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        },
+        "name": "pin_boss_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 1,
+        "enabled": true,
+        "id": 16,
+        "localPosition": {
+          "x": 38.63703305156273,
+          "y": 10.35276180410083,
+          "z": 3
+        },
+        "localRotation": {
+          "w": 0.9914448613738104,
+          "x": 0,
+          "y": 0,
+          "z": 0.1305261922200516
+        },
+        "name": "drive_pin_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 2,
+        "enabled": true,
+        "id": 17,
+        "localPosition": {
+          "x": 100,
+          "y": 0,
+          "z": 8
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "标记点 18",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 2,
+        "enabled": true,
+        "id": 18,
+        "localPosition": {
+          "x": 100,
+          "y": 0,
+          "z": 0
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "shaft_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 2,
+        "enabled": true,
+        "id": 19,
+        "localPosition": {
+          "x": 100,
+          "y": 0,
+          "z": 22
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "ram_top_base",
+        "size": 6,
+        "visible": false
+      },
+      {
+        "bodyId": 2,
+        "enabled": true,
+        "id": 20,
+        "localPosition": {
+          "x": 100,
+          "y": 0,
+          "z": 25
+        },
+        "localRotation": {
+          "w": 1,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "name": "tip_base",
+        "size": 6,
+        "visible": false
+      }
+    ],
+    "plantOutputs": [
+      {
+        "axisMarkerId": 0,
+        "enabled": true,
+        "frameMarkerId": -1,
+        "id": 0,
+        "markerIId": 11,
+        "markerJId": 0,
+        "name": "测量 2 · 测量 2",
+        "quantity": "DX",
+        "source": "1",
+        "unit": "mm"
+      },
+      {
+        "axisMarkerId": 0,
+        "enabled": true,
+        "frameMarkerId": -1,
+        "id": 1,
+        "markerIId": 11,
+        "markerJId": 0,
+        "name": "测量 2 · 测量 3",
+        "quantity": "DY",
+        "source": "1",
+        "unit": "mm"
+      },
+      {
+        "axisMarkerId": 0,
+        "enabled": true,
+        "frameMarkerId": -1,
+        "id": 2,
+        "markerIId": 10,
+        "markerJId": 0,
+        "name": "测量 2 · 测量 4",
+        "quantity": "WZ",
+        "source": "1",
+        "unit": "rad/s"
+      },
+      {
+        "axisMarkerId": 1,
+        "enabled": true,
+        "frameMarkerId": -1,
+        "id": 3,
+        "markerIId": 17,
+        "markerJId": 1,
+        "name": "测量 2 · 测量 6",
+        "quantity": "DZ",
+        "source": "1",
+        "unit": "mm"
+      },
+      {
+        "axisMarkerId": 1,
+        "enabled": true,
+        "frameMarkerId": -1,
+        "id": 4,
+        "markerIId": 17,
+        "markerJId": 1,
+        "name": "测量 2 · 测量 7",
+        "quantity": "VZ",
+        "source": "1",
+        "unit": "mm/s"
+      },
+      {
+        "axisMarkerId": 1,
+        "enabled": true,
+        "frameMarkerId": -1,
+        "id": 5,
+        "markerIId": 17,
+        "markerJId": 1,
+        "name": "测量 2 · 测量 8",
+        "quantity": "ACCZ",
+        "source": "1",
+        "unit": "mm/s²"
+      }
+    ],
+    "scenarios": [
+      {
+        "analysisType": "Dynamic",
+        "curveRequests": [
+          {
+            "component": 0,
+            "id": 0,
+            "name": "测量 1 · tip_load · 载荷坐标系 · 力 I X",
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "variable": "ReferenceForce",
+            "visible": true
+          },
+          {
+            "component": 2,
+            "id": 1,
+            "name": "测量 1 · tip_load · 载荷坐标系 · 力矩 I Z",
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "variable": "ReferenceTorque",
+            "visible": true
+          },
+          {
+            "component": 0,
+            "id": 2,
+            "name": "测量 1 · tip_load · 力 I X",
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "variable": "ForceI",
+            "visible": true
+          },
+          {
+            "component": 1,
+            "id": 3,
+            "name": "测量 1 · tip_load · 力 J Y",
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "variable": "ForceJ",
+            "visible": true
+          },
+          {
+            "component": 2,
+            "id": 4,
+            "name": "测量 1 · tip_load · 力矩 J Z",
+            "sourceId": 0,
+            "sourceType": "markerLoads",
+            "variable": "TorqueJ",
+            "visible": true
+          },
+          {
+            "component": 0,
+            "id": 5,
+            "name": "测量 2 · 测量 2",
+            "sourceId": 0,
+            "sourceType": "plantOutputs",
+            "variable": "Value",
+            "visible": true
+          },
+          {
+            "component": 0,
+            "id": 6,
+            "name": "测量 2 · 测量 3",
+            "sourceId": 1,
+            "sourceType": "plantOutputs",
+            "variable": "Value",
+            "visible": true
+          },
+          {
+            "component": 0,
+            "id": 7,
+            "name": "测量 2 · 测量 4",
+            "sourceId": 2,
+            "sourceType": "plantOutputs",
+            "variable": "Value",
+            "visible": true
+          },
+          {
+            "component": 0,
+            "id": 8,
+            "name": "测量 2 · 测量 6",
+            "sourceId": 3,
+            "sourceType": "plantOutputs",
+            "variable": "Value",
+            "visible": true
+          },
+          {
+            "component": 0,
+            "id": 9,
+            "name": "测量 2 · 测量 7",
+            "sourceId": 4,
+            "sourceType": "plantOutputs",
+            "variable": "Value",
+            "visible": true
+          },
+          {
+            "component": 0,
+            "id": 10,
+            "name": "测量 2 · 测量 8",
+            "sourceId": 5,
+            "sourceType": "plantOutputs",
+            "variable": "Value",
+            "visible": true
+          }
+        ],
+        "enabled": true,
+        "endTime": 1,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "id": 0,
+        "name": "导入工况",
+        "stepSize": 0.001
+      }
+    ]
+  }
+}

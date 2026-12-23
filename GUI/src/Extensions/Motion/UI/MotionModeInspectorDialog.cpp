@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionModeInspectorDialog.h"
+#include "NativeMnfSelection.h"
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
 #include "MotionUiHelpers.h"
@@ -654,6 +655,7 @@ namespace MxMotionExt
             int id = -1;
             int bodyId = -1;
             QString mnfPath;
+            QJsonObject definition;
             std::vector<int> fallbackTris;
         };
 
@@ -687,6 +689,7 @@ namespace MxMotionExt
                 if (!def.value("enabled").toBool(true))
                     continue;
                 PendingMnfJob mj;
+                mj.definition = def;
                 mj.id = def.value("id").toInt(-1);
                 mj.bodyId = def.value("targetBodyId").toInt(-1);
                 mj.mnfPath = resolveMnfAssetOnDisk(rec, def.value("mnfFile").toString());
@@ -729,7 +732,7 @@ namespace MxMotionExt
             for (const auto& mj : mnfJobs) {
                 MotionOcc::RigidFlexResult mnfPreview;
                 QString mnfErr;
-                if (MotionOcc::readMnfModePreview(mj.mnfPath, mnfPreview, mnfErr)) {
+                if (MotionOcc::readMnfSelection(mj.mnfPath, mj.definition, mnfPreview, mnfErr)) {
                     mnfPreview.flexId = mj.id;
                     mnfPreview.bodyId = mj.bodyId;
                     if (mnfPreview.surfaceTriangles.empty() && !mj.fallbackTris.empty())
@@ -1047,6 +1050,8 @@ namespace MxMotionExt
         const QString trimmed = rawRef.trimmed();
         if (trimmed.isEmpty())
             return {};
+        if (rec.extDoc.projectAssetNames.contains(trimmed))
+            return rec.extDoc.assetPath(trimmed);
         if (QFileInfo::exists(trimmed))
             return QFileInfo(trimmed).absoluteFilePath();
 
@@ -1242,6 +1247,7 @@ namespace MxMotionExt
         }
 
         QJsonObject row = previous;
+        MotionOcc::clearMnfAttachmentInfo(row);
         row["id"] = id;
         row["name"] = finalName;
         row["enabled"] = true;
@@ -1310,19 +1316,23 @@ namespace MxMotionExt
         const QString absPath = QFileInfo(chosen).absoluteFilePath();
         MotionOcc::RigidFlexResult preview;
         QString err;
-        if (!MotionOcc::readMnfModePreview(absPath, preview, err)) {
+        const auto old = existingBindingId >= 0 ? rec.extDoc.entity("importedMnfBodies", existingBindingId) : QJsonObject{};
+        const auto reference = old.value("mnfFile").toString();
+        const bool sameFile = !reference.isEmpty() && QFileInfo(resolveMnfAssetOnDisk(rec, reference)) == QFileInfo(absPath);
+        const bool keepEmbedded = sameFile && old.contains("sourceModalDigest");
+        if (!MotionOcc::readMnfSelection(absPath, sameFile ? old : QJsonObject{}, preview, err)) {
             MechMainWindow::mFramelessMessageBox::warning(host, QStringLiteral("读取 MNF 失败"), err);
             return;
         }
-        if (existingBindingId >= 0 && preview.surfaceTriangles.empty()) {
+        if (sameFile && preview.surfaceTriangles.empty()) {
             const auto prev = rec.extDoc.entity("importedMnfBodies", existingBindingId);
             for (const auto& tv : prev.value("fallbackSurfaceTriangles").toArray())
                 preview.surfaceTriangles.push_back(tv.toInt());
             MotionOcc::orientSurfaceTrianglesOutward(preview.referenceNodes, preview.surfaceTriangles);
         }
 
-        const QString fileTitle = QFileInfo(absPath).fileName();
-        auto openBindDialog = [host, model, absPath, preview, fileTitle, existingBindingId]() {
+        const QString fileTitle = keepEmbedded ? old.value("sourceModalFile").toString(old["name"].toString()) : QFileInfo(absPath).fileName();
+        auto openBindDialog = [host, model, absPath, preview, fileTitle, existingBindingId, keepEmbedded, reference]() {
             auto& record = mxMotionRecord(model);
             syncRecordToDocument(model, record);
             const auto previous = existingBindingId >= 0 ? record.extDoc.entity("importedMnfBodies", existingBindingId) : QJsonObject{};
@@ -1521,7 +1531,7 @@ namespace MxMotionExt
                 }
 
                 const int id = existingBindingId >= 0 ? existingBindingId : nextExtendedEntityId(record.extDoc, QStringLiteral("importedMnfBodies"));
-                const QString storedFileRef = embedMnfAsset(record, id, absPath);
+                const QString storedFileRef = keepEmbedded ? reference : embedMnfAsset(record, id, absPath);
 
                 QString finalName = baseName;
                 if (existingBindingId < 0) {
@@ -1537,6 +1547,7 @@ namespace MxMotionExt
                 const std::array<double, 3> eu{eulerRow.second[0]->value(), eulerRow.second[1]->value(), eulerRow.second[2]->value()};
 
                 QJsonObject row = previous;
+                if (!keepEmbedded) MotionOcc::clearMnfAttachmentInfo(row);
                 row["id"] = id;
                 row["name"] = finalName;
                 row["enabled"] = true;

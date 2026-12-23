@@ -1,0 +1,4 @@
+returnSpin.adm
+returnSpin
+SIMULATE/DYNAMIC,END=0.6,DTOUT=0.001
+STOP

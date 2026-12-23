@@ -1,0 +1,4 @@
+gapedit.adm
+gapedit
+SIMULATE/DYNAMIC,END=0.16,DTOUT=0.0005
+STOP

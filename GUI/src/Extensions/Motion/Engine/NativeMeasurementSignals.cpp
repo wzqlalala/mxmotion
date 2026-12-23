@@ -1,6 +1,7 @@
 #include "NativeActuatorAxis.h"
 #include "NativeJointFriction.h"
 #include "NativeMeasurementSignals.h"
+#include "NativeFlexContact.h"
 #include "NativeBodyLoads.h"
 #include "NativeMeasurements.h"
 #include "NativePhysicalInput.h"
@@ -275,8 +276,13 @@ QVector<NativeSignal> nativeSignalVariables(const NativeMotionDocument& doc) {
                 (g.kind=="bodyDrives" && row.value("bodyDriveMode").toString().startsWith("Rotation"));
             add(f.variable,f.title,nativeMeasureUnit(spec),motion::measure::isVector(f.quantity));
         }
-        for(const auto& f:g.fields) if(supports(g.kind,row,f.variable))
-            add(f.variable,f.title,f.variable=="ControlSignal"?nativeCommandUnit(g.kind,row,doc):f.unit,false);
+        const bool surface=g.kind=="contacts" && isFlexContact(doc,row);
+        for(const auto& f:g.fields) if(supports(g.kind,row,f.variable)) {
+            QString title=f.title;
+            if (surface && f.variable=="NormalForce") title=QStringLiteral("法向力总和 · 瞬时值");
+            if (surface && f.variable=="FrictionForce") title=QStringLiteral("摩擦力大小之和 · 瞬时值");
+            add(f.variable,title,f.variable=="ControlSignal"?nativeCommandUnit(g.kind,row,doc):f.unit,false);
+        }
     }
     vars+=bodyLoadSignals(doc);
     vars+=jointFrictionSignals(doc);
@@ -353,6 +359,19 @@ motion::measure::View recordedView(const NativeMotionSystem& sys,double time,siz
     view.scalar=[&sys,time,index,other=view.scalar](const std::string& key,const std::string& unit) {
         const auto p=QString::fromStdString(key).split('.');
         if(p.size()!=3) return other(key,unit);
+        // 柔性接触按接受帧记录瞬时量。数值测量沿用接触力、摩擦力和压入的已有工程单位。
+        if (p[0]=="contacts") {
+            const bool force=p[2]=="NormalForce" || p[2]=="FrictionForce";
+            if (force || p[2]=="Penetration") {
+                if (const auto* h=sys.FindChannelResult(key+(force?"_mN":"_mm"))) {
+                    const auto f=index==SIZE_MAX && !h->data.empty()?h->data.size()-1:index;
+                    if (unit!=(force?"N":"mm") || h->unit!=(force?"mN":"mm") || f>=h->data.size() ||
+                        std::abs(h->data[f].time-time)>1.e-10*std::max(1.,std::abs(time)))
+                        throw std::runtime_error("柔性接触的测量单位或采样时刻不匹配。");
+                    return h->data[f].value*(force?.001:1.);
+                }
+            }
+        }
         if (const auto* history=sys.FindChannelResult(key)) {
             // 步后读数和延迟反馈按时间核对最新一帧，历史回放才使用明确的帧号。
             const auto frame=index==SIZE_MAX && !history->data.empty()?history->data.size()-1:index;

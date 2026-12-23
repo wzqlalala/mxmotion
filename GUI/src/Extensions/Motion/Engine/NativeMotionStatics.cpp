@@ -956,12 +956,12 @@ private:
             system.LoadResidual_F(force, 1.0);
             extractMech(force, mechForce);
 
-            if (nMech <= 192 && m > 0 && system.GetNcontacts() > 0) {
+            if (nMech <= 192 && m > 0 && (system.GetNcontacts() > 0 || !system.cables.pulleyCables.empty())) {
                 system.prepareStaticDescriptor();
                 motion::MotionSparseMatrix cq;
                 system.GetConstraintJacobianMatrix(&cq);
                 if (cq.rows() != m || cq.cols() != n)
-                    fail(QStringLiteral("接触静力约束矩阵尺寸改变。"));
+                    fail(QStringLiteral("静力约束矩阵尺寸改变。"));
                 Eigen::MatrixXd cqMech(m, nMech);
                 const Eigen::MatrixXd cqDense(cq);
                 for (int k = 0; k < nMech; ++k)
@@ -1012,7 +1012,11 @@ private:
                 motion::MotionVectorDynamic<> plus(n), minus(n);
                 Eigen::VectorXd mechPlus(nMech), mechMinus(nMech);
                 const bool hasFlex = !system.Get_flexlist().empty();
-                const bool includeConstraintCurvature = hasFlex && L.size() == m && L.squaredNorm() > 0.0;
+                // 滑轮组绕铰点改变位姿时，约束反力的作用线也会转动。
+                // 当前乘子保持不变，对外力及约束反力一并求导，避免漏掉几何刚度。
+                const bool pulleyLoads = !system.cables.pulleyCables.empty();
+                const bool includeConstraintCurvature = (hasFlex || pulleyLoads) &&
+                                                        L.size() == m && L.squaredNorm() > 0.0;
 
                 for (int col = 0; col < nMech; ++col) {
                     if (callbacks.stopRequested && callbacks.stopRequested())
@@ -1100,7 +1104,14 @@ private:
                         rhs[row] *= rowScale[row];
                     }
                     for (int column = 0; column < nMech + m; ++column) {
-                        columnScale[column] = 1.0 / std::max(1e-12, matrix.col(column).cwiseAbs().maxCoeff());
+                        // 自由滑轮绕轴转动时，切线和约束在这一方向的导数均为零。
+                        // 行归一化后，若整列已落入差分噪声范围，保持原尺度。
+                        // 放大一个接近零的列会将轴向舍入误差误认为转动刚度。
+                        const double colMax = matrix.col(column).cwiseAbs().maxCoeff();
+                        const double roundoff = std::sqrt(std::numeric_limits<double>::epsilon());
+                        if (column < nMech && !system.cables.pulleyCables.empty() && colMax <= roundoff)
+                            continue;
+                        columnScale[column] = 1.0 / std::max(1e-12, colMax);
                         matrix.col(column) *= columnScale[column];
                     }
                 }

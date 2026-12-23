@@ -3,6 +3,7 @@
 #include "NativeMotionRuntime.h"
 #include "FemMesh.h"
 #include "NativeMnfPreview.h"
+#include "NativeMnfSelection.h"
 
 #include "motion/fea/Mesh.h"
 #include "motion/fea/NodeFEAxyz.h"
@@ -213,6 +214,7 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
     options.include_all_nodes = true;
     options.include_surface_topology = true;
     options.include_quadratic_invariants = quadraticInvariants;
+    applyMnfModeSelection(definition,options);
     auto data = motion::utils::MotionParserMnf().Parse(path.toUtf8().toStdString(), options);
     int augmentedResModes = 0;
     if (definition.value("modalAnalysisMode").toString() == QLatin1String("ResidualVector") &&
@@ -223,6 +225,7 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
             augmentedResModes = augmentMnfDataWithResidualVectors(data, srcIt->second);
     }
     auto preview = makeMnfModePreview(data);
+    if (definition.contains("sourceModeIds")) preview.modalBasis.requestedCount=preview.modeCount;
     if (augmentedResModes > 0) {
         preview.modalBasis.residualModeCount = augmentedResModes;
         preview.modalBasis.kind = QStringLiteral("FixedInterface+ResidualVector");
@@ -353,6 +356,8 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
             });
         }
     }
+    // 用于显示的备用面未必与文件的节点和振型对应，不参与接触力求解。
+    runtime.hasImportedTopology = !preview.surfaceTriangles.empty();
     runtime.result.surface_tris = std::move(preview.surfaceTriangles);
     if (runtime.result.surface_tris.empty() && definition.contains("fallbackSurfaceTriangles")) {
         const auto triArr = definition.value("fallbackSurfaceTriangles").toArray();

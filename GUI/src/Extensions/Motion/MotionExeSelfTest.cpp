@@ -2,6 +2,7 @@
 
 #include "MotionViewportImage.h"
 #include "MotionExeSelfTest.h"
+#include "Import/MotionMigration.h"
 #include "MotionTenderClosureSelfTest.h"
 #include "MotionFullQaSuite.h"
 #include "MotionFeatureVisibilityConfig.h"
@@ -7305,6 +7306,15 @@ namespace MxMotionExt
         qApp->setProperty("mxmotion_silent_ui", true);
 
         QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, outDir]() {
+            if (QCoreApplication::arguments().contains("--migration-trial")) {
+                if (mainWindow) {
+                    mainWindow->setAttribute(Qt::WA_DontShowOnScreen,true);
+                    mainWindow->resize(1600,960);
+                }
+                const int code=MxMotionExt::Migration::runChecks(mainWindow,outDir);
+                QCoreApplication::exit(code);
+                return;
+            }
             if (QCoreApplication::arguments().contains("--measurement-trial")) {
                 if (mainWindow) {
                     mainWindow->setAttribute(Qt::WA_DontShowOnScreen,true);

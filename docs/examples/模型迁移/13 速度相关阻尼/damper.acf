@@ -1,0 +1,4 @@
+damper.adm
+damper
+SIMULATE/DYNAMIC, END=0.24, DTOUT=0.0005
+STOP
